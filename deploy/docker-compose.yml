@@ -1,0 +1,141 @@
+name: onmyoji-multi-role
+
+services:
+  # 可选：云端 Linux 主机一键拉起无头 Android 15 容器（需要内核支持 binder/ashmem 或 redroid 镜像环境）。
+  # 启动方式：docker compose --profile redroid up -d
+  # 若你使用外部/本地模拟器（MuMu / 雷电 / 真机），跳过 --profile redroid，直接在 .env 中设置 ANDROID_SERIAL 即可。
+  android:
+    profiles: ["redroid"]
+    image: ${REDROID_IMAGE:-redroid/redroid:15.0.0-latest}
+    container_name: yys-android
+    privileged: true
+    shm_size: 512m
+    mem_limit: ${REDROID_MEM_LIMIT:-6g}
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${ADB_HOST_PORT:-15555}:5555"
+    volumes:
+      - ./data/android:/data
+    command:
+      - androidboot.redroid_width=1280
+      - androidboot.redroid_height=720
+      - androidboot.redroid_dpi=240
+      - androidboot.redroid_fps=10
+      - androidboot.redroid_gpu_mode=${REDROID_GPU_MODE:-guest}
+      - androidboot.use_memfd=true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "2"
+
+  # 多角色 OAS 调度与任务引擎
+  engine:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.engine
+    image: onmyoji-multi-role/engine:latest
+    container_name: yys-engine
+    restart: unless-stopped
+    init: true
+    mem_limit: ${ENGINE_MEM_LIMIT:-4g}
+    pids_limit: 512
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+      ANDROID_SERIAL: ${ANDROID_SERIAL:-android:5555}
+      OPENBLAS_NUM_THREADS: "1"
+      OMP_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
+      NUMEXPR_NUM_THREADS: "1"
+      OPENCV_FOR_THREADS_NUM: "1"
+      ORT_INTRA_OP_NUM_THREADS: "1"
+      ORT_INTER_OP_NUM_THREADS: "1"
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONUNBUFFERED: "1"
+    working_dir: /app/OnmyojiAutoScript
+    volumes:
+      - ..:/app/OnmyojiAutoScript:ro
+      - ./data/config:/app/OnmyojiAutoScript/config
+      - ./data/log:/app/OnmyojiAutoScript/log
+      - ./data/deploy-template.lock:/app/OnmyojiAutoScript/deploy/template.lock
+    expose:
+      - "22288"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; assert urllib.request.urlopen('http://127.0.0.1:22288/test', timeout=3).status == 200"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "2"
+
+  # 轻量 scrcpy 网页实时画面 + 会话认证服务
+  web-control:
+    build:
+      context: ../web-control
+      dockerfile: Dockerfile
+    image: onmyoji-multi-role/web-control:latest
+    container_name: yys-web-control
+    restart: unless-stopped
+    init: true
+    mem_limit: 512m
+    pids_limit: 128
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m,mode=1777
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:-http://localhost:8080}
+      EXTRA_ALLOWED_ORIGINS: ${EXTRA_ALLOWED_ORIGINS:-}
+      ANDROID_SERIAL: ${ANDROID_SERIAL:-android:5555}
+    volumes:
+      - ./data/web-control-state:/state
+      - ./secrets/web-auth.json:/run/secrets/web-auth.json:ro
+    expose:
+      - "8080"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=4)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "2"
+
+  # 反向代理与统一入口（承载 /android/tasks/ 工作台、/android/task-api/ 与 /android/ 实时画面）
+  caddy:
+    image: caddy:2-alpine
+    container_name: yys-caddy
+    restart: unless-stopped
+    depends_on:
+      - engine
+      - web-control
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS:-:8080}
+      PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:-http://localhost:8080}
+    ports:
+      - "${HTTP_PORT:-8080}:8080"
+      - "${HTTPS_PORT:-8443}:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ../workbench:/srv/workbench:ro
+      - ./data/caddy-data:/data
+      - ./data/caddy-config:/config
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "2"

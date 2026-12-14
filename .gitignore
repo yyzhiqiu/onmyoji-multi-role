@@ -275,3 +275,15 @@ oas.bat
 
 # Per-instance FrogBoss prediction and result history
 data/frog_oas/
+
+# --- onmyoji-multi-role runtime & secrets ---
+.DS_Store
+*.bak*
+config/rotation/
+config/r[0-9a-f]*.json
+deploy/.env
+deploy/Caddyfile
+deploy/secrets/
+deploy/data/
+web-control/state/
+web-control/web-auth.json

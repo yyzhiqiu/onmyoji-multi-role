@@ -1,0 +1,128 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>安卓控制台</title>
+<style>*{box-sizing:border-box}body{margin:0;background:#0a0c10;color:#f0f3f8;font:15px system-ui,-apple-system,sans-serif}
+.metaHead{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:14px 12px 10px;max-width:1392px;margin:auto}
+.metaHead h1{margin:0;font-size:15px;font-weight:600}
+.metaHead p{color:#8a94a6;font-size:11px;margin:3px 0 0}
+main{max-width:1392px;padding:0 12px 34px;margin:auto}
+.viewportCard{background:#131720;border:1px solid rgba(255,255,255,.08);border-radius:14px;overflow:hidden;box-shadow:0 10px 28px rgba(0,0,0,.45)}
+.statusBar{display:flex;align-items:center;gap:7px;height:34px;padding:0 12px;border-bottom:1px solid rgba(255,255,255,.08);font-size:11px;color:#8a94a6}
+.statusBar .dot{width:6px;height:6px;border-radius:50%;background:#f59e0b;flex:none}
+.statusBar.ok .dot{background:#22c55e;box-shadow:0 0 6px rgba(34,197,94,.8);animation:pulse 2s ease-in-out infinite}
+.statusBar.error .dot{background:#ef4444;box-shadow:0 0 6px rgba(239,68,68,.8)}
+@keyframes pulse{0%,100%{box-shadow:0 0 0 0 rgba(34,197,94,.35)}50%{box-shadow:0 0 0 5px rgba(34,197,94,0)}}
+.statusBar .txt{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
+#stage{background:#000;display:flex;align-items:center;justify-content:center;position:relative;min-height:180px;aspect-ratio:16/9}
+canvas{display:block;max-width:100%;max-height:calc(100svh - 230px);object-fit:contain;touch-action:none;width:100%;height:100%;cursor:default}
+#stage:fullscreen{border:0;border-radius:0;width:100vw;height:100vh}
+#stage:fullscreen canvas{max-height:100vh;width:100%;height:100%;object-fit:contain}
+#placeholder{position:absolute;inset:0;display:grid;place-items:center;color:#8a94a6;background:#000;pointer-events:none;font-size:13px}
+.navBar{display:grid;grid-template-columns:repeat(4,1fr);height:44px;border-top:1px solid rgba(255,255,255,.08);background:#131720}
+.navBar button{background:none;border:0;color:#f0f3f8;font:inherit;font-size:10px;cursor:pointer;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px}
+.navBar button:active{background:#1c222e}
+.navBar button i{font-style:normal;font-size:16px;line-height:1}
+.navBar button:focus-visible{outline:2px solid #d94a3f;outline-offset:-2px}
+.bizRow{display:flex;gap:10px;margin-top:12px}
+button{font:inherit;cursor:pointer}
+button:focus-visible,input:focus-visible,canvas:focus-visible{outline:2px solid #d94a3f;outline-offset:2px}
+.launchBtn{background:#d94a3f;color:#fff;border:0;border-radius:10px;height:40px;flex:0 0 64%;font-size:14px;font-weight:600}
+.launchBtn:active{background:#b83b32}
+.launchBtn:disabled{opacity:.5;cursor:wait}
+.connBtn{flex:1;background:#1c222e;color:#f0f3f8;border:1px solid rgba(255,255,255,.08);border-radius:10px;height:40px;font-size:13px}
+.connBtn:active{background:#232a38}
+.helpCard{background:#0e1117;border:1px solid rgba(255,255,255,.06);border-radius:10px;padding:10px 12px;margin-top:12px}
+.helpCard p{font-size:11.5px;color:#6b7485;line-height:1.6;margin:4px 0;display:flex;gap:8px;align-items:flex-start}
+.helpCard p i{flex:none;width:4px;height:4px;border-radius:50%;background:#5a6375;margin-top:7px}
+.helpCard p b{color:#8a94a6;font-weight:600}
+#toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%);max-width:90vw;padding:8px 16px;background:rgba(28,34,46,.92);border:1px solid rgba(255,255,255,.12);color:#fff;border-radius:999px;font-size:12px;z-index:9;display:none;box-shadow:0 6px 20px rgba(0,0,0,.35)}
+.sheetWrap{position:fixed;left:0;right:0;top:0;bottom:0;z-index:80;display:none}
+.sheetWrap.open{display:block}
+.sheetWrap .backdrop{position:absolute;inset:0;background:rgba(0,0,0,.65)}
+.sheet{position:absolute;left:0;right:0;bottom:0;background:#161b26;border-radius:18px 18px 0 0;padding:14px 16px 20px;max-width:430px;margin:0 auto}
+.sheet h2{font-size:16px;margin:2px 0 4px;color:#f0f3f8}
+.sheet p{font-size:12px;color:#8a94a6;margin:0 0 10px;line-height:1.6}
+.sheet input{width:100%;box-sizing:border-box;background:#0b0e14;border:1px solid rgba(255,255,255,.08);border-radius:8px;padding:11px 12px;font:inherit;font-size:14px;color:#f0f3f8}
+.sheet input:focus{outline:none;border-color:#d94a3f}
+.sheet .row{display:flex;justify-content:flex-end;gap:8px;margin-top:12px}
+.sheet .cancel{background:none;border:0;color:#8a94a6;font-size:13px;padding:8px 10px}
+.sheet .send{background:#d94a3f;color:#fff;border:0;border-radius:8px;height:36px;padding:0 18px;font-size:13px;font-weight:700}
+.sheet label.small{font-size:12px;color:#8a94a6}
+@media(max-width:600px){.metaHead{padding:12px 12px 8px}main{padding:0 12px 24px}.helpCard p{display:flex}.helpCard p span{display:block}}
+@media(prefers-reduced-motion:no-preference){button{transition:background .15s}}
+.embedded-preview body{background:#0a0c10}
+.embedded-preview .metaHead,.embedded-preview .helpCard{display:none}
+.embedded-preview main{padding:6px;max-width:none}
+.embedded-preview .viewportCard{border-radius:10px}
+.embedded-preview .statusBar{height:28px}
+.embedded-preview .navBar{height:36px}
+.embedded-preview .bizRow{margin-top:6px}
+.embedded-preview .launchBtn,.embedded-preview .connBtn{height:32px}
+.embedded-preview #stage{min-height:0}
+.embedded-preview canvas{max-height:none}
+</style><script>
+if (location.pathname.endsWith('/preview')) document.documentElement.classList.add('embedded-preview');
+</script></head><body><header class="metaHead"><div><h1>安卓控制台</h1><p>Android 15 · 1280×720 · 阴阳师</p></div></header><main><div class="viewportCard"><div class="statusBar status" id="status" role="status"><i class="dot"></i><span class="txt">正在连接…</span></div><div id="stage"><canvas id="screen" tabindex="0" aria-label="安卓屏幕，可点击和拖动操作" width="1280" height="720"></canvas><div id="placeholder">正在加载安卓画面…</div></div><div class="navBar"><button id="back" type="button"><i>‹</i>返回</button><button id="home" type="button"><i>⌂</i>主页</button><button id="text" type="button"><i>✎</i>输入文字</button><button id="full" type="button"><i>⛶</i>全屏</button></div></div><div class="bizRow"><button class="launchBtn" id="launch" type="button">打开阴阳师</button><button class="connBtn" id="connBtn" type="button">关闭连接</button></div><div class="helpCard"><p><i></i><span><b>点击 / 拖动</b> 操作画面，点击输入框后可用键盘输入。</span></p><p><i></i><span><b>手机输入</b> 先点游戏输入框，再点「输入文字」。</span></p><p><i></i><span>关闭页面不会停止安卓或游戏。当前画面不含声音。</span></p></div></main><div class="sheetWrap" id="textWrap"><div class="backdrop" id="textBackdrop"></div><div class="sheet"><h2>向安卓输入文字</h2><p>先在游戏里选中输入框。账号、密码用直接输入；中文可选择粘贴。</p><input id="inputText" type="password" autocomplete="off" spellcheck="false" placeholder="输入要发送的内容" maxlength="1000" aria-label="要发送的文字"><div style="margin-top:10px"><label class="small"><input type="checkbox" id="showText"> 显示文字</label><label class="small" style="margin-left:16px"><input type="checkbox" id="pasteText"> 使用粘贴（中文）</label></div><div class="row"><button type="button" class="cancel" id="cancelText">取消</button><button type="button" class="send" id="sendText">发送</button></div></div></div><div id="toast" role="alert"></div>
+<script>
+const canvas=document.querySelector('#screen'),ctx=canvas.getContext('2d',{alpha:false});
+let socket=null,decoder=null,configBytes=null,configured=false,frames=0,lastFrame=0,connectGeneration=0,touchActive=false,connected=false;
+const $=s=>document.querySelector(s);
+function status(message,kind=''){ $('#status .txt').textContent=message;$('#status').className='statusBar status '+kind }
+function toast(message){$('#toast').textContent=message;$('#toast').style.display='block';clearTimeout(window.toastTimer);window.toastTimer=setTimeout(()=>$('#toast').style.display='none',4000)}
+function send(message){if(socket?.readyState===WebSocket.OPEN){socket.send(JSON.stringify(message));return true}toast('尚未连接，请稍后重试');return false}
+function key(code){send({type:'key',code})}
+function closeDecoder(){if(decoder && decoder.state!=='closed')decoder.close();decoder=null;configured=false;configBytes=null}
+function setConnUI(){ $('#connBtn').textContent=connected?'关闭连接':'重新连接' }
+function disconnect(){
+  if(socket){socket.onclose=null;socket.close();socket=null}
+  closeDecoder();frames=0;connected=false;setConnUI();
+  $('#placeholder').style.display='grid';$('#placeholder').textContent='已断开连接，点击重新连接恢复画面';
+  status('已断开连接 · 安卓仍在运行');
+  toast('已关闭连接，不再占用投屏');
+}
+function profileFromSPS(bytes){for(let i=0;i+7<bytes.length;i++){let n=0;if(bytes[i]===0&&bytes[i+1]===0&&bytes[i+2]===1)n=i+3;else if(bytes[i]===0&&bytes[i+1]===0&&bytes[i+2]===0&&bytes[i+3]===1)n=i+4;if(n && (bytes[n]&31)===7)return 'avc1.'+[...bytes.slice(n+1,n+4)].map(v=>v.toString(16).padStart(2,'0')).join('')}throw Error('未识别到视频编码信息')}
+function decodePacket(buffer){
+ const view=new DataView(buffer),flags=view.getBigUint64(0),isConfig=Boolean(flags&(1n<<63n)),isKey=Boolean(flags&(1n<<62n));const data=new Uint8Array(buffer,12);
+ if(isConfig){configBytes=new Uint8Array(data);const codec=profileFromSPS(data);if(decoder?.state!=='closed'){decoder.configure({codec,optimizeForLatency:true});configured=true}return}
+ if(!configured||!decoder||decoder.state!=='configured')return;
+ let frameData=data;if(isKey&&configBytes){frameData=new Uint8Array(configBytes.length+data.length);frameData.set(configBytes);frameData.set(data,configBytes.length)}
+ // 不累积延迟：解码显著落后时关闭本次连接，让用户明确重连。
+ if(decoder.decodeQueueSize>90)throw Error('网络或解码较慢，请重新连接');
+ decoder.decode(new EncodedVideoChunk({type:isKey?'key':'delta',timestamp:Number(flags&((1n<<62n)-1n)),data:frameData}));
+}
+async function connect(){
+ const generation=++connectGeneration;
+ if(!('VideoDecoder' in window)){status('请使用较新的 Chrome 或 Edge，并通过 HTTPS 打开此页','error');return}
+ if(socket){socket.onclose=null;socket.close();socket=null;await new Promise(r=>setTimeout(r,900))}
+ closeDecoder();frames=0;connected=false;setConnUI();$('#placeholder').style.display='grid';$('#placeholder').textContent='正在加载安卓画面…';status('正在连接安卓…');
+ decoder=new VideoDecoder({output:frame=>{try{if(canvas.width!==frame.displayWidth||canvas.height!==frame.displayHeight){canvas.width=frame.displayWidth;canvas.height=frame.displayHeight;$('#stage').style.aspectRatio=canvas.width+'/'+canvas.height}ctx.drawImage(frame,0,0,canvas.width,canvas.height);frames++;lastFrame=Date.now();$('#placeholder').style.display='none';if(frames===1){connected=true;setConnUI();status('已连接 · '+canvas.width+' × '+canvas.height+' · 可点击操作','ok')}}finally{frame.close()}},error:e=>{status('视频解码失败：'+e.message+'，请重新连接','error');connected=false;setConnUI();socket?.close()}});
+ socket=new WebSocket(new URL('ws',location.href).href.replace(/^http/,'ws'));socket.binaryType='arraybuffer';
+ socket.onmessage=e=>{if(generation!==connectGeneration)return;try{if(typeof e.data==='string'){const m=JSON.parse(e.data);if(m.type==='status')status(m.message);else if(m.type==='error'){status(m.message,'error');toast(m.message)}else if(m.type==='video')status('已连接，正在等待画面…')}else decodePacket(e.data)}catch(err){status(err.message,'error');connected=false;setConnUI();socket?.close()}};
+ socket.onerror=()=>{status('连接失败，请确认网络或刷新后重新登录','error');connected=false;setConnUI()};
+ socket.onclose=()=>{touchActive=false;connected=false;setConnUI();if(!$('#status').classList.contains('error'))status('画面连接已断开，安卓仍在运行；点击重新连接','error')};
+}
+function position(e){const r=canvas.getBoundingClientRect();const scale=Math.min(r.width/canvas.width,r.height/canvas.height),w=canvas.width*scale,h=canvas.height*scale;return{x:Math.max(0,Math.min(canvas.width-1,Math.round((e.clientX-r.left-(r.width-w)/2)/scale))),y:Math.max(0,Math.min(canvas.height-1,Math.round((e.clientY-r.top-(r.height-h)/2)/scale))),width:canvas.width,height:canvas.height}}
+canvas.onpointerdown=e=>{if(e.button!==0)return;e.preventDefault();canvas.focus({preventScroll:true});canvas.setPointerCapture(e.pointerId);touchActive=true;send({type:'touch',action:0,...position(e)})};
+canvas.onpointermove=e=>{if(touchActive){e.preventDefault();send({type:'touch',action:2,...position(e)})}};
+function endTouch(e){if(touchActive){send({type:'touch',action:1,...position(e)});touchActive=false}}canvas.onpointerup=endTouch;canvas.onpointercancel=endTouch;
+canvas.oncontextmenu=e=>{e.preventDefault();key(4)};
+canvas.onkeydown=e=>{if(e.ctrlKey||e.metaKey||e.altKey)return;const keys={Backspace:67,Delete:112,Enter:66,Tab:61,Escape:4,ArrowUp:19,ArrowDown:20,ArrowLeft:21,ArrowRight:22,Home:122,End:123};if(e.key in keys){e.preventDefault();key(keys[e.key])}else if(e.key.length===1){e.preventDefault();send({type:'text',text:e.key})}};
+canvas.onpaste=e=>{e.preventDefault();send({type:'paste',text:e.clipboardData.getData('text')})};
+$('#back').onclick=()=>key(4);$('#home').onclick=()=>key(3);
+$('#connBtn').onclick=()=>{ if(connected||socket){disconnect()} else {connect()} };
+$('#full').onclick=async()=>{try{if(document.fullscreenElement)await document.exitFullscreen();else await $('#stage').requestFullscreen()}catch{toast('当前浏览器不支持全屏，可横屏操作')}};
+$('#launch').onclick=async()=>{const b=$('#launch');b.disabled=true;try{const r=await fetch('api/launch',{method:'POST'});if(r.status===401){location.href='login';return}const j=await r.json();if(!r.ok)throw Error(j.error||'启动失败');toast('已打开游戏，首次加载请稍候')}catch(e){toast(e.message)}finally{b.disabled=false}};
+$('#text').onclick=()=>{$('#inputText').value='';$('#textWrap').classList.add('open');$('#inputText').focus()};
+$('#cancelText').onclick=()=>{$('#inputText').value='';$('#textWrap').classList.remove('open')};
+$('#textBackdrop').onclick=()=>{$('#inputText').value='';$('#textWrap').classList.remove('open')};
+$('#showText').onchange=e=>$('#inputText').type=e.target.checked?'text':'password';
+$('#sendText').onclick=()=>{if(send({type:$('#pasteText').checked?'paste':'text',text:$('#inputText').value})){$('#inputText').value='';$('#textWrap').classList.remove('open');toast('已发送')}};
+if (document.documentElement.classList.contains('embedded-preview') && parent !== window) {
+    const main = document.querySelector('main');
+    const reportHeight = () => parent.postMessage({
+        type: 'android-preview-height', height: main.getBoundingClientRect().height
+    }, location.origin);
+    new ResizeObserver(reportHeight).observe(main);
+    reportHeight();
+}
+window.addEventListener('pagehide',()=>{socket?.close();closeDecoder()});
+connect();
+</script></body></html>

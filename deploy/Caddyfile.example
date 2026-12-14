@@ -1,0 +1,67 @@
+# 复制为 deploy/Caddyfile 并按需调整 SITE_ADDRESS / PUBLIC_ORIGIN。
+# - 本地 HTTP 试用：SITE_ADDRESS=:8080, PUBLIC_ORIGIN=http://localhost:8080
+# - 生产 HTTPS 域名：SITE_ADDRESS=your-domain.example.com, PUBLIC_ORIGIN=https://your-domain.example.com
+
+{$SITE_ADDRESS::8080} {
+    encode zstd gzip
+    header Referrer-Policy "no-referrer"
+
+    # 现代多角色运维工作台
+    redir / /android/tasks/ 302
+    redir /android/tasks /android/tasks/ 308
+    handle_path /android/tasks/* {
+        route {
+            forward_auth web-control:8080 {
+                uri /panel-session
+            }
+            header X-Content-Type-Options nosniff
+            header X-Frame-Options SAMEORIGIN
+            header Cache-Control "private, no-cache"
+            root * /srv/workbench
+            file_server
+        }
+    }
+
+    # OAS 多角色 API（严格路径白名单 + Origin 防跨站）
+    handle_path /android/task-api/* {
+        route {
+            @cross header Sec-Fetch-Site cross-site
+            respond @cross 403
+
+            @foreign {
+                header Origin *
+                not header Origin {$PUBLIC_ORIGIN:http://localhost:8080}
+            }
+            respond @foreign 403
+
+            @badws {
+                path /ws/* /rp/*/ws/*
+                not header Origin {$PUBLIC_ORIGIN:http://localhost:8080}
+            }
+            respond @badws 403
+
+            forward_auth web-control:8080 {
+                uri /panel-session
+            }
+            header Cache-Control "private, no-store"
+
+            @oasroute path_regexp allowedoas ^/(role-catalog(/(scan|board|recycle|r[0-9a-f]{24}/manage))?|oas1/recent-log|rp/r[0-9a-f]{24}/(info|acknowledge|schedule|tasks_summary|i18n|diagnostic/[A-Za-z0-9_]+|reauth/(start|status|qr|refresh|cancel|clear)|test|script_menu|config_(list|all)|home/(test|home_menu|additional_translate|chinese_translate)|ws/oas1|oas1/recent-log|oas1/[A-Za-z0-9_]+/(args|sync_next_run|copy_to)|oas1/[A-Za-z0-9_]+/[A-Za-z0-9_]+/[A-Za-z0-9_]+/value))$
+            reverse_proxy @oasroute engine:22288 {
+                header_up -Authorization
+                header_up -Cookie
+                header_down -Access-Control-Allow-Origin
+                header_down -Access-Control-Allow-Credentials
+                flush_interval -1
+            }
+            respond 404
+        }
+    }
+
+    # 安卓实时画面与登录入口
+    redir /android /android/ 308
+    handle_path /android/* {
+        reverse_proxy web-control:8080 {
+            flush_interval -1
+        }
+    }
+}
