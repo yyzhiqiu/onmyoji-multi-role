@@ -1,126 +1,122 @@
-<div align="center">
+# Onmyoji Multi-Role（阴阳师多角色云端自动化套件）
 
-# OnmyojiAutoScript
+基于开源项目 `OnmyojiAutoScript`（OAS）深度扩展的**私有自托管多角色阴阳师自动化与运维套件**。
 
-<br>
+支持在**单台安卓模拟器 / 云端 Redroid Android 15 容器**上 24 小时安全轮跑多个账号与多个区服角色，提供零构建响应式 Web 运维工作台、轻量 `scrcpy` 实时画面操控，以及免 Root、不收集游戏密码的网页扫码重授权闭环。
 
-<div>
-    <img alt="python" src="https://img.shields.io/badge/python-3.10-%233776AB?logo=python">
-</div>
-<div>
-    <img alt="platform" src="https://img.shields.io/badge/platform-Windows-blueviolet">
-</div>
-<div>
-    <img alt="license" src="https://img.shields.io/github/license/runhey/OnmyojiAutoScript">
-    <img alt="GitHub repo size" src="https://img.shields.io/github/repo-size/runhey/OnmyojiAutoScript">
-    <img alt="GitHub all releases" src="https://img.shields.io/github/downloads/runhey/OnmyojiAutoScript/total">
-    <img alt="stars" src="https://img.shields.io/github/stars/runhey/OnmyojiAutoScript?style=social">
-</div>
-<br>
+---
 
-阴阳师自动化脚本 
+## 核心特性
 
-一键托管
+### 1. 多账号 / 多角色安全调度内核
+- **零密码、零 Root 读写游戏文件**：不读取或上传任何游戏登录态文件；通过视觉识别模拟网易官方 SDK 切换账号 → 区服/角色名消歧 → 二次选角 → 进庭院双帧 UID 核验。
+- **同区双角色精确消歧**：同一通行证在同一区服存在多个角色卡时，按「区服 + 卡片角色名」唯一锁定目标，仅在真正歧义时触发硬熔断保护。
+- **同账号粘性与 10 分钟极速接力**：刚跑完任务的同账号获得软粘性优先排程，避免反复切号；同角色 10 分钟内在庭院连续执行任务直接复用已核实身份，省去重复打开设置页。
+- **网页端扫码重新授权**：检测到 QQ / 微信等第三方登录态过期时，自动暂停同账号角色，支持在网页工作台内实时截取授权二维码直接手机扫码恢复。
+- **顶号保护与异常分级**：识别“其他设备登录”自动进入账号冷却；可恢复切号异常与导航卡顿自动延后重试，保留异常现场帧与结构化日志，绝不将未确认状态误报为成功。
 
+### 2. 深度精修的日常任务策略
+- **结界挂卡（`KekkaiActivation`）**：精准识别 6★ / 5★ 星级图标与收益数值，支持仅挂单类或主类无卡自动降级（如 `太鼓(先6后5·低收益) → 斗鱼(仅6★·高收益)`）。
+- **结界蹭卡（`KekkaiUtilize`）**：按实际收益精确分档（76 太鼓与 151 斗鱼同为满档），支持同档优先斗鱼或优先太鼓、先同区后跨区、每日庭院事务自动签到与按天缓存、万华牌/扩展包弹窗自动取消拦截。
+- **式神委派 / 地域鬼王 / 狩猎战 / 逢魔之时**：严格委派标题匹配、低声望鬼王候选位自动兜底、狩猎战（麒麟/阴界之门）变灰准备鼓亮度过滤防连点、周三停服与更新弹窗自动识别与平滑等待。
 
-### [文档](https://runhey.github.io/OnmyojiAutoScript-website/)
+### 3. 现代零构建 Web 运维工作台 + 实时画面控制
+- **`workbench/`**：单文件零构建 HTML/CSS/JS，手机与桌面自适应，支持全局调度看板、角色启停/排序/改名/回收站、核心任务规则摘要、跨角色批量复制参数、一键「立即」排入队列、异常现场帧放大核对与结构化运行日志。
+- **`web-control/`**：基于 `aiohttp` + 官方 `scrcpy-server.jar`（H.264 WebCodecs）的极轻量浏览器投屏与触控服务，并作为 Caddy `forward_auth` 会话认证网关。
 
-#### 主仓库: [https://github.com/runhey/OnmyojiAutoScript](https://github.com/runhey/OnmyojiAutoScript)
+---
 
-</div>
+## 目录结构
 
-阴阳师，作为一个手游，已经进入了生命周期的晚期。从现在到关服的这段时间里，请减少花费在阴阳师上的时间，把一切都交给 OAS。
+```text
+.
+├── module/               # OAS 核心 + 多角色编排内核（role_* / login_notices / sdk_accounts）
+├── tasks/                # OAS 任务模块 + 实战精修任务与新增视觉模板
+├── assets/               # 游戏视觉模板与中文译文
+├── rotation_reference/   # 纯 UI 切号与登录状态参考模板
+├── workbench/            # 现代零构建多角色 Web 运维工作台（index.html）
+├── web-control/          # scrcpy 实时画面与登录认证服务
+├── deploy/               # Docker / Redroid / Caddy 一键编排与初始化脚本
+│   ├── Dockerfile.engine
+│   ├── docker-compose.yml
+│   ├── Caddyfile.example
+│   ├── .env.example
+│   └── init-auth.py
+└── tests/                # 24 套单元测试与回归测试
+```
 
-## 功能 Features
+---
 
-- **日常任务**: 悬赏封印、小猫咪、小杂签到、金币妖怪、年兽、花合战、地鬼、封魔、御魂整理
-- **每周相关**: 真蛇、秘闻竞速、神秘商店、搜刮商店、斗技、每周小杂事
-- **阴阳寮**: 结界上卡、结界蹭卡、结界突破、寮突破、狩猎战、集体任务、道馆
-- **御魂副本**: 八岐大蛇、业原火、日轮之城、永生之海、六道之门
-- **肝帝专属**: 探索、契灵、御灵、觉醒副本、石距、百鬼夜行
-- **限时活动**: 每期爬塔、超鬼王、对弈竞猜、花车巡游、智力答题
+## 5 分钟快速部署（Docker Compose）
 
-### 显著特点 
-- **全部任务**: 你能想到的没有想到的都有，一条龙给你解放双手（该画饼画饼，该挖坑挖坑）
-- **无缝衔接**: 时间管理大师，优异的任务调度系统，无缝寄养，无缝执行任务
-- **装饰可选**: 全部初始皮肤是什么鬼，这里支持你喜欢的庭院、主题等等，[详细说明](https://github.com/runhey/OnmyojiAutoScript/issues/180)
-- **百鬼夜行**: 利用AI来智能撒豆子，模型包含所有式神，[效果展示](https://runhey.github.io/OnmyojiAutoScript-website/docs/user-manual/hyakkiyakou)
+### 前置准备
+- Docker 24+ 与 Docker Compose v2
+- Python 3.10+（仅用于运行一次性初始化脚本生成登录密码哈希）
+- 安卓执行环境二选一：
+  - **模式 A（推荐云端 Linux）**：使用内置 `redroid` Profile 直接在容器里跑无头 Android 15（需宿主机内核支持 `binder`，如 Ubuntu/Debian 安装 `linux-modules-extra`）；
+  - **模式 B（本地模拟器 / 真机）**：使用 MuMu 12 / 雷电 9 / 物理安卓机（分辨率设为 `1280×720`、`240 dpi`），开启 ADB 调试并在 `.env` 中指定 `ANDROID_SERIAL`。
 
-## 许可证 LICENSE
+### 第一步：生成配置与管理账号
+```bash
+cd deploy
+cp .env.example .env
+cp Caddyfile.example Caddyfile
+mkdir -p data/config data/log data/android data/web-control-state data/caddy-data data/caddy-config
+touch data/deploy-template.lock
 
-This project is licensed under the GNU General Public License v3.0.
+# 生成 web-control 与工作台的管理员登录凭据（scrypt 哈希，权限 0600）
+python3 init-auth.py --username admin
+```
 
-## 声明 Announcement
-本软件开源、免费，仅供学习交流使用。开发者团队拥有本项目的最终解释权。使用本软件产生的所有问题与本项目与开发者团队无关。
-OAS is a free open source software, if you paid for OAS from any channel, please refund.
-OAS 是一款免费开源软件，如果你在任何渠道付费购买了OAS，请退款。
+按实际环境编辑 `deploy/.env`：
+- 本地试用保持默认 `PUBLIC_ORIGIN=http://localhost:8080` 与 `SITE_ADDRESS=:8080`；
+- 公网 HTTPS 域名部署改为 `PUBLIC_ORIGIN=https://your-domain.example.com` 与 `SITE_ADDRESS=your-domain.example.com`（Caddy 会自动签发 Let's Encrypt 证书）；
+- 使用外部模拟器时将 `ANDROID_SERIAL` 改为如 `host.docker.internal:16384`。
 
-## 关于 Alas
-OAS 基于碧蓝航线脚本 [AzurLaneAutoScript](https://github.com/LmeSzinc/AzurLaneAutoScript) 开发，考虑到星穹铁道脚本 [StarRailCopilot](https://github.com/LmeSzinc/StarRailCopilot) 中所提及的问题，
-OAS 在其基础上进行了如下优化：
-- **调整设计架构**: 将前后端拆离出来更加灵活，方便后续的维护和扩展；优化代码架构使其减少同游戏耦合，更加通用。
-- **搭建新的GUI**: 原先的方案过于臃肿，选用 [flutter](https://flutter.cn) 搭建一个全平台的界面端，界面更加舒适简洁
-- **新的OCR库**: 跟随 [LmeSzinc](https://github.com/LmeSzinc) 的步伐， [ppocr-onnx](https://github.com/triwinds/ppocr-onnx) 更加简易使用，精度更高速度更快 
-- **新的Assets管理**: 构建了一个新的Assets管理系统，更加方便的管理游戏资源如图片，文字，点击等等
-- **配置文件 [pydantic](https://github.com/pydantic/pydantic) 化**: pydantic 可以更加优雅的管理用户配置
+### 第二步：启动服务
+```bash
+# 模式 A：连同云端 Redroid Android 15 容器一起启动
+docker compose --profile redroid up -d --build
 
-## 相关项目 Relative Repositories
+# 模式 B：连接外部/本地已启动的模拟器
+docker compose up -d --build
+```
 
-- [Alas](https://github.com/LmeSzinc/AzurLaneAutoScript): 碧蓝航线的自动化脚本
-- [SRC](https://github.com/LmeSzinc/StarRailCopilot): 星铁速溶茶，崩坏：星穹铁道脚本，基于下一代Alas框架。
-- [OASX](https://github.com/runhey/OASX): 同 OAS 对接的全平台 GUI
-- [NikkeAutoScript](https://github.com/megumiss/NIKKEAutoScript): 胜利女神：NIKKE 自动日常脚本
-- [AAS](https://github.com/TheFunny/ArisuAutoSweeper): 蔚蓝档案自动化脚本
-- [MAA](https://github.com/MaaAssistantArknights/MaaAssistantArknights): 明日方舟小助手，全日常一键长草
-- [FGO-py](https://github.com/hgjazhgj/FGO-py): 全自动免配置跨平台开箱即用的Fate/Grand Order助手
-- [OAS-website](https://github.com/runhey/OnmyojiAutoScript-website): OAS 的文档网站，使用 [docusaurus](https://docusaurus.io/) 构建
-- [ppocr-onnx](https://github.com/triwinds/ppocr-onnx): OCR 库，基于 onnxruntime 和 PaddleOCR
-- [gurs](https://github.com/2833844911/gurs): 基于赛贝尔曲线模拟滑动轨迹, 引入其轨迹模拟人手滑动
+### 第三步：登录游戏并扫描角色
+1. 浏览器访问 `http://localhost:8080/android/`，使用刚才设置的管理员账号登录；
+2. 在实时画面中安装并打开《阴阳师》官方客户端，在网易 SDK 中登录并记住你要托管的账号；
+3. 访问 `http://localhost:8080/android/tasks/` 进入运维工作台，点击右上角「管理角色 → 扫描识别角色」，识别完成后按需开启对应角色的任务与调度开关。
 
-## 联系/加入我们 Contact/Join Us
+---
 
+## 本地运行测试
 
+无需 GPU 或模拟器即可运行核心纯 Python 单元测试与前端语法校验：
 
-相对于其他的游戏，阴阳师玩家总体而言对脚本这类工具具有极高的排斥性。树大招风，无论你是否喜欢 OAS ，我们都希望你不在互联网上进行宣传，这保护 OAS , 也保护开发者们。
+```bash
+python3 -m unittest discover -s tests -p "test_log_scan_fixes.py" -v
+python3 -m unittest discover -s tests -p "test_workbench_enhancements.py" -v
+python3 -m unittest discover -s tests -p "test_reauth.py" -v
+python3 -m unittest discover -s tests -p "test_activation_rule.py" -v
+python3 -m unittest discover -s tests -p "test_utilize_rule.py" -v
+```
 
-为此保持较高的入群门槛: 
-#### QQ交流群: 1群465946275 2群1076565458
-- 你的QQ等级必须大于32级(🌞🌞)，注册时间超过一年，低等级账号成分复杂，还请见谅。
-- 你必须拥有一个 Github 账户来点一个 **Star** (这并不影响你入群后取消Star)，同样的要求注册时间过半年。
-- 入群验证填入你的 Github `username`(不是`name`)，无需在意问题是什么，由QQ机器人审核(机器永远的对的)。
+---
 
-#### QQ开发群: 207613181 (有意开发本项目请加此群, 请不要胡乱加群)
+## 同步上游任务 / 活动更新
 
-- 开发规划：[#354](https://github.com/runhey/OnmyojiAutoScript/issues/354)
-- OAS 继承了 Alas 的设计思路，极大简便了开发，欢迎提交 PR，挑选你感兴趣的部分进行开发即可。
-- OAS 仍在活跃中， 我们会不定期发布未来的工作在 Issues 上并标记为 `help wanted`，欢迎向 OAS 提交 PR，我们会认真阅读你的每一行代码的。
+本仓库保留了 `OnmyojiAutoScript` 完整的原生 `module/`、`tasks/`、`assets/` 目录结构，基准快照标记在 `upstream-base` 分支（对应上游 `d1881b8`）。若后续需要同步社区的新活动爬塔或 UI 切图更新：
 
-## 安装 Installation 
+```bash
+git remote add upstream <社区维护的上游 OAS 仓库地址>
+git fetch upstream
+# 仅挑取目标活动或切图提交，避免大面积冲突
+git cherry-pick <commit-sha>
+```
 
-- [学会提问](https://runhey.github.io/OnmyojiAutoScript-website/docs/user-manual/scientific-question): 最基本的要求，**必看必学必会**
-- [用户手册](https://runhey.github.io/OnmyojiAutoScript-website/docs/user-manual/getting-started): 在线手册，不定期更新，包含所有使用说明
-- [安装教程](https://runhey.github.io/OnmyojiAutoScript-website/docs/user-manual/installation): 保姆式安装手册,多翻翻有惊喜
-- [开发文档](https://runhey.github.io/OnmyojiAutoScript-website/docs/development/preamble): 虽然迭代很多、年久失修，但入门开发必读，具体以源码为准
+---
 
-## 鸣谢 Acknowledgements
+## 开源协议与免责声明
 
-感谢所有参与到开发/测试中的朋友们
-
-[![Contributors](https://contributors-img.web.app/image?repo=runhey/OnmyojiAutoScript)](https://github.com/runhey/OnmyojiAutoScript/graphs/contributors)
-
-感谢所有完善文档的朋友们
-
-[![Contributors](https://contributors-img.web.app/image?repo=runhey/OnmyojiAutoScript-website)](https://github.com/runhey/OnmyojiAutoScript-website/graphs/contributors)
-
-<div align="center">
-
-## Star History
-
-[![Star History Chart](https://star-history.dera.page/svg?repos=runhey/OnmyojiAutoScript&type=Date)](https://star-history.dera.page/#runhey/OnmyojiAutoScript&Date)
-
-
-## ⚡ Visitor count
-
-![](https://profile-counter.glitch.me/runhey-OnmyojiAutoScript/count.svg)
-
-</div>
+- 本项目遵循 **GNU General Public License v3.0（GPL-3.0）** 开源，详见 [LICENSE](LICENSE) 与上游致谢 [NOTICE.md](NOTICE.md)。
+- 本项目仅供个人学习自动化测试、视觉识别与容器编排技术使用，请遵守游戏服务条款，切勿用于任何商业代练或违反公平原则的用途。
