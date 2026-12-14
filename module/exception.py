@@ -31,6 +31,10 @@ class GameStuckError(Exception):
     pass
 
 
+class FosterPreflightUnclear(GameStuckError):
+    """尚未点击任何式神，不能安全完成本轮寄养准备。"""
+
+
 class GameBugError(Exception):
     # An error has occurred in Azur Lane game client. Alas is unable to handle.
     # A restart should fix it.

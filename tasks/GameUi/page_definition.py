@@ -53,6 +53,9 @@ class Transition:
     on_leave_success: list[ActionLike] = field(default_factory=list)
     on_leave_failure: list[ActionLike] = field(default_factory=list)
 
+    arrival_timeout: float = 15.0
+    while_waiting: ActionLike | None = None
+
     def __post_init__(self):
         """补齐未显式提供的边 key。"""
 
@@ -149,11 +152,13 @@ class Page:
         action: ActionLike,
         *,
         cost: float = 0.0,
+        arrival_timeout: float = 15.0,
         key: str | None = None,
         on_enter_success: Iterable[ActionLike] = None,
         on_enter_failure: Iterable[ActionLike] = None,
         on_leave_success: Iterable[ActionLike] = None,
         on_leave_failure: Iterable[ActionLike] = None,
+        while_waiting: ActionLike | None = None,
     ) -> Transition:
         """声明从当前页面到目标页面的一条边。
 
@@ -162,6 +167,7 @@ class Page:
             action: 尝试跳转时执行的动作。
             cost: 边的额外代价。
             key: 边的唯一标识；为空时自动生成。
+            while_waiting: 等待终点时处理已识别的中间界面。
             on_enter_success: 边级进入成功 hook。
             on_enter_failure: 边级进入失败 hook。
             on_leave_success: 边级离开成功 hook。
@@ -175,6 +181,8 @@ class Page:
             source=self,
             destination=destination,
             action=action,
+            arrival_timeout=arrival_timeout,
+            while_waiting=while_waiting,
             cost=cost,
             key=key,
             on_enter_success=list(on_enter_success or []),

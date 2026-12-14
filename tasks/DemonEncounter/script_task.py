@@ -1,6 +1,7 @@
 # This Python file uses the following encoding: utf-8
 # @author runhey
 # github https://github.com/runhey
+import re
 import time
 from time import sleep
 
@@ -15,6 +16,7 @@ from module.base.timer import Timer
 from tasks.Component.SwitchSoul.switch_soul import SwitchSoul
 from tasks.DemonEncounter.config import BossType, DemonEncounter, convert_to_general_battle_config
 from tasks.GameUi.game_ui import GameUi
+from tasks.GameUi.courtyard_hud import town_landmarks
 from tasks.GameUi.page import page_town, page_demon_encounter_realworld, page_shikigami_records
 from tasks.DemonEncounter.assets import DemonEncounterAssets
 from tasks.Component.GeneralBattle.general_battle import GeneralBattle
@@ -34,6 +36,16 @@ class LanternClass(Enum):
 
 class ScriptTask(GameUi, GeneralBattle, DemonEncounterAssets, SwitchSoul):
     conf: DemonEncounter = None
+    unstarted_boss = '现世探索剩余 0/4；首领次数未读清，未发起挑战'
+    saved_lantern_warnings = None
+
+    def resume_unstarted_boss(self, saved_result):
+        # 仅接受已经登记“四次探索用完、从未发起首领挑战”的本日结果。
+        previous = saved_result.partition('；收尾未完成')[0]
+        if previous == self.unstarted_boss:
+            self.saved_lantern_warnings = []
+        elif previous.startswith(self.unstarted_boss + '；'):
+            self.saved_lantern_warnings = [previous[len(self.unstarted_boss) + 1:]]
 
     def run(self):
         self.conf = self.config.demon_encounter
@@ -47,29 +59,87 @@ class ScriptTask(GameUi, GeneralBattle, DemonEncounterAssets, SwitchSoul):
             self.goto_page(page_shikigami_records)
             self.checkout_soul()
         self.goto_page(page_demon_encounter_realworld)
-        # 顶部"今日挑战次数:X/1"检测, 0/1表示今日已打过, 直接结束
-        if self.check_challenge_done():
-            logger.info('Challenge count 0/1, already challenged today')
-            self.set_next_run(task='DemonEncounter', success=True, finish=False)
-            raise TaskEnd('DemonEncounter')
-        self.execute_lantern()
-        self.execute_boss()
+        # 右下角是探索次数，顶部是首领挑战次数。两者独立结算。
+        self.lantern_warnings = list(self.saved_lantern_warnings or ())
+        if self.saved_lantern_warnings is None:
+            self.execute_lantern()
+            self.goto_page(page_demon_encounter_realworld)
+        else:
+            logger.info('本日四次探索已核实，这次只补尚未发起的首领挑战')
+        before = self.read_boss_count()
+        if before is None:
+            self.finish_daily(self.unstarted_boss, False)
+        current, total = before
+        if self.saved_lantern_warnings is not None:
+            # 用户也可能从其他设备打过首领。只在探索已尽且挑战次数仍满时补一次。
+            if current != total:
+                self.finish_daily(f'本轮只补首领；游戏内剩余 {current}/{total}，已停止补挑战', False)
+            for _ in range(2):
+                self.screenshot()
+                if not self.appear(self.I_DE_LOCATION) or self.O_DE_COUNTER.ocr(self.device.image) != (0, 4, 4):
+                    self.finish_daily('本轮只补首领；未能核实探索剩余 0/4，未发起挑战', False)
+                time.sleep(.5)
+        if current == 0:
+            self.finish_daily(f'现世探索剩余 0/4；首领剩余 0/{total}，本轮未发起挑战', True)
 
-        self.set_next_run(task='DemonEncounter', success=True, finish=False)
+        self.execute_boss()
+        self.goto_page(page_demon_encounter_realworld)
+        after = self.read_boss_count()
+        if after is None or after[1] != total or after[0] >= current:
+            self.finish_daily('现世探索剩余 0/4；首领结果未核实，按失败间隔复查', False)
+        self.finish_daily(f'现世探索剩余 0/4；首领挑战已核实，剩余次数 {current}/{total} → {after[0]}/{total}', True)
+
+    def finish_daily(self, message: str, success: bool):
+        if self.lantern_warnings:
+            success = False
+            message += '；' + '、'.join(dict.fromkeys(self.lantern_warnings))
+        self.result_message = message
+        (logger.info if success else logger.warning)(message)
+        self.set_next_run(task='DemonEncounter', success=success, finish=False)
         raise TaskEnd('DemonEncounter')
 
-    def check_challenge_done(self) -> bool:
-        """
-        OCR识别现世逢魔顶部"今日挑战次数:剩余/总", 支持老号X/1与新号X/2
-        DigitCounter 返回 (current, remain, total), current 即剩余次数
-        :return: True表示剩余=0, 今日已打过
-        """
-        current, _remain, total = self.O_DE_CHALLENGE_COUNT.ocr(self.device.image)
-        if total > 0:
-            logger.info(f'Demon encounter challenge count: {current}/{total}')
-            return current == 0
-        logger.warning('Challenge count not recognized, assume attempts remain')
-        return False
+    def read_map_boss_counter(self):
+        current, _, total = self.O_DE_CHALLENGE_COUNT.ocr(self.device.image)
+        if total > 0 and 0 <= current <= total:
+            return current, total
+        # 部分画面窄框只读出一个数字。完整标签和分隔符都匹配时才采信。
+        from module.ocr.models import get_ocr_model
+        crop = self.device.image[67:102, 530:756, ::-1].copy()
+        text, score = get_ocr_model().ocr_single_line(crop)
+        match = re.fullmatch(r'今日挑战次数[:：]([0-9]{1,2})[/／]([0-9]{1,2})', text.replace(' ', ''))
+        if match and score >= .86:
+            current, total = map(int, match.groups())
+            if 0 <= current <= total and total > 0:
+                return current, total
+        return None
+
+    def read_boss_count(self):
+        deadline = time.monotonic() + 25
+        previous = None
+        town_frames = 0
+        reentered = False
+        while time.monotonic() < deadline:
+            self.screenshot()
+            count = None
+            if self.appear(self.I_DE_LOCATION):
+                town_frames = 0
+                count = self.read_map_boss_counter()
+                if count is not None and previous == count:
+                    logger.info(f'首领今日剩余挑战次数 {count[0]}/{count[1]}')
+                    return count
+            elif not reentered and town_landmarks(self):
+                town_frames += 1
+                if town_frames >= 2:
+                    # 战斗收尾可能先闪过地图，再退回町中。沿已有导航重新进图一次。
+                    logger.info('核对次数时已退回町中，重新进入逢魔地图')
+                    self.goto_page(page_demon_encounter_realworld)
+                    reentered = True
+                    deadline = time.monotonic() + 25
+            else:
+                town_frames = 0
+            previous = count
+            time.sleep(.7)
+        return None
 
     def checkout_soul(self):
         """
@@ -90,11 +160,11 @@ class ScriptTask(GameUi, GeneralBattle, DemonEncounterAssets, SwitchSoul):
         打boss
         :return:
         """
-        logger.hr('Start boss battle', 1)
+        logger.hr('开始首领挑战', 1)
 
         def find_boss():
             search_button = self.I_DE_BOSS_BEST if self.best_demon_enable else self.I_DE_BOSS
-            boss_name = 'best boss' if self.best_demon_enable else 'normal boss'
+            boss_name = '极逢魔首领' if self.best_demon_enable else '普通逢魔首领'
 
             # 每轮搜索前若中央有未购买的宝箱展示, 先点左下角定位(小指针)把它挪开;
             # 一整轮(2次搜索)都没找到则重进逢魔之时清状态, 最多3轮。
@@ -165,132 +235,268 @@ class ScriptTask(GameUi, GeneralBattle, DemonEncounterAssets, SwitchSoul):
                 f'Cannot enter {boss_name} after 3 re-enter rounds'
             )
 
-        def enter_boss():
-            logger.info('trying to enter boss...')
-            # 点击集结挑战
-            boss_fire_count = 0  # 五次没点到就意味着今天已经挑战过了
-            ocr_people_item = self.O_DE_BEST_BOSS_PEOPLE if self.best_demon_enable else self.O_DE_BOSS_PEOPLE
-            while 1:
-                self.screenshot()
-
-                if self.appear(self.I_BOSS_FIRE) or self.appear(self.I_BEST_BOSS_FIRE):
-                    current, remain, total = ocr_people_item.ocr(self.device.image)
-                    if total == 300 and current >= 290:
-                        logger.info('Boss battle people is full')
-                        if not self.appear(self.I_UI_BACK_RED):
-                            logger.warning('Boss battle people is full but no red back')
-                            continue
-                        self.ui_click_until_disappear(self.I_UI_BACK_RED)
-                        # 退出重新选一个没人慢的boss
-                        logger.info('Exit and reselect')
-                        return False
-
-                logger.info('Boss battle people is not full')
-
-                if self.appear(self.I_BOSS_CONFIRM):
-                    self.ui_click(self.I_BOSS_NO_SELECT, self.I_BOSS_SELECTED)
-                    self.ui_click(self.I_BOSS_CONFIRM, self.I_BOSS_GATHER)
-                    break
-                if self.appear(self.I_BOSS_GATHER):
-                    break
-                if boss_fire_count >= 5:
-                    logger.warning('Boss battle already done')
-                    self.set_next_run(task='DemonEncounter', success=False, finish=True, server=True)
-                    self.ui_click_until_disappear(self.I_UI_BACK_RED)
-                    raise TaskEnd('DemonEncounter')
-
-                if (self.appear_then_click(self.I_BOSS_FIRE, interval=3)
-                        or self.appear_then_click(self.I_BEST_BOSS_FIRE, interval=3)):
-                    boss_fire_count += 1
-                    continue
-            return True
-
         fail_count = 0
         while True:
             if fail_count >= 5:
-                return
+                self.finish_daily('现世探索剩余 0/4；五次首领集结均已满员', False)
             if not find_boss():
                 continue
-            if enter_boss():
+            if self.join_boss():
                 break
             fail_count += 1
 
-        logger.info('Boss battle confirm and enter')
-        # 等待挑战, 5秒也是等
+        logger.info('进入首领结果核对流程')
         time.sleep(5)
-        # 延长时间并在战斗结束后改回来
+        saved_timer = self.device.stuck_timer_long
         self.device.stuck_timer_long = Timer(480, count=480).start()
-        preset_switched = False
-        while True:
+        try:
+            self.wait_boss_battle()
+        finally:
+            self.device.stuck_timer_long = saved_timer
+            saved_timer.reset()
+
+    def boss_fight_visible(self):
+        # 集结倒计时可能很短，下一帧已进入准备、战斗或结算，不能只等集结标志。
+        return (self.appear(self.I_PREPARE_HIGHLIGHT)
+                or self.appear(self.I_PREPARE_DARK)
+                or self.is_in_real_battle(False)
+                or self.appear(self.I_DE_WIN)
+                or self.appear(self.I_WIN)
+                or self.appear(self.I_FALSE)
+                or self.appear(self.I_REWARD))
+
+    def boss_wait_failed(self, message):
+        from pathlib import Path
+        from PIL import Image
+        path = Path('config/rotation/diagnostics')
+        try:
+            path.mkdir(parents=True, exist_ok=True, mode=0o700)
+            image = path / ('demon-boss-' + datetime.now().strftime('%Y%m%d-%H%M%S-%f') + '.png')
+            Image.fromarray(self.device.image).save(image)
+            image.chmod(0o600)
+            logger.warning(f'首领等待异常，现场截图已保存：{image}')
+        except Exception as exc:
+            logger.warning(f'首领异常截图保存失败：{type(exc).__name__}')
+        raise GameStuckError(message)
+
+    def join_boss(self):
+        logger.info('已找到首领，准备加入集结')
+        deadline = time.monotonic() + 90
+        clicks = 0
+        next_click = 0
+        map_frames = 0
+        last_phase = None
+        people = self.O_DE_BEST_BOSS_PEOPLE if self.best_demon_enable else self.O_DE_BOSS_PEOPLE
+        while time.monotonic() < deadline:
             self.screenshot()
-            if self.appear(self.I_BOSS_DONE_CHECK):
-                break
-            if self.appear(self.I_BOSS_GATHER):
-                self.device.stuck_record_clear()
-                self.device.stuck_record_add('BATTLE_STATUS_S')
-                logger.info('Boss Gathering...')
-                sleep(2)
-                continue
-            if self.appear(self.I_BOSS_WAIT):
-                logger.info('Boss battle failed, waiting for 2 seconds...')
-                sleep(2)
-                continue
-            if self.appear(self.I_PREPARE_HIGHLIGHT):
-                if preset_switched:
-                    self.run_general_battle()
-                    continue
-                preset_switched = True
-                # 逢魔其他战斗会影响current_count导致大于0
-                self.current_count = 0
-                if self.best_demon_enable:
-                    general_battle_config = convert_to_general_battle_config(self.boss_type,
-                                                                             best_demon_battle_conf=self.conf.best_demon_battle_config)
-                else:
-                    general_battle_config = convert_to_general_battle_config(self.boss_type,
-                                                                             demon_battle_conf=self.conf.demon_battle_config)
-                self.run_general_battle(config=general_battle_config)
-                continue
-            logger.info('Unknown scene Or Boss fight failed.waiting for Prepare_Button appear...')
-            self.wait_until_appear(self.I_PREPARE_HIGHLIGHT, wait_time=2)
+            if (self.appear(self.I_BOSS_GATHER) or self.appear(self.I_BOSS_DONE_CHECK)
+                    or self.appear(self.I_BOSS_WAIT) or self.boss_fight_visible()):
+                logger.info('已识别集结、战斗或结算画面，接续核对首领结果')
+                return True
+            # 点击后退回地图也交给次数核对，不能把未进场误判为成功或再次盲点。
+            if clicks and self.appear(self.I_DE_LOCATION):
+                map_frames += 1
+                if map_frames >= 2:
+                    logger.warning('加入首领后已返回地图，转为核对剩余挑战次数')
+                    return True
+            else:
+                map_frames = 0
+            now = time.monotonic()
+            if self.appear(self.I_BOSS_CONFIRM):
+                phase = '首领确认弹窗'
+                # 每帧重新识别。取消嵌套死等，弹窗消失后可直接接续战斗。
+                if self.appear(self.I_BOSS_SELECTED):
+                    self.appear_then_click(self.I_BOSS_CONFIRM, interval=8)
+                elif self.appear(self.I_BOSS_NO_SELECT):
+                    self.appear_then_click(self.I_BOSS_NO_SELECT, interval=8)
+            elif self.appear(self.I_BOSS_FIRE) or self.appear(self.I_BEST_BOSS_FIRE):
+                phase = '首领详情页'
+                current, _, total = people.ocr(self.device.image)
+                if total == 300 and current >= 290:
+                    logger.info('首领集结人数已接近上限，返回地图重新选择')
+                    if not self.ui_click(self.I_UI_BACK_RED, self.I_DE_LOCATION, interval=6, timeout=25):
+                        self.boss_wait_failed('首领集结满员，25 秒内未能返回地图')
+                    return False
+                if now >= next_click:
+                    if clicks >= 5:
+                        if not self.ui_click(self.I_UI_BACK_RED, self.I_DE_LOCATION, interval=6, timeout=25):
+                            self.boss_wait_failed('加入首领五次无响应，未能安全返回地图')
+                        self.finish_daily('现世探索剩余 0/4；五次尝试均未进入首领集结，未确认挑战', False)
+                    if (self.appear_then_click(self.I_BOSS_FIRE, interval=12)
+                            or self.appear_then_click(self.I_BEST_BOSS_FIRE, interval=12)):
+                        clicks += 1
+                        next_click = time.monotonic() + 12
+                        logger.info(f'已点击加入首领（第 {clicks}/5 次），等待页面切换')
+            else:
+                phase = '加入首领后的过渡画面'
+            if phase != last_phase:
+                logger.info(f'首领进场：{phase}')
+                last_phase = phase
+            time.sleep(.7)
+        self.boss_wait_failed(f'加入首领等待 90 秒仍未完成，最后阶段：{last_phase}；未确认挑战结果')
 
-        self.device.stuck_timer_long = Timer(300, count=300).start()
-
-        # 等待回到挑战boss主界面
-        self.wait_until_appear(self.I_BOSS_GATHER)
-        while 1:
+    def wait_boss_battle(self):
+        preset_switched = won = False
+        last_phase = None
+        deadline = time.monotonic() + 18 * 60
+        while time.monotonic() < deadline:
             self.screenshot()
             if self.appear(self.I_DE_LOCATION):
-                break
-            if self.appear_then_click(self.I_UI_CONFIRM_SAMLL, interval=1):
+                return
+            in_lobby = self.appear(self.I_BOSS_GATHER)
+            # 「阵容预设」在战前、战后都存在。看到胜利后回到这里应退出并核对次数。
+            covered_map = won and self.appear(self.I_CHAT_CLOSE_BUTTON) and self.appear(self.I_DE_FIND)
+            if self.appear(self.I_BOSS_DONE_CHECK) or (won and in_lobby) or covered_map:
+                self.leave_finished_lobby()
+                return
+            if in_lobby:
+                phase = '首领集结中，等待游戏倒计时'
+                self.device.stuck_record_clear()
+                self.device.stuck_record_add('BATTLE_STATUS_S')
+            elif self.boss_fight_visible():
+                if not preset_switched:
+                    preset_switched = True
+                    self.current_count = 0
+                    if self.best_demon_enable:
+                        conf = convert_to_general_battle_config(self.boss_type,
+                            best_demon_battle_conf=self.conf.best_demon_battle_config)
+                    else:
+                        conf = convert_to_general_battle_config(self.boss_type,
+                            demon_battle_conf=self.conf.demon_battle_config)
+                    won = self.run_general_battle(config=conf)
+                else:
+                    won = self.run_general_battle()
+                last_phase = None
                 continue
-            if self.appear_then_click(self.I_BOSS_BACK_WHITE, interval=1):
+            elif self.appear(self.I_BOSS_WAIT):
+                phase = '等待游戏返回首领战斗'
+                self.device.stuck_record_clear()
+                self.device.stuck_record_add('BATTLE_STATUS_S')
+            else:
+                phase = '等待首领准备或结算画面'
+            if phase != last_phase:
+                logger.info(phase)
+                last_phase = phase
+            time.sleep(1)
+        raise GameStuckError('未能在限定时间内确认首领战斗结果')
+
+    def leave_finished_lobby(self):
+        logger.info('已看到首领结算，返回逢魔地图核对次数')
+        deadline = time.monotonic() + 100
+        leaving = False
+        while time.monotonic() < deadline:
+            self.screenshot()
+            if self.appear(self.I_DE_LOCATION):
+                return
+            in_lobby = self.appear(self.I_BOSS_GATHER) or self.appear(self.I_BOSS_DONE_CHECK)
+            if (in_lobby or self.appear(self.I_DE_FIND)) and self.appear_then_click(self.I_CHAT_CLOSE_BUTTON, interval=4):
+                logger.info('已收起遮挡结算界面的聊天栏')
                 continue
-        # 返回到封魔主界面
+            if in_lobby and self.appear_then_click(self.I_BOSS_BACK_WHITE, interval=6):
+                leaving = True
+                continue
+            if leaving:
+                self.appear_then_click(self.I_UI_CONFIRM_SAMLL, interval=3)
+        raise GameStuckError('首领结算后的地图尚未确认，未再次发起挑战')
+
+
+    def exploration_location_issue(self):
+        """仅检查本次探索依赖的定位权限，不授予后台权限或伪造位置。"""
+        if getattr(self.device, 'is_desktop', False):
+            return None
+        try:
+            enabled = self.device.adb_shell(
+                ['cmd', 'location', 'is-location-enabled', '--user', '0']).strip()
+            if enabled == 'false':
+                return '模拟器定位总开关未开启'
+            if enabled != 'true':
+                return '未能核实模拟器定位开关'
+            package = self.config.script.device.package_name
+            package = package.value if hasattr(package, 'value') else package
+            permissions = self.device.adb_shell(['dumpsys', 'package', package])
+            for permission in ('ACCESS_COARSE_LOCATION', 'ACCESS_FINE_LOCATION'):
+                if not re.search(r'android\.permission\.' + permission + r': granted=true\b', permissions):
+                    return '阴阳师定位权限未允许'
+            operation = self.device.adb_shell(['cmd', 'appops', 'get', package, 'FINE_LOCATION'])
+            if re.search(r'FINE_LOCATION:\s*(ignore|deny|errored)\b', operation):
+                return '阴阳师定位访问被系统拒绝'
+        except Exception as exc:
+            logger.warning(f'读取定位权限失败：{type(exc).__name__}')
+            return '未能读取模拟器定位权限'
+        return None
+
+    def location_prompt_visible(self):
+        from module.ocr.models import get_ocr_model
+        # 该提示约一秒后消失；保留当前帧，不能再截图后才识别。
+        text, score = get_ocr_model().ocr_single_line(
+            self.device.image[218:262, 548:736].copy())
+        return score >= .90 and text.replace(' ', '') == '请打开定位'
+
+    def defer_exploration(self, reason, remaining):
+        now = datetime.now()
+        target = now + timedelta(minutes=15)
+        if target.hour >= 23:
+            target = (now + timedelta(days=1)).replace(hour=17, minute=0, second=0, microsecond=0)
+        self.result_message = (f'逢魔探索暂缓：{reason}；最近确认剩余 {remaining}/4，'
+                               f'安排 {target:%m-%d %H:%M} 自动重试')
+        logger.warning(self.result_message)
+        # 明确尚在探索地图，未触发首领。只延期当前任务，不暂停整个角色。
+        self.set_next_run(task='DemonEncounter', success=False, finish=True,
+                          server=False, target=target)
+        raise TaskEnd('DemonEncounter')
+
+    def explore_world(self):
+        last_count = None
+        observed_count = None
+        stable_frames = 0
+        checked_location = False
+        clicks = total_clicks = 0
+        next_click = 0
+        deadline = time.monotonic() + 90
+        while time.monotonic() < deadline:
+            self.screenshot()
+            if total_clicks and self.location_prompt_visible():
+                self.defer_exploration('游戏提示“请打开定位”', last_count)
+            on_map = self.appear(self.I_DE_LOCATION) and self.appear(self.I_DE_FIND)
+            cu, remaining, total = self.O_DE_COUNTER.ocr(self.device.image)
+            valid_count = on_map and total == 4 and 0 <= cu <= 4 and remaining == 4 - cu
+            if not valid_count or (last_count is not None and cu > last_count):
+                observed_count = None
+                stable_frames = 0
+                continue
+            stable_frames = stable_frames + 1 if cu == observed_count else 1
+            observed_count = cu
+            if stable_frames < 2:
+                continue
+            if last_count is None or cu < last_count:
+                logger.info(f'现世逢魔剩余探索次数 {cu}/4')
+                last_count = cu
+                clicks = 0
+                deadline = time.monotonic() + 90
+            if cu == 0:
+                return
+            if not checked_location:
+                issue = self.exploration_location_issue()
+                if issue:
+                    self.defer_exploration(issue, cu)
+                checked_location = True
+            if time.monotonic() < next_click:
+                continue
+            # 原来每 2.5 秒点一次，会先撞上十次连点保护，掩盖定位错误。
+            # 同一计数最多三次；只有两帧确认进展，才允许继续下一次探索。
+            if clicks >= 3 or total_clicks >= 8:
+                self.defer_exploration('探索按钮未产生可确认的进展，已停止重复点击', cu)
+            if self.appear_then_click(self.I_DE_FIND):
+                clicks += 1
+                total_clicks += 1
+                next_click = time.monotonic() + 15
+        if observed_count is not None and stable_frames >= 2:
+            self.defer_exploration('探索画面持续无进展', observed_count)
+        raise GameStuckError('90 秒内未能核实逢魔探索画面，已停止点击')
 
     def execute_lantern(self):
-        """
-        点灯笼 四次
-        :return:
-        """
-        # 先点四次
-        ocr_timer = Timer(0.8)
-        ocr_timer.start()
-        while 1:
-            self.screenshot()
-            if not ocr_timer.reached():
-                continue
-            else:
-                ocr_timer.reset()
-            cu, re, total = self.O_DE_COUNTER.ocr(self.device.image)
-            if cu + re != total:
-                logger.warning('Lantern count error')
-                continue
-            if cu == 0 and re == 4:
-                break
-
-            if self.appear_then_click(self.I_DE_FIND, interval=2.5):
-                continue
-        logger.info('Lantern count success')
+        self.explore_world()
+        logger.info('已核实四次现世探索均已使用，开始处理奖励和灯笼事件')
         # 然后领取红色达摩
         self.screenshot()
         if not self.appear(self.I_DE_AWARD):
@@ -382,6 +588,10 @@ class ScriptTask(GameUi, GeneralBattle, DemonEncounterAssets, SwitchSoul):
 
     def _box(self, target_click):
         box_buy_config = self.config.demon_encounter.box_buy_config
+        buy_amulet = getattr(box_buy_config, 'box_buy_amulet', False)
+        if not (buy_amulet or box_buy_config.box_buy_sushi):
+            logger.info('按本角色配置跳过勾玉宝箱')
+            return
         while 1:
             self.screenshot()
             if self.appear(self.I_JADE_50):
@@ -390,11 +600,10 @@ class ScriptTask(GameUi, GeneralBattle, DemonEncounterAssets, SwitchSoul):
                 continue
         while 1:
             self.screenshot()
-            if not self.appear(self.I_MYSTERY_AMULET) and not (box_buy_config.box_buy_sushi and self.appear(self.I_SUSHI)):
+            if not (buy_amulet and self.appear(self.I_MYSTERY_AMULET)) and not (box_buy_config.box_buy_sushi and self.appear(self.I_SUSHI)):
                 if self.appear_then_click(self.I_DE_FIND, interval=2.5):
                     break
-            # 默认购买蓝票
-            if self.appear(self.I_MYSTERY_AMULET):
+            if buy_amulet and self.appear(self.I_MYSTERY_AMULET):
                 logger.info('Buy a mystery amulet for 50 jade')
                 self.click(self.I_JADE_50)
                 continue
@@ -405,108 +614,172 @@ class ScriptTask(GameUi, GeneralBattle, DemonEncounterAssets, SwitchSoul):
                 continue
 
     def _mail(self, target_click):
-        # 答题
-        def answer():
-            click_match = {
-                1: self.C_ANSWER_1,
-                2: self.C_ANSWER_2,
-                3: self.C_ANSWER_3,
-            }
-            index = None
-            self.screenshot()
-            question = self.O_LETTER_QUESTION.detect_text(self.device.image)
-            question = question.replace('?', '').replace('？', '')
-            answer_1 = self.O_LETTER_ANSWER_1.detect_text(self.device.image)
-            answer_2 = self.O_LETTER_ANSWER_2.detect_text(self.device.image)
-            answer_3 = self.O_LETTER_ANSWER_3.detect_text(self.device.image)
-            if answer_1 == '其余选项皆对':
-                index = 1
-            elif answer_2 == '其余选项皆对':
-                index = 2
-            elif answer_3 == '其余选项皆对':
-                index = 3
-            if not index:
-                index = Answer().answer_one(question=question, options=[answer_1, answer_2, answer_3])
-            if index is None:
-                index = 1
-            logger.info(f'Question: {question}, Answer: {index}')
-            return click_match[index]
+        """只在确认题目、奖励或地图发生变化后，才推进下一步。"""
+        hard_stop = time.monotonic() + 220
+        progress_until = time.monotonic() + 75
+        step = last_button = pending_question = current_question = None
+        choices = {}
+        rewarded = set()
+        retries = 0
+        retry_at = 0
+        entered = False
+        map_since = None
 
-        while 1:
+        while time.monotonic() < min(hard_stop, progress_until):
             self.screenshot()
-            if self.appear(self.I_LETTER_CLOSE):
-                break
-            if self.click(target_click, interval=1):
-                continue
-        logger.info('Question answering Start')
-        for i in range(1, 4):
-            # 还未测试题库无法识别的情况
-            logger.hr(f'Answer {i}', 3)
-            answer_click = answer()
-            # self.ui_get_reward(answer())
-            while 1:
-                self.screenshot()
-                if self.ui_reward_appear_click():
-                    time.sleep(0.5)
-                    while 1:
-                        self.screenshot()
-                        # 等待动画结束
-                        if not self.appear(self.I_UI_REWARD, threshold=0.6):
-                            logger.info('Get reward success')
-                            break
-                        # 一直点击
-                        if self.ui_reward_appear_click():
-                            continue
-                    break
-                # 如果没有出现红色关闭按钮，说明答题结束
-                if not self.appear(self.I_LETTER_CLOSE):
-                    time.sleep(2.5)
-                    self.screenshot()
-                    if not self.appear(self.I_LETTER_CLOSE):
-                        self.ui_reward_appear_click()
-                        logger.warning('Answer finish')
+            now = time.monotonic()
+            if self.appear(self.I_UI_REWARD, threshold=.6):
+                entered = True
+                map_since = None
+                if current_question is not None and current_question not in rewarded:
+                    rewarded.add(current_question)
+                    logger.info(f'已看到第 {len(rewarded)} 道密信的答题奖励')
+                next_step, button = ('奖励', current_question), self.I_UI_REWARD
+            elif self.appear(self.I_LETTER_CLOSE):
+                entered = True
+                map_since = None
+                prompt = self.read_mail_question()
+                if prompt is None or prompt in rewarded:
+                    continue
+                # 阅读同一题的两帧，避免把换题动画或空白画面当成下一题。
+                if prompt != pending_question:
+                    pending_question = prompt
+                    continue
+                if prompt not in choices:
+                    if len(choices) == 3:
+                        continue
+                    choices[prompt] = self.choose_mail_answer(*prompt)
+                current_question = prompt
+                next_step, button = ('答题', prompt), choices[prompt]
+            elif self.appear(self.I_DE_LOCATION) and self.appear(self.I_DE_FIND):
+                if entered:
+                    if map_since is None:
+                        map_since = now
+                    elif now - map_since >= 3:
+                        logger.info(f'逢魔密信已返回地图，本轮看到 {len(rewarded)} 道题的奖励')
                         return
+                    continue
+                next_step, button = ('打开密信', None), target_click
+            else:
+                map_since = None
+                continue
 
-                # 一直点击
-                self.click(answer_click, interval=1.5)
-            time.sleep(0.5)
+            if next_step != step:
+                # 上一步已被下一题或奖励证实。不让已完成题目的同名按钮累计到下一题。
+                if last_button is not None:
+                    self.device.click_record_remove(last_button.name)
+                step, last_button = next_step, button
+                retries, retry_at = 0, 0
+                progress_until = now + 75
+            limit = 3 if step[0] == '奖励' else 2
+            if retries < limit and now >= retry_at:
+                if step[0] == '奖励':
+                    sent = self.ui_reward_appear_click()
+                else:
+                    # BaseTask.click 未传 interval 时返回 False，但点击已经发送。
+                    # 这里由 retry_at 负责间隔，不能用该返回值判断是否需要重试。
+                    self.click(button)
+                    sent = True
+                if sent:
+                    retries += 1
+                    retry_at = now + 12
+
+        # 密信是单个探索事件。只关闭已识别的密信，回到地图才继续首领。
+        self.exit_mail()
+
+    def exit_mail(self):
+        # 关闭点击可能在换题动画中丢失；只重试仍被识别到的关闭按钮，并核实地图稳定。
+        end = time.monotonic() + 65
+        next_click = 0
+        attempts = stable = 0
+        while time.monotonic() < end:
+            self.screenshot()
+            close_visible = self.appear(self.I_LETTER_CLOSE)
+            if self.appear(self.I_DE_LOCATION) and self.appear(self.I_DE_FIND) and not close_visible:
+                stable += 1
+                if stable >= 3:
+                    self.lantern_warnings.append('逢魔密信未能完整核对')
+                    logger.warning('密信未能完整核对，已回到地图继续其他事件')
+                    return
+                time.sleep(.7)
+                continue
+            stable = 0
+            if close_visible and attempts < 3 and time.monotonic() >= next_click:
+                self.click(self.I_LETTER_CLOSE)
+                attempts += 1
+                next_click = time.monotonic() + 12
+                logger.info(f'关闭密信，第 {attempts} 次，等待地图恢复')
+            time.sleep(.7)
+        # 保留失败现场，避免下一角色恢复页面后丢失排障证据。
+        try:
+            import cv2
+            from module.role_store import D
+            target = D / 'diagnostics'
+            target.mkdir(mode=0o700, exist_ok=True)
+            ok, data = cv2.imencode('.png', self.device.image[:, :, ::-1])
+            if ok:
+                p = target / f'demon-mail-{time.time_ns()}.png'
+                with p.open('xb') as f:
+                    f.write(data.tobytes())
+                p.chmod(0o600)
+        except (OSError, cv2.error) as exc:
+            logger.warning(f'密信排障截图未保存：{exc}')
+        raise GameStuckError('密信退出后未确认返回地图，已停止点击')
+
+    def read_mail_question(self):
+        image = self.device.image
+        question = (self.O_LETTER_QUESTION.detect_text(image) or '').strip().rstrip('?？')
+        if not question:
+            return None
+        fields = (self.O_LETTER_ANSWER_1, self.O_LETTER_ANSWER_2, self.O_LETTER_ANSWER_3)
+        options = tuple((field.detect_text(image) or '').strip() for field in fields)
+        return (question, options) if all(options) else None
+
+    def choose_mail_answer(self, question, options):
+        if '其余选项皆对' in options:
+            index = options.index('其余选项皆对') + 1
+        else:
+            index = Answer().answer_one(question=question, options=list(options)) or 1
+        logger.info(f'逢魔密信「{question}」，选择第 {index} 项')
+        return (self.C_ANSWER_1, self.C_ANSWER_2, self.C_ANSWER_3)[index - 1]
 
     def _battle(self, target_click):
-        while 1:
-            self.screenshot()
-            if not self.appear(self.I_DE_LOCATION):
-                logger.info('Battle Start')
-                break
-            if self.appear(self.I_DE_SMALL_FIRE):
-                # 小鬼王
-                logger.info('Small Boss')
-                while 1:
-                    self.screenshot()
-                    if not self.appear(self.I_DE_SMALL_FIRE):
-                        break
-                    if self.appear_then_click(self.I_DE_SMALL_FIRE, interval=1):
-                        continue
-                break
-
-            if self.click(target_click, interval=1):
-                continue
-        if self.run_general_battle():
-            logger.info('Battle End')
+        self.fight_lantern(target_click, self.I_DE_SMALL_FIRE)
 
     def _realm(self, target_click):
-        # 结界
-        while 1:
-            self.screenshot()
-            if not self.appear(self.I_DE_LOCATION):
-                logger.info('Battle Start')
-                break
-            if self.appear_then_click(self.I_DE_REALM_FIRE, interval=0.7):
-                continue
+        self.fight_lantern(target_click, self.I_DE_REALM_FIRE)
 
-            if self.click(target_click, interval=1):
+    def fight_lantern(self, target_click, challenge):
+        """选择灯笼、确认挑战、进入战斗。选择后地图仍可见，不能以地图消失判断点击失败。"""
+        deadline = time.monotonic() + 75
+        selected = joined = 0
+        next_select = next_join = 0.0
+        while time.monotonic() < deadline:
+            self.screenshot()
+            if self.appear(self.I_PREPARE_HIGHLIGHT) or self.is_in_battle(False) or self.appear(self.I_DE_WIN):
+                logger.info('已确认进入灯笼战斗')
+                if self.run_general_battle():
+                    logger.info('灯笼战斗胜利')
+                else:
+                    self.lantern_warnings.append('灯笼战斗未获胜')
+                return
+
+            now = time.monotonic()
+            if self.appear(challenge):
+                if joined < 2 and now >= next_join and self.appear_then_click(challenge):
+                    joined += 1
+                    next_join = now + 18
                 continue
-        if self.run_general_battle():
-            logger.info('Battle End')
+            # 确认挑战后等待游戏切场景；再点右侧灯笼会打断正在加载的战斗。
+            if not joined and selected < 2 and now >= next_select and self.appear(self.I_DE_LOCATION):
+                self.click(target_click)
+                selected += 1
+                next_select = now + 18
+        if self.appear(self.I_DE_LOCATION):
+            self.lantern_warnings.append('一个灯笼战斗未确认进入')
+            logger.warning('仍在逢魔地图，本灯笼已停止点击，继续其他事件')
+            return
+        raise GameStuckError('等待灯笼战斗超时，当前画面未确认')
 
     def _mystery(self, target_click):
         # 神秘任务， 不做

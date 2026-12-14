@@ -29,6 +29,9 @@ class LoginHandler(BaseTask, RestartAssets, GameUiAssets, GeneralBuffAssets):
         最终是在庭院界面
         :return:
         """
+        from module.login_notices import LoginNotices
+        from tasks.GameUi.courtyard_hud import courtyard_controls, town_landmarks
+        notices = LoginNotices()
         logger.hr('App login')
         self.device.stuck_record_add('LOGIN_CHECK')
 
@@ -75,6 +78,26 @@ class LoginHandler(BaseTask, RestartAssets, GameUiAssets, GeneralBuffAssets):
             # https://github.com/runhey/OnmyojiAutoScript/pull/1761
             if not self.device.check_screen_size_sample():
                 continue
+            if not self.device.is_desktop:
+                image = self.device.image[:, :, ::-1]
+                if notices.handle(image, lambda x, y: self.device.click(x=x, y=y)):
+                    time.sleep(.7)
+                    continue
+                from module.role_profiles import PATTERN, get as role_profile
+                from module.role_vision import is_role_confirmation, confirm_entry
+                if PATTERN.fullmatch(self.config.config_name) and is_role_confirmation(image):
+                    row = role_profile(self.config.config_name)
+                    confirm_entry(image, row['recognized_name'], row['zone'], row['manual_name'], row['ocr_at_edit'])
+                    time.sleep(2)
+                    continue
+                if town_landmarks(self):
+                    from tasks.GameUi.game_ui import GameUi
+                    from tasks.GameUi.page import page_main
+                    GameUi(self.config, self.device).goto_page(page_main, timeout=75)
+                    continue
+                if courtyard_controls(self):
+                    logger.info('已确认庭院，结束登录')
+                    return True
             self._burst()
 
             # 取消继续战斗
@@ -198,7 +221,7 @@ class LoginHandler(BaseTask, RestartAssets, GameUiAssets, GeneralBuffAssets):
 
         logger.critical('Login failed more than 3')
         logger.critical('Onmyoji server may be under maintenance, or you may lost network connection')
-        raise RequestHumanTakeover
+        raise RequestHumanTakeover('游戏登录重试后仍未识别到庭院，请查看模拟器预览')
 
     def harvest(self):
         """

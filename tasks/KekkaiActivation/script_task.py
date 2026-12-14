@@ -19,11 +19,10 @@ from module.exception import TaskEnd, GameStuckError
 from tasks.KekkaiUtilize.script_task import ScriptTask as KU
 from tasks.KekkaiUtilize.utils import CardClass
 from tasks.KekkaiActivation.assets import KekkaiActivationAssets
-from tasks.KekkaiActivation.utils import parse_rule
-from tasks.KekkaiActivation.config import ActivationConfig
+from tasks.KekkaiActivation.utils import parse_hourly_rate
+from tasks.KekkaiActivation.config import ActivationConfig, CardOrder, CardStarRule, CardType
 from tasks.Utils.config_enum import ShikigamiClass
-from tasks.GameUi.page import page_main, page_guild
-from tasks.KekkaiActivation.config import CardType
+from tasks.GameUi.page import page_main, page_guild, page_own_realm
 
 """ 结界挂卡 """
 class ScriptTask(KU, KekkaiActivationAssets):
@@ -47,19 +46,62 @@ class ScriptTask(KU, KekkaiActivationAssets):
         while 1:
             # 关闭到结界界面
             self.screenshot()
-            if self.appear(self.I_REALM_SHIN):
+            if page_own_realm.recognizer.evaluate(self):
                 break
-            if self.appear(self.I_SHI_GROWN):
-                break
+            if self._dismiss_demount_dialog():
+                continue
             if self.appear_then_click(self.I_UI_BACK_RED, interval=1):
                 continue
 
         if con.exchange_max:
             self.check_max_lv(con.shikigami_class)
-        # self.back_guild()
+        self.back_guild()
         self.goto_page(page_main)
 
         raise TaskEnd('KekkaiActivation')
+
+    def _dismiss_demount_dialog(self) -> bool:
+        """退出结界卡页面时如出现“删除结界卡/卸下”等二次确认框，绝不点确认，只点取消。"""
+        cancel_btn = getattr(self, 'I_UI_CANCEL', None)
+        if cancel_btn is not None and self.appear_then_click(cancel_btn, interval=1):
+            logger.warning('结界卡页出现确认弹窗，已点击取消防止误删结界卡')
+            return True
+
+        confirm_small = getattr(self, 'I_UI_CONFIRM_SAMLL', None)
+        confirm_btn = getattr(self, 'I_UI_CONFIRM', None)
+        has_confirm = (
+            (confirm_small is not None and self.appear(confirm_small))
+            or (confirm_btn is not None and self.appear(confirm_btn))
+        )
+        if not has_confirm:
+            return False
+
+        img = getattr(getattr(self, 'device', None), 'image', None)
+        if img is not None:
+            try:
+                from module.ocr.models import get_ocr_model
+                modal = img[220:480, 380:900]
+                lines = get_ocr_model().detect_and_ocr(modal[:, :, ::-1].copy())
+                for item in lines:
+                    if getattr(item, 'ocr_text', '').replace(' ', '') == '取消' and getattr(item, 'box', None) is not None:
+                        cx = sum(float(pt[0]) for pt in item.box) / len(item.box)
+                        cy = sum(float(pt[1]) for pt in item.box) / len(item.box)
+                        px, py = int(round(380 + cx)), int(round(220 + cy))
+                        self.device.click(x=px, y=py, control_name='取消卸下结界卡')
+                        logger.warning('结界卡页检测到卸下/删除确认框，已点击取消防止误删结界卡')
+                        time.sleep(0.8)
+                        return True
+                joined = ''.join(getattr(item, 'ocr_text', '').replace(' ', '') for item in lines)
+                if '删除结界卡' in joined or '卸下' in joined:
+                    self.device.click(x=535, y=421, control_name='取消卸下结界卡')
+                    logger.warning('结界卡页检测到卸下/删除确认框，已点击取消防止误删结界卡')
+                    time.sleep(0.8)
+                    return True
+            except Exception as exc:
+                logger.warning(f'识别结界卡确认弹窗取消按钮失败：{exc}')
+
+        time.sleep(0.5)
+        return True
 
     @cached_property
     def dict_card_image(self) -> dict:
@@ -85,16 +127,77 @@ class ScriptTask(KU, KekkaiActivationAssets):
     def dict_image_card(self) -> dict:
         return {v: k for k, v in self.dict_card_image.items()}
 
+    @staticmethod
+    def _card_search_plan(card_type) -> list[CardType]:
+        val = getattr(card_type, 'value', card_type)
+        if card_type == CardType.TAIKO or val == CardType.TAIKO.value:
+            return [CardType.TAIKO]
+        if card_type == CardType.FISH or val == CardType.FISH.value:
+            return [CardType.FISH]
+        if card_type == CardType.TAIKO_THEN_FISH or val == CardType.TAIKO_THEN_FISH.value:
+            return [CardType.TAIKO, CardType.FISH]
+        if card_type == CardType.FISH_THEN_TAIKO or val == CardType.FISH_THEN_TAIKO.value:
+            return [CardType.FISH, CardType.TAIKO]
+        logger.error(f'未知的结界卡筛选规则: {card_type}')
+        raise ValueError('未知的结界卡筛选规则')
+
+    @staticmethod
+    def _star_search_plan(star_rule) -> list[int]:
+        val = getattr(star_rule, 'value', star_rule)
+        if star_rule == CardStarRule.STAR_6_ONLY or val == CardStarRule.STAR_6_ONLY.value:
+            return [6]
+        if star_rule == CardStarRule.STAR_6_THEN_5 or val == CardStarRule.STAR_6_THEN_5.value:
+            return [6, 5]
+        if star_rule == CardStarRule.STAR_5_THEN_6 or val == CardStarRule.STAR_5_THEN_6.value:
+            return [5, 6]
+        if star_rule == CardStarRule.STAR_5_ONLY or val == CardStarRule.STAR_5_ONLY.value:
+            return [5]
+        logger.error(f'未知的结界卡星级规则: {star_rule}')
+        raise ValueError('未知的结界卡星级规则')
+
+    @staticmethod
+    def _star_rule_label(star_rule) -> str:
+        val = getattr(star_rule, 'value', star_rule)
+        return {
+            CardStarRule.STAR_6_ONLY.value: '仅挂 6★',
+            CardStarRule.STAR_6_THEN_5.value: '先 6★ 后 5★',
+            CardStarRule.STAR_5_THEN_6.value: '先 5★ 后 6★',
+            CardStarRule.STAR_5_ONLY.value: '仅挂 5★',
+        }.get(str(val), str(val))
+
+    def _star_templates_for(self, single_type) -> list[tuple[int, RuleImage]]:
+        if single_type == CardType.TAIKO or getattr(single_type, 'value', single_type) == CardType.TAIKO.value:
+            return [
+                (6, self.I_CARDS_KAIKO_6),
+                (5, self.I_CARDS_KAIKO_5),
+                (4, self.I_CARDS_KAIKO_4),
+                (3, self.I_CARDS_KAIKO_3),
+            ]
+        return [
+            (6, self.I_CARDS_FISH_6),
+            (5, self.I_CARDS_FISH_5),
+            (4, self.I_CARDS_FISH_4),
+            (3, self.I_CARDS_FISH_3),
+        ]
+
     @cached_property
     def order_targets(self) -> ImageGrid:
-        rule = self.config.kekkai_activation.activation_config.card_type
-        if rule == CardType.TAIKO:
-            return ImageGrid([self.I_CARDS_KAIKO_6, self.I_CARDS_KAIKO_5])
-        elif rule == CardType.FISH:
-            return ImageGrid([self.I_CARDS_FISH_6, self.I_CARDS_FISH_5])
-        else:
-            logger.error('Unknown utilize rule')
-            raise ValueError('Unknown utilize rule')
+        con = self.config.kekkai_activation.activation_config
+        plan = self._card_search_plan(con.card_type)
+        star_map_taiko = {6: self.I_CARDS_KAIKO_6, 5: self.I_CARDS_KAIKO_5}
+        star_map_fish = {6: self.I_CARDS_FISH_6, 5: self.I_CARDS_FISH_5}
+        images = []
+        for single_type in plan:
+            if single_type == CardType.TAIKO:
+                star_rule = getattr(con, 'taiko_star_rule', CardStarRule.STAR_6_THEN_5)
+                smap = star_map_taiko
+            else:
+                star_rule = getattr(con, 'fish_star_rule', CardStarRule.STAR_6_ONLY)
+                smap = star_map_fish
+            for star in self._star_search_plan(star_rule):
+                if star in smap and smap[star] not in images:
+                    images.append(smap[star])
+        return ImageGrid(images)
 
     def run_activation(self, _config: ActivationConfig) -> bool:
         """
@@ -105,8 +208,9 @@ class ScriptTask(KU, KekkaiActivationAssets):
         """
         self.goto_cards()
         # 太诡异了 为什么有这么长的动画, 那么长的动画先休息一会
-        logger.hr('Start activation')
+        logger.hr('开始上卡（激活结界卡）')
         time.sleep(0.5)
+        selection_verified = False
         while 1:
             self.screenshot()
             card_status = self.check_card_status()
@@ -119,34 +223,33 @@ class ScriptTask(KU, KekkaiActivationAssets):
                     continue
                 if self.appear(self.I_A_DEMOUNT):
                     # 现在在动画里面
-                    logger.info('Now in the animation')
-                    logger.info('Now there is no card')
+                    logger.info('正在等待结界卡动画结束')
+                    logger.info('当前卡槽为空')
                     continue
             # 如果这张卡生效着，在使用中
             if card_status and card_effect:
-                logger.info('Card is using')
-                interval = self.ocr_time()
-                self.set_next_run("KekkaiActivation", target=interval+datetime.now())
+                logger.info('已有结界卡生效，读取剩余时间')
+                self.schedule_active_card(newly_activated=False)
                 return False
             # 如果已经选中这张卡了， 那就激活这张卡
-            if card_status and not card_effect:
-                logger.info('Card is selected but not using')
+            if card_status and not card_effect and selection_verified:
+                logger.info('结界卡已选中，准备激活')
                 while 1:
                     self.screenshot()
                     if self.appear(self.I_A_INVITE, threshold=0.8):
-                        logger.info('Card is activated')
+                        logger.info('游戏已显示邀请按钮，结界卡已激活')
                         break
                     if self.appear_then_click(self.I_UI_CONFIRM, interval=0.6):
                         continue
-                    if self.appear_then_click(self.I_A_ACTIVATE_YELLOW, interval=1):
+                    if self.appear_then_click(self.I_A_ACTIVATE_YELLOW, interval=2.5):
                         continue
-                interval = self.ocr_time(True)
-                self.set_next_run("KekkaiActivation", target=interval + datetime.now())
+                self.schedule_active_card(newly_activated=True)
                 return True
             # 如果是什么都没有，那就是可以开始挂卡了
-            if not card_status and not card_effect:
-                logger.info('Card is not selected also not using')
+            if not card_effect:
+                logger.info('按当前配置选择卡片并核对收益')
                 self.screening_card(_config.card_type)
+                selection_verified = True
 
     def goto_cards(self):
         """
@@ -162,7 +265,7 @@ class ScriptTask(KU, KekkaiActivationAssets):
                 break
             if self.appear_then_click_multi_scale(self.I_SHI_CARD, interval=1):
                 continue
-        logger.info('Enter card page')
+        logger.info('已进入结界卡页面')
 
     def check_card_status(self, screenshot=False) -> bool:
         """
@@ -186,7 +289,7 @@ class ScriptTask(KU, KekkaiActivationAssets):
             return True
         elif self.appear(self.I_A_ACTIVATE_YELLOW):
             return False
-        logger.info('Unknown card effect')
+        logger.info('等待识别卡片的激活状态')
         while 1:
             self.screenshot()
             if self.appear(self.I_A_INVITE, threshold=0.7):
@@ -196,39 +299,31 @@ class ScriptTask(KU, KekkaiActivationAssets):
             elif self.appear(self.I_A_ACTIVATE_GRAY):
                 return False
 
-    def ocr_time(self, screenshot=False) -> timedelta or None:
-        if screenshot:
+    def schedule_active_card(self, newly_activated):
+        # 游戏已显示邀请按钮，此后即使 OCR 暂时失败也只应复查，不能再次激活。
+        self.result_message = '上卡成功，游戏已确认激活' if newly_activated else '已有结界卡生效'
+        for _ in range(3):
             self.screenshot()
-        delta = self.O_CARD_ALL_TIME.ocr_duration(self.device.image)
-        if not isinstance(delta, timedelta):
-            logger.warning('OCR error')
-            return None
-        if delta == timedelta(0):
-            logger.error('The remaining time detected for this card is 0')
-            logger.error('This may be due to the fact that the card has not yet been collected')
-            raise GameStuckError
-        return delta
+            delta = self.O_CARD_ALL_TIME.ocr_duration(self.device.image)
+            if isinstance(delta, timedelta) and delta.total_seconds() > 0:
+                self.result_message += f'，剩余 {delta}'
+                break
+        else:
+            delta = timedelta(minutes=5)
+            self.result_message += '，未读到倒计时，5分钟后复查'
+        logger.info(self.result_message)
+        self.set_next_run("KekkaiActivation", target=datetime.now()+delta)
 
-    def screening_card(self, rule: str):
-        """
-        开始挑选卡
-        :return:
-        """
-
-        if rule == CardType.TAIKO:
+    def _select_card_type_filter(self, single_type):
+        if single_type == CardType.TAIKO:
             card_class = CardClass.TAIKO
             target_class = self.I_A_CARD_KAIKO
-        elif rule == CardType.FISH:
+        else:
             card_class = CardClass.FISH
             target_class = self.I_A_CARD_FISH
-        else:
-            logger.warning('Unknown card rule')
-            self.push_notify(content='Unknown card rule')
-            return
 
         while 1:
             self.screenshot()
-
             if self.appear(target_class):
                 time.sleep(0.3)
                 self.screenshot()
@@ -236,160 +331,366 @@ class ScriptTask(KU, KekkaiActivationAssets):
                     break
             if self.click(self.C_A_SELECT_CARD_LIST, interval=2.5):
                 continue
-        logger.info('Appear card class: {}'.format(card_class))
+        logger.info('出现卡片类型：{}'.format(card_class))
         while 1:
             self.screenshot()
             if not self.appear(target_class):
                 break
             if self.appear_then_click(target_class, interval=1):
                 continue
-        logger.info('Selected card class: {}'.format(card_class))
+        logger.info('已选卡片类型：{}'.format(card_class))
+        time.sleep(0.8)
 
-        # 找最优卡
-        while 1:
-            self.screenshot()
-            target = self.check_card_num()
-            if target is None:
-                # 未发现卡，处理逻辑
-                self._card_not_found()
-            if self.appear(self.I_A_EMPTY):
-                while 1:
+    @staticmethod
+    def _parse_preview_hours(text: str):
+        m = re.search(r'(\d{1,2})\s*小时', text)
+        if m:
+            return int(m.group(1))
+        m = re.search(r'(\d{1,2}):\d{2}:\d{2}', text)
+        return int(m.group(1)) if m else None
+
+    @staticmethod
+    def _parse_preview_exp(text: str):
+        m = re.search(r'经验\D{0,3}(\d{3,4})', text)
+        return int(m.group(1)) if m else None
+
+    @staticmethod
+    def _duration_matches_star(delta: timedelta, target_star: int) -> bool:
+        if target_star == 6:
+            return delta >= timedelta(hours=25)
+        if target_star == 5:
+            return timedelta(hours=16) <= delta < timedelta(hours=25)
+        return True
+
+    @staticmethod
+    def _exp_matches_star(exp: int, target_star: int) -> bool:
+        if target_star == 6:
+            return exp >= 2200
+        if target_star == 5:
+            return exp >= 1800
+        return True
+
+    def _card_type_params(self, active_type):
+        con = self.config.kekkai_activation.activation_config
+        val = getattr(active_type, 'value', active_type)
+        if active_type == CardType.TAIKO or val == CardType.TAIKO.value:
+            return (
+                CardType.TAIKO,
+                '太鼓',
+                '勾玉',
+                getattr(con, 'taiko_star_rule', CardStarRule.STAR_6_THEN_5),
+                getattr(con, 'taiko_order', CardOrder.LOWEST),
+            )
+        if active_type == CardType.FISH or val == CardType.FISH.value:
+            return (
+                CardType.FISH,
+                '斗鱼',
+                '体力',
+                getattr(con, 'fish_star_rule', CardStarRule.STAR_6_ONLY),
+                getattr(con, 'fish_order', CardOrder.HIGHEST),
+            )
+        logger.error('未知的结界卡筛选规则')
+        raise ValueError('未知的结界卡筛选规则')
+
+    def screening_card(self, rule):
+        """
+        开始挑选卡，支持按星级顺序与同星级收益排序，并在主卡类无合适卡时自动切到备用卡类。
+        """
+        try:
+            plan = self._card_search_plan(rule)
+        except ValueError:
+            logger.warning('未知的上卡规则')
+            self.push_notify(content='Unknown card rule')
+            return
+
+        for single_type in plan:
+            norm_type, kind, _, star_rule, order = self._card_type_params(single_type)
+            star_plan = self._star_search_plan(star_rule)
+            self._select_card_type_filter(norm_type)
+
+            for idx, target_star in enumerate(star_plan):
+                selection, did_swipe = self._find_card_of_star(norm_type, target_star, order)
+                if selection is None:
+                    logger.info(f'{kind}页未找到 {target_star}★ 卡片')
+                    if idx + 1 < len(star_plan) and did_swipe:
+                        logger.info(f'重选{kind}筛选以回到列表顶部，继续查找 {star_plan[idx + 1]}★')
+                        self._select_card_type_filter(norm_type)
+                    continue
+
+                target, resource, rate, matched_star = selection
+                self.click(target)
+                deadline = time.monotonic() + 45
+                while time.monotonic() < deadline:
                     self.screenshot()
-                    if not self.appear(self.I_A_EMPTY):
-                        self.config.kekkai_activation.activation_config.card_not_found_count = 0
-                        self.config.save()
-                        message = f'✅ 确认挂卡: {rule}'
-                        self.save_image(content=message, push_flag=False, wait_time=0)
-                        return
-                    if self.click(target, interval=1):
+                    if not self.appear(self.I_A_ACTIVATE_YELLOW):
                         continue
-
-    def check_card_num(self):
-        rule = self.config.kekkai_activation.activation_config.card_type
-        if rule == CardType.TAIKO:
-            min_card_num = self.config.kekkai_activation.activation_config.min_taiko_num
-            check_card = "勾玉"
-        elif rule == CardType.FISH:
-            min_card_num = self.config.kekkai_activation.activation_config.min_fish_num
-            check_card = "体力"
-        else:
-            logger.error('Unknown utilize rule')
-            raise ValueError('Unknown utilize rule')
-
-        ocr_count = 0
-        while 1:
-            self.screenshot()
-            results = self.O_CHECK_CARD_NUMBER.detect_and_ocr(self.device.image)
-            ocr_count += 1
-            # 第一步：筛选出包含 "体力或者勾玉" 的结果
-            filtered_results = [result for result in results if check_card in result.ocr_text]
-            logger.info(f"识别到卡: {[result.ocr_text for result in filtered_results]}")
-
-            # 第二步：提取数字并按数字排序
-            numeric_results = []
-            for result in filtered_results:
-                # 使用正则表达式提取所有数字
-                numbers = [int(num) for num in re.findall(r'\d+', result.ocr_text)]
-                if numbers:  # 如果提取到数字
-                    if numbers[0] < min_card_num:
+                    from module.ocr.models import get_ocr_model
+                    detail = self.device.image[240:397, 668:1050]
+                    lines = get_ocr_model().detect_and_ocr(detail[:, :, ::-1].copy())
+                    text = ''.join(item.ocr_text.replace(' ', '') for item in lines)
+                    if not (kind in text and re.search(resource + r'\D{0,3}' + str(rate) + r'(?!\d)', text)):
+                        time.sleep(0.8)
                         continue
-                    numeric_results.append((numbers[0], result))  # 按第一个数字排序
+                    hours = self._parse_preview_hours(text)
+                    if hours is not None and hours >= 1:
+                        if not self._duration_matches_star(timedelta(hours=hours), matched_star):
+                            logger.warning(
+                                f'上卡预览总时长 {hours}小时 与目标 {matched_star}★ 不符，继续核对'
+                            )
+                            time.sleep(0.8)
+                            continue
+                    exp = self._parse_preview_exp(text)
+                    if exp is not None:
+                        if not self._exp_matches_star(exp, matched_star):
+                            logger.warning(
+                                f'上卡预览式神经验 +{exp}/h 与目标 {matched_star}★ 不符，继续核对'
+                            )
+                            time.sleep(0.8)
+                            continue
+                    suffix = f'，时长 {hours}小时' if hours else ''
+                    logger.info(f'上卡预览已核对：{matched_star}★{kind}，{resource}每小时 +{rate}{suffix}')
+                    return
+                raise GameStuckError('45 秒内未能确认所选卡片的预览，已停止激活')
 
-            if numeric_results:
-                # 按数字大到小排序
-                sorted_results = [result for _, result in sorted(numeric_results, key=lambda x: x[0], reverse=True)]
-                max_result = sorted_results[0]  # 获取数字最大的结果对象
+        self._card_not_found()
 
-                box = max_result.box  # 获取边界框坐标
-                x_min = self.O_CHECK_CARD_NUMBER.roi[0] + box[0][0]
-                y_min = self.O_CHECK_CARD_NUMBER.roi[1] + box[0][1]
-                width = box[1][0] - box[0][0]
-                height = box[2][1] - box[1][1]
-                roi = int(x_min), int(y_min), int(width), int(height)
-
-                target = RuleClick(roi_front=roi, roi_back=roi, name="tmpclick")
-                logger.info(f"选择挂卡: [{max_result.ocr_text}] {roi}")
-
-                return target
-            else:
-                if ocr_count > 3:
-                    logger.error('多次未找到符合条件的结果, 退出')
-                    return None
-                logger.warning("未找到符合条件的结果, 准备往上滑动")
-                duration = 2
-                safe_pos_x = random.randint(200, 400)
-                safe_pos_y = random.randint(580, 600)
-                p1 = (safe_pos_x, safe_pos_y)
-                p2 = (safe_pos_x, safe_pos_y - 410)
-                logger.info('Swipe %s -> %s, %sS ' % (point2str(*p1), point2str(*p2), duration))
-                self.device.swipe_adb(p1, p2, duration=duration)
-                time.sleep(1)
+    def _detect_star_icons(self, image, single_type) -> list[tuple[int, float, float]]:
+        """匹配当前屏幕可见结界卡图标，按行去重并保留最高置信度星级，返回 [(star, score, cy), ...]。"""
+        if image is None:
+            return []
+        raw = []
+        for star, tpl in self._star_templates_for(single_type):
+            threshold = getattr(tpl, 'threshold', 0.8)
+            matches = tpl.match_all_any(image, threshold=threshold, nms_threshold=0.3) or []
+            for m in matches:
+                score, _, y, _, h = m
+                cy = float(y) + float(h) / 2.0
+                raw.append((star, float(score), cy))
+        # 按置信度降序贪心去重：同一行只保留得分最高的星级模板
+        raw.sort(key=lambda item: item[1], reverse=True)
+        kept = []
+        for star, score, cy in raw:
+            if any(abs(k_cy - cy) <= 55.0 for _, _, k_cy in kept):
                 continue
+            kept.append((star, score, cy))
+        kept.sort(key=lambda item: item[2])
+        return kept
+
+    @staticmethod
+    def _pair_cards_with_stars(
+        results,
+        check_card: str,
+        ocr_roi_y: int,
+        star_icons: list[tuple[int, float, float]],
+        max_y_gap: float = 65.0,
+    ) -> list[tuple[int, int, object]]:
+        """将右侧每小时收益 OCR 与左侧星级图标按行中心 y 配对，无法配对时不猜测星级。"""
+        parsed = []
+        for result in results or []:
+            if check_card not in getattr(result, 'ocr_text', ''):
+                continue
+            rate = parse_hourly_rate(result.ocr_text, check_card)
+            if rate is None:
+                logger.info(f"收益格式未核实，跳过该行：{result.ocr_text}")
+                continue
+            ocr_cy = float(ocr_roi_y) + (float(result.box[0][1]) + float(result.box[2][1])) / 2.0
+            parsed.append((ocr_cy, rate, result))
+
+        if not parsed or not star_icons:
+            return []
+
+        candidates = []
+        for p_idx, (ocr_cy, _, _) in enumerate(parsed):
+            for i_idx, (star, _, star_cy) in enumerate(star_icons):
+                gap = abs(ocr_cy - star_cy)
+                if gap <= max_y_gap:
+                    candidates.append((gap, p_idx, i_idx))
+        candidates.sort(key=lambda item: item[0])
+
+        used_ocr = set()
+        used_icon = set()
+        paired = []
+        for _, p_idx, i_idx in candidates:
+            if p_idx in used_ocr or i_idx in used_icon:
+                continue
+            used_ocr.add(p_idx)
+            used_icon.add(i_idx)
+            _, rate, result = parsed[p_idx]
+            star = star_icons[i_idx][0]
+            paired.append((star, rate, result))
+        paired.sort(key=lambda item: item[2].box[0][1])
+        return paired
+
+    @staticmethod
+    def _pick_from_visible(eligible, order):
+        """按 highest/lowest 从当前屏已达标卡中选择一张；同分时最高选上方、最低选下方。"""
+        if order == CardOrder.LOWEST or str(getattr(order, 'value', order)) == 'lowest':
+            return min(eligible, key=lambda item: (item[1], -item[2].box[0][1]))
+        return max(eligible, key=lambda item: (item[1], -item[2].box[0][1]))
+
+    def _make_card_click(self, result, check_card: str, rate: int, star: int):
+        box = result.box
+        x_min = self.O_CHECK_CARD_NUMBER.roi[0] + box[0][0]
+        y_min = self.O_CHECK_CARD_NUMBER.roi[1] + box[0][1]
+        width = box[1][0] - box[0][0]
+        height = box[2][1] - box[1][1]
+        roi = int(x_min), int(y_min), int(width), int(height)
+        target = RuleClick(roi_front=roi, roi_back=roi, name="tmpclick")
+        logger.info(f"选择挂卡: {star}★ [{getattr(result, 'ocr_text', '')}] {roi}")
+        return target, check_card, rate, star
+
+    def _swipe_card_list(self, direction: str = 'down', distance: int = 410):
+        duration = 2
+        safe_pos_x = random.randint(200, 400)
+        if direction == 'up':
+            safe_pos_y = random.randint(230, 250)
+            p1 = (safe_pos_x, safe_pos_y)
+            p2 = (safe_pos_x, min(680, safe_pos_y + distance))
+        else:
+            safe_pos_y = random.randint(580, 600)
+            p1 = (safe_pos_x, safe_pos_y)
+            p2 = (safe_pos_x, max(40, safe_pos_y - distance))
+        logger.info('滑动 %s → %s，耗时 %s 秒' % (point2str(*p1), point2str(*p2), duration))
+        self.device.swipe_adb(p1, p2, duration=duration)
+        time.sleep(1)
+
+    def _list_snapshot(self):
+        img = getattr(getattr(self, 'device', None), 'image', None)
+        if img is None:
+            return None
+        try:
+            import cv2
+            return cv2.cvtColor(img[180:600, 180:620], cv2.COLOR_RGB2GRAY)
+        except Exception:
+            return None
+
+    @staticmethod
+    def _snapshots_similar(snap, prev_snap) -> bool:
+        if snap is None or prev_snap is None:
+            return False
+        if snap is prev_snap:
+            return True
+        try:
+            import cv2
+            return float(cv2.absdiff(snap, prev_snap).mean()) < 2.0
+        except Exception:
+            return snap == prev_snap
+
+    def _scan_screen_cards(self, single_type, check_card: str, target_star: int):
+        results = self.O_CHECK_CARD_NUMBER.detect_and_ocr(self.device.image)
+        logger.info(f"识别到卡: {[result.ocr_text for result in results if check_card in getattr(result, 'ocr_text', '')]}")
+        star_icons = self._detect_star_icons(self.device.image, single_type)
+        paired = self._pair_cards_with_stars(
+            results,
+            check_card,
+            self.O_CHECK_CARD_NUMBER.roi[1],
+            star_icons,
+        )
+        eligible = [item for item in paired if item[0] == target_star]
+        all_stars = {item[0] for item in paired} | {icon[0] for icon in star_icons}
+        logger.info(
+            f"星级配对: {[f'{s}★{check_card}+{r}/H' for s, r, _ in paired]} "
+            f"(星级图标: {[s for s, _, _ in star_icons]})"
+        )
+        return eligible, all_stars
+
+    def _find_card_of_star(self, single_type, target_star: int, order):
+        """在当前筛选列表下按星级和收益顺序查找目标卡，返回 (selection_or_None, did_swipe)。"""
+        check_card = '勾玉' if single_type == CardType.TAIKO else '体力'
+        is_lowest = (order == CardOrder.LOWEST or str(getattr(order, 'value', order)) == 'lowest')
+        MAX_SWIPES = 15
+        seen_target = False
+        did_swipe = False
+        prev_snap = None
+        empty_swipes = 0
+
+        for step in range(MAX_SWIPES + 1):
+            self.screenshot()
+            eligible, all_stars = self._scan_screen_cards(single_type, check_card, target_star)
+            has_lower_star = any(s < target_star for s in all_stars)
+            has_higher_star = any(s > target_star for s in all_stars)
+            snap = self._list_snapshot()
+            at_bottom = self._snapshots_similar(snap, prev_snap)
+
+            if eligible:
+                seen_target = True
+                if not is_lowest:
+                    star, rate, chosen = self._pick_from_visible(eligible, CardOrder.HIGHEST)
+                    return self._make_card_click(chosen, check_card, rate, star), did_swipe
+                if has_lower_star or at_bottom or step == MAX_SWIPES:
+                    star, rate, chosen = self._pick_from_visible(eligible, CardOrder.LOWEST)
+                    return self._make_card_click(chosen, check_card, rate, star), did_swipe
+                prev_snap = snap
+                self._swipe_card_list('down', distance=340)
+                did_swipe = True
+                continue
+
+            if seen_target:
+                logger.info(f'列表滑过 {target_star}★ 边界，回滑查找最低收益 {target_star}★ 卡')
+                for _ in range(2):
+                    self._swipe_card_list('up', distance=260)
+                    did_swipe = True
+                    self.screenshot()
+                    back_eligible, _ = self._scan_screen_cards(single_type, check_card, target_star)
+                    if back_eligible:
+                        star, rate, chosen = self._pick_from_visible(back_eligible, CardOrder.LOWEST)
+                        return self._make_card_click(chosen, check_card, rate, star), did_swipe
+                return None, did_swipe
+
+            if has_lower_star or at_bottom:
+                logger.info(f'当前列表已过 {target_star}★ 区间或到底，无 {target_star}★ 可用卡')
+                return None, did_swipe
+
+            if has_higher_star:
+                empty_swipes = 0
+                if step == MAX_SWIPES:
+                    return None, did_swipe
+                prev_snap = snap
+                self._swipe_card_list('down', distance=340)
+                did_swipe = True
+                continue
+
+            empty_swipes += 1
+            if empty_swipes >= 3 or step == MAX_SWIPES:
+                logger.info(f'本轮扫描未找到可用的 {target_star}★ 卡片')
+                return None, did_swipe
+            prev_snap = snap
+            self._swipe_card_list('down', distance=340)
+            did_swipe = True
+
+        return None, did_swipe
+
+    def check_card_num(self, card_type=None):
+        con = self.config.kekkai_activation.activation_config
+        active_type = card_type or con.card_type
+        norm_type, _, _, star_rule, order = self._card_type_params(active_type)
+        star_plan = self._star_search_plan(star_rule)
+        for idx, target_star in enumerate(star_plan):
+            selection, did_swipe = self._find_card_of_star(norm_type, target_star, order)
+            if selection is not None:
+                return selection
+            if idx + 1 < len(star_plan) and did_swipe:
+                self._select_card_type_filter(norm_type)
+        return None
 
     def _card_not_found(self):
-        # 获取配置引用
-        activation_config = self.config.kekkai_activation.activation_config
-        # 多少分钟后重试
-        retry_minutes = 180
-        retry_count = 3
-        # 递增未找到卡的计数器
-        activation_config.card_not_found_count += 1
-
-        if activation_config.card_not_found_count >= retry_count:
-            # 达到重试上限时的处理
-            log_msg = f"⚠️{activation_config.card_type}卡未检出（累计{retry_count}次），{retry_minutes}分钟后重试"
-            activation_config.card_not_found_count = 0  # 重置计数器并延长下次执行时间
-            next_run = datetime.now() + timedelta(minutes=retry_minutes)
-        else:
-            # # 未达上限切换卡类型
-            new_type = (
-                CardType.FISH
-                if activation_config.card_type == CardType.TAIKO
-                else CardType.TAIKO
-            )
-            log_msg = f"🔄{activation_config.card_type}卡未检出 → 切换{new_type}"
-            activation_config.card_type = new_type
-            next_run = datetime.now()
-
-        # 统一记录日志和推送
-        self.save_image(content=log_msg, push_flag=True)
-
-        # 保存配置并设置下次执行
-        self.config.save()
-        self.set_next_run("KekkaiActivation", target=next_run)
-        raise TaskEnd
-
-    def check_max_lv(self, shikigami_class: ShikigamiClass = ShikigamiClass.N):
-        """
-        在结界界面，进入式神育成，检查是否有满级的，如果有就换下一个
-        退出的时候还是结界界面
-        :return:
-        """
-        self.realm_goto_grown()
-        if self.appear(self.I_RS_LEVEL_MAX):
-            # 存在满级的式神
-            logger.info('Exist max level shikigami and replace it')
-            self.unset_shikigami_max_lv()
-            self.switch_shikigami_class(shikigami_class)
-            self.set_shikigami(shikigami_order=7, stop_image=self.I_RS_NO_ADD)
-        else:
-            logger.info('No max level shikigami')
-        if self.detect_no_shikigami():
-            logger.warning('There are no any shikigami grow room')
-            self.switch_shikigami_class(shikigami_class)
-            self.set_shikigami(shikigami_order=7, stop_image=self.I_RS_NO_ADD)
-
-        # 回到结界界面
-        while 1:
-            self.screenshot()
-
-            if self.appear(self.I_REALM_SHIN) and self.appear_multi_scale(self.I_SHI_GROWN):
-                self.screenshot()
-                if not self.appear(self.I_REALM_SHIN):
-                    continue
-                break
-            if self.appear_then_click(self.I_UI_BACK_BLUE, interval=2.5):
-                continue
+        activation = self.config.kekkai_activation.activation_config
+        plan = self._card_search_plan(activation.card_type)
+        parts = [
+            (f"太鼓（{self._star_rule_label(getattr(activation, 'taiko_star_rule', CardStarRule.STAR_6_THEN_5))}）"
+             if ct == CardType.TAIKO else
+             f"斗鱼（{self._star_rule_label(getattr(activation, 'fish_star_rule', CardStarRule.STAR_6_ONLY))}）")
+            for ct in plan
+        ]
+        # 没有合格卡是正常结果，不更改用户所选类型，也不暂停角色的其他任务。
+        self.result_message = (
+            f"未找到符合条件的{'或'.join(parts)}，"
+            "本轮未激活结界卡，24 小时后重查"
+        )
+        logger.info(self.result_message)
+        self.set_next_run("KekkaiActivation",
+                          target=datetime.now() + timedelta(days=1), server=False)
+        raise TaskEnd('KekkaiActivation')
 
     def harvest_card(self):
         """
@@ -412,14 +713,6 @@ class ScriptTask(KU, KekkaiActivationAssets):
             if any(appear):
                 break
         logger.info("")
-        # self.appear_then_click(self.I_A_HARVEST_EXP)  # 如果到最后没有领的话有下面的一些图片
-        # self.appear_then_click(self.I_A_HARVEST_FISH4)  # 斗鱼4/5区别不大 斗鱼的如果一直没有领的话
-        # self.appear_then_click(self.I_A_HARVEST_KAIKO_4)  # 太鼓4
-        # self.appear_then_click(self.I_A_HARVEST_KAIKO_3)  # 太鼓3
-        # self.appear_then_click(self.I_A_HARVEST_KAIKO_6)  # 太鼓6
-        # self.appear_then_click(self.I_A_HARVEST_FISH_6)  # 斗鱼6
-        # self.appear_then_click(self.I_A_HARVEST_MOON_3)  # 太阴3
-        # self.appear_then_click(self.I_A_HARVEST_FISH_3)  # 斗鱼三
 
 
 if __name__ == "__main__":
@@ -432,4 +725,3 @@ if __name__ == "__main__":
 
     t = ScriptTask(c, d)
     t.run()
-    # t.run_activation(t.config.kekkai_activation.activation_config)

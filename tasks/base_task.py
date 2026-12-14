@@ -363,7 +363,7 @@ class BaseTask(GlobalGameAssets, CostumeBase):
             if not self.appear(target):
                 break
 
-    def wait_until_pos_stable(self, target: RuleImage, stable_time: float = 0.3, timeout: float = 2,
+    def wait_until_pos_stable(self, target: RuleImage, stable_time: float = 0.3, timeout: float = 7,
                               threshold: float = None, skip_first_screenshot: bool = True) -> bool:
         """
         等待直到在同一位置稳定出现
@@ -374,35 +374,27 @@ class BaseTask(GlobalGameAssets, CostumeBase):
         :param timeout: 等待稳定的超时时间
         :return: timer时间内稳定出现则返回True, 否则False
         """
-        logger.info(f'Wait until {target.name} position stable')
-        timeout_timer = Timer(timeout).start()
-        stable_timer = Timer(stable_time).start()
-        pre_roi_front, cur_roi_front = None, None
-        origin_roi_back = target.roi_back
-        while not timeout_timer.reached():
+        from time import monotonic
+        logger.info(f'等待 {target.name} 的位置稳定')
+        deadline = monotonic() + timeout
+        anchor = None
+        since = None
+        while monotonic() < deadline:
             self.maybe_screenshot(skip_first_screenshot)
             skip_first_screenshot = False
-            # 当前页面能够匹配到target
-            if target.match(self.device.image, threshold=threshold):
-                cur_roi_front = target.roi_front
-                logger.info(f'Current:{cur_roi_front}, pre:{pre_roi_front}')
-                target.roi_back = pre_roi_front
-                # 上一次匹配到的位置还能匹配到target
-                if pre_roi_front is not None and target.match(self.device.image, threshold=threshold):
-                    # 到达稳定时间
-                    if stable_timer.reached():
-                        logger.info(f'{target.name} position has stabilized')
-                        target.roi_back = origin_roi_back
-                        return True
-                else:
-                    stable_timer.reset()  # 上一次匹配到的位置这次匹配不到了, 重置定时器
-            else:
-                stable_timer.reset()  # 当前页面都匹配不到, 重置定时器
-            # 记录这一次的target位置
-            pre_roi_front = cur_roi_front
-            # 还原target的匹配区域
-            target.roi_back = origin_roi_back
-        logger.warning(f'Wait until pos stable({target}) timeout')
+            if not target.match(self.device.image, threshold=threshold):
+                anchor = None
+                since = None
+                continue
+            x, y, w, h = target.roi_front
+            center = (x + w / 2, y + h / 2)
+            now = monotonic()
+            # 弱性能设备连续两帧可能相差数秒，图标也会有少许抖动。
+            if anchor is None or max(abs(a-b) for a,b in zip(center, anchor)) > 3:
+                anchor, since = center, now
+            elif now - since >= stable_time:
+                return True
+        logger.warning(f'等待 {target.name} 位置稳定超时（{timeout:g} 秒）')
         return False
 
     def wait_until_stable(self,

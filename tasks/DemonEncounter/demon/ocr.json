@@ -1,12 +1,12 @@
 [
   {
     "itemName": "de_counter",
-    "roiFront": "1204,685,48,34",
-    "roiBack": "1204,685,48,34",
+    "roiFront": "1208,683,44,36",
+    "roiBack": "1208,683,44,36",
     "mode": "DigitCounter",
     "method": "Default",
     "keyword": "",
-    "description": "计数已经开启多少的"
+    "description": "现世逢魔剩余探索次数 X/4"
   },
   {
     "itemName": "de_challenge_count",
@@ -15,6 +15,6 @@
     "mode": "DigitCounter",
     "method": "Default",
     "keyword": "",
-    "description": "现世逢魔顶部今日挑战次数X/1的最小识别区, 0/1表示已打过直接结束"
+    "description": "首领剩余挑战次数 X/N，与探索次数独立"
   }
 ]

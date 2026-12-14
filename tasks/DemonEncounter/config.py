@@ -21,7 +21,7 @@ class BossType(IntEnum):
 
 # 宝箱购买项目
 class BoxBuyConfig(BaseModel):
-    # 默认购买蓝票，未添加选项，没人会不买吧！
+    box_buy_amulet: bool = Field(title='购买蓝票', default=True, description='用 50 勾玉购买宝箱中的神秘的符咒')
     box_buy_sushi: bool = Field(default=False, description='逢魔宝箱是否购买体力')
 
 

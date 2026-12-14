@@ -59,7 +59,7 @@ class ScriptTask(GameUi, GeneralBattle, GeneralInvite, SwitchSoul, HuntAssets):
             self.kirin_day = True
         elif 4 <= day_of_week <= 6:
             self.kirin_day = False
-        
+
         if 3 <= day_of_week <= 5:
             self.tomorrow_kirin_day = False
         else:
@@ -100,24 +100,40 @@ class ScriptTask(GameUi, GeneralBattle, GeneralInvite, SwitchSoul, HuntAssets):
             logger.info('Tomorrow is the Netherworld day')
             self.custom_next_run(task='Hunt', custom_time=self.con_time.netherworld_time, time_delta=1)
 
+    def _prepare_button_is_bright(self) -> bool:
+        """过滤阴界之门中已变灰不可点的准备鼓（TM_CCOEFF_NORMED 亮度无关会误匹配灰态按钮）。"""
+        img = getattr(self.device, 'image', None)
+        rule = getattr(self, 'I_PREPARE_HIGHLIGHT', None)
+        if img is None or rule is None or not hasattr(rule, 'roi_front'):
+            return True
+        try:
+            x, y, w, h = [int(v) for v in rule.roi_front]
+            crop = img[max(0, y):y + h, max(0, x):x + w]
+            if crop is None or getattr(crop, 'size', 0) == 0:
+                return True
+            return float(crop.mean()) >= 100.0
+        except Exception:
+            return True
+
     def kirin(self):
         logger.hr('kirin', 2)
         while 1:
             self.screenshot()
-            if self.appear(self.I_PREPARE_HIGHLIGHT):
+            if self.appear(self.I_PREPARE_HIGHLIGHT) or self.is_in_battle(False):
                 break
-            if self.appear_then_click(self.I_UI_CONFIRM, interval=0.9)\
-                    or self.appear_then_click(self.I_UI_CONFIRM_SAMLL, interval=0.9):
-                continue
-            if self.appear_then_click(self.I_KIRIN_CHALLAGE, interval=1.5):
-                continue
-            if self.appear_then_click(self.I_KIRIN_START_CHALLAGE, interval=2.5):
-                continue
             if self.appear(self.I_KIRIN_END):
                 # 今日已挑战
                 logger.warning('Today have already challenged the Kirin')
                 self.ui_click_until_disappear(self.I_UI_BACK_YELLOW)
                 return
+            if self.appear_then_click(self.I_UI_CONFIRM, interval=1.5)\
+                    or self.appear_then_click(self.I_UI_CONFIRM_SAMLL, interval=1.5):
+                continue
+            # 模拟器进入麒麟残影/战斗准备场景耗时较长，间隔放宽至 4.5s 避免加载期间触发连点保护
+            if self.appear_then_click(self.I_KIRIN_CHALLAGE, interval=4.5):
+                continue
+            if self.appear_then_click(self.I_KIRIN_START_CHALLAGE, interval=4.5):
+                continue
         logger.info('Start battle')
         self.run_general_battle(self.config.hunt.kirin_battle_config)
 
@@ -132,11 +148,11 @@ class ScriptTask(GameUi, GeneralBattle, GeneralInvite, SwitchSoul, HuntAssets):
                 self.click_fire()
                 break
 
-            if self.appear_then_click(self.I_NW, interval=0.9):
+            if self.appear_then_click(self.I_NW, interval=1.2):
                 continue
-            if self.appear_then_click(self.I_UI_CONFIRM, interval=0.9):
+            if self.appear_then_click(self.I_UI_CONFIRM, interval=1.2):
                 continue
-            if self.appear_then_click(self.I_NW_CHALLAGE, interval=1.5):
+            if self.appear_then_click(self.I_NW_CHALLAGE, interval=3.0):
                 continue
             if self.appear(self.I_NW_DONE):
                 # 今日已挑战
@@ -154,10 +170,7 @@ class ScriptTask(GameUi, GeneralBattle, GeneralInvite, SwitchSoul, HuntAssets):
         :param random_click_swipt_enable:
         :return:
         """
-        # if self.kirin_day:
-        #     return super().battle_wait(random_click_swipt_enable)
-
-        # 阴界之门
+        # 阴界之门 / 麒麟
         self.device.stuck_record_add('BATTLE_STATUS_S')
         self.device.click_record_clear()
         # 战斗过程 随机点击和滑动 防封
@@ -175,10 +188,11 @@ class ScriptTask(GameUi, GeneralBattle, GeneralInvite, SwitchSoul, HuntAssets):
                 logger.info("Battle result is false")
                 self.ui_click_until_disappear(self.I_FALSE)
                 return False
-            if self.appear_then_click(self.I_PREPARE_HIGHLIGHT, interval=1.5):
-                logger.info('Netherworld click prepare after maybe failed')
-                self.device.stuck_record_add('BATTLE_STATUS_S')
-                continue
+            if self.appear(self.I_PREPARE_HIGHLIGHT) and self._prepare_button_is_bright():
+                if self.appear_then_click(self.I_PREPARE_HIGHLIGHT, interval=4.0):
+                    logger.info('Netherworld click prepare after maybe failed')
+                    self.device.stuck_record_add('BATTLE_STATUS_S')
+                    continue
             # 如果三分钟还没打完，再延长五分钟
             if stuck_timer and stuck_timer.reached():
                 stuck_timer = None
@@ -195,4 +209,3 @@ if __name__ == '__main__':
     t.screenshot()
 
     t.run()
-

@@ -41,6 +41,8 @@ app.add_middleware(
     allow_headers=["*"]
 )
 
+from module.server.role_routes import router as role_router
+app.include_router(role_router)
 app.include_router(home_app)
 app.include_router(script_app)
 app.include_router(tool_app)
@@ -72,11 +74,19 @@ async def on_startup():
     :return:
     """
     logger.info('OAS web service startup done')
-    if app.state.script_instances:
-        await mm.restart_processes(app.state.script_instances)
+    import subprocess, sys
+    from module.role_profiles import initialize
+    initialize()
+    app.state.role_dispatcher = subprocess.Popen([sys.executable, '-m', 'module.role_dispatcher'])
+    # 角色调度器是这台安卓设备唯一的执行入口；旧实例仅供迁移与归档。
 
 
 async def on_shutdown():
+    import asyncio
+    process = getattr(app.state, 'role_dispatcher', None)
+    if process and process.poll() is None:
+        process.terminate()
+        await asyncio.to_thread(process.wait, 15)
     logger.info('OAS web service shutdown done')
 
 

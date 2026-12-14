@@ -16,6 +16,45 @@ from tasks.Component.config_base import TimeDelta
 
 
 script_app = APIRouter()
+# 仅由 Caddy 的已登录面板转发；账号操作仅接受同源 JSON。
+from pydantic import BaseModel, StrictBool
+from module import role_store as role_store
+class RoleSelection(BaseModel):
+    account: str
+    zone: str
+    active: StrictBool
+class RotationRetry(BaseModel):
+    id: int
+@script_app.get('/oas1/rotation')
+def rotation_get(): return role_store.state()
+@script_app.post('/oas1/rotation/select')
+def rotation_select(payload:RoleSelection):
+    try:role_store.save(payload.account,payload.zone,payload.active)
+    except role_store.Issue as e:raise HTTPException(409,str(e))
+    return role_store.state()
+@script_app.post('/oas1/rotation/scan')
+def rotation_scan():
+    try:role_store.start_scan()
+    except role_store.Issue as e:raise HTTPException(409,str(e))
+    return {'ok':True}
+@script_app.post('/oas1/rotation/retry')
+def rotation_retry(payload:RotationRetry):
+    try:role_store.edit_history(payload.id)
+    except role_store.Issue as e:raise HTTPException(409,str(e))
+    return role_store.state()
+
+
+
+def panel_schedule(config, process):
+    """面板允许查看空队列。只有运行中的调度器才把首个到期任务显示为运行中。"""
+    config.update_scheduler()
+    if process is not None and process.state == ScriptState.RUNNING and config.pending_task:
+        config.task = config.pending_task[0]
+        return config.get_schedule_data()
+    def entry(task):
+        return {"name": task.command, "next_run": str(task.next_run)}
+    return {"running": {}, "pending": [entry(task) for task in config.pending_task],
+            "waiting": [entry(task) for task in config.waiting_task]}
 
 
 @script_app.get('/test')
@@ -152,7 +191,12 @@ async def script_task(script_name: str, task: str, group: str, argument: str, ty
     except Exception as e:
         # 类型不正确
         raise HTTPException(status_code=400, detail=f'Argument type error: {e}')
-    return mm.config_cache(script_name).model.script_set_arg(task, group, argument, value)
+    config = mm.config_cache(script_name)
+    saved = config.model.script_set_arg(task, group, argument, value)
+    if saved and group.lower() == "scheduler" and script_name in mm.script_process:
+        process = mm.script_process[script_name]
+        await process.broadcast_state({"schedule": panel_schedule(mm.config_cache(script_name), process)})
+    return saved
 
 
 @script_app.put('/{script_name}/{task}/sync_next_run')
@@ -163,12 +207,35 @@ async def sync_next_run(script_name: str, task: str, target_dt: str):
     target = datetime.strptime(target_dt, '%Y-%m-%d %H:%M:%S') if target_dt else None
     config.task_delay(task=task, success=True, target=target)
     script_process = mm.script_process[script_name]
-    config.get_next()
-    await script_process.broadcast_state({"schedule": config.get_schedule_data()})
+    await script_process.broadcast_state({"schedule": panel_schedule(config, script_process)})
     return True
 
 
 # --------------------------------------  SSE  --------------------------------------
+@script_app.get('/{script_name}/recent-log')
+async def recent_log(script_name: str):
+    """重新打开浏览器后也可读取最近一次运行记录，只读取有界的日志尾部。"""
+    import re
+    from pathlib import Path
+    from fastapi.responses import PlainTextResponse
+
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", script_name) or script_name not in mm.all_script_files():
+        raise HTTPException(status_code=404, detail="Unknown instance")
+    files = sorted(Path("log").glob(f"????-??-??_{script_name}.txt"))
+    if not files:
+        return PlainTextResponse("该实例还没有运行记录。")
+    with files[-1].open("rb") as source:
+        source.seek(0, 2)
+        source.seek(max(0, source.tell() - 131072))
+        lines = source.read().decode("utf-8", errors="replace").splitlines()
+    entries = []
+    for line in lines:
+        fields = [field.strip() for field in line.split("|", 3)]
+        if len(fields) == 4 and re.match(r"^\d{4}-\d{2}-\d{2} ", fields[0]):
+            entries.append(f"{fields[0]}  {fields[2]:8}  {fields[3]}")
+    return PlainTextResponse("\n".join(entries[-200:]), headers={"Cache-Control": "private, no-store"})
+
+
 @script_app.get('/{script_name}/state')
 async def script_task_state(script_name: str):
     async def state_generate_events():
@@ -211,8 +278,7 @@ async def websocket_endpoint(websocket: WebSocket, script_name: str):
     try:
         await script_process.send_json(websocket, {"state": script_process.state})
         config = mm.config_cache(script_name)
-        config.get_next()
-        await script_process.send_json(websocket, {"schedule": config.get_schedule_data()})
+        await script_process.send_json(websocket, {"schedule": panel_schedule(config, script_process)})
 
         while True:
             # 初次进入，广播state schedule
@@ -221,12 +287,18 @@ async def websocket_endpoint(websocket: WebSocket, script_name: str):
                 await script_process.broadcast_state({"state": script_process.state})
             elif data == 'get_schedule':
                 config = mm.config_cache(script_name)
-                config.get_next()
-                await script_process.broadcast_state({"schedule": config.get_schedule_data()})
+                await script_process.broadcast_state({"schedule": panel_schedule(config, script_process)})
             elif data == 'start':
-                await script_process.start()
+                config = mm.config_cache(script_name)
+                config.update_scheduler()
+                if config.pending_task or config.waiting_task:
+                    await script_process.start()
+                else:
+                    await script_process.broadcast_state({"state": script_process.state})
+                    await script_process.broadcast_log("请先在任务设置中勾选“启用该功能”。")
             elif data == 'stop':
                 await script_process.stop()
+                await script_process.broadcast_state({"schedule": panel_schedule(mm.config_cache(script_name), script_process)})
 
     except WebSocketDisconnect:
         logger.warning(f'[{script_name}] websocket disconnect')

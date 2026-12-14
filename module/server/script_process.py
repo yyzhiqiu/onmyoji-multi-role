@@ -33,13 +33,12 @@ class ScriptProcess(ScriptWSManager):
         self._process = None
 
     async def start(self):
+        # 已经运行的实例无需再次启动，避免多个 worker 同时操作同一个游戏。
+        if self._process and self._process.is_alive():
+            await self.broadcast_state({"state": self.state})
+            return
         self.state = ScriptState.RUNNING
         await self.broadcast_state({"state": self.state})
-        if self._process:
-            logger.warning(f'Script {self.config_name} is initialized')
-        if self._process and self._process.is_alive():
-            logger.warning(f'Script {self.config_name} is already running and first stop it')
-            self.stop()
         self._process = multiprocessing.Process(target=func,
                                                 args=(self.config_name, self.state_queue, self.log_pipe_in,),
                                                 name=self.config_name,

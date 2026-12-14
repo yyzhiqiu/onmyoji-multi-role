@@ -12,11 +12,13 @@ from tasks.Utils.config_enum import ShikigamiClass
 class SelectFriendList(str, Enum):
     SAME_SERVER = 'same_server'
     DIFFERENT_SERVER = 'different_server'
+    SAME_THEN_CROSS = 'same_then_cross'  # 先同区，无可用卡再尝试跨区
 
 class UtilizeRule(str, Enum):
-    DEFAULT = 'default'  # 默认就好
-    TAIKO = 'kaiko'  # 太鼓优先
-    FISH = 'fish'  # 斗鱼优先
+    DEFAULT = 'default'          # 高收益优先（同档优先斗鱼）
+    TAIKO_FIRST = 'taiko_first'  # 高收益优先（同档优先太鼓）
+    TAIKO = 'kaiko'              # 仅限太鼓（5~6★）
+    FISH = 'fish'                # 仅限斗鱼（5~6★）
     # AUTO = 'auto'  # 自动 兼容代码罢了
 
 
@@ -44,6 +46,3 @@ class UtilizeConfig(BaseModel):
 class KekkaiUtilize(ConfigBase):
     scheduler: UtilizeScheduler = Field(default_factory=UtilizeScheduler)
     utilize_config: UtilizeConfig = Field(default_factory=UtilizeConfig)
-
-
-

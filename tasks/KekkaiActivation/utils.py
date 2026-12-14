@@ -3,6 +3,7 @@
 # github https://github.com/runhey
 
 import re
+import unicodedata
 
 from tasks.KekkaiUtilize.utils import CardClass
 from module.atom.image_grid import ImageGrid
@@ -48,3 +49,10 @@ def parse_rule(rule: str) -> list[CardClass]:
 #     pass
 
 # print(parse_rule("太鼓5 > 斗鱼5 > 太鼓4 > 斗鱼4 > 太鼓3 > 斗鱼3"))
+
+
+def parse_hourly_rate(text: str, resource: str) -> int | None:
+    """完整核对每小时收益；缺失单位或分隔符时不猜测数字。"""
+    text = re.sub(r'\s+', '', unicodedata.normalize('NFKC', text)).upper()
+    match = re.fullmatch(re.escape(resource) + r'\+([1-9][0-9]*)/H', text)
+    return int(match.group(1)) if match else None

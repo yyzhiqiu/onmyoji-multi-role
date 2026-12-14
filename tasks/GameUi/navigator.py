@@ -476,7 +476,7 @@ class GameUi(BaseTask, GameUiAssets):
             context="goto_page",
         )
 
-    def _wait_for_destination(self, destination: Page, timeout: float = 4.0) -> bool:
+    def _wait_for_destination(self, destination: Page, timeout: float = 15.0, while_waiting=None) -> bool:
         """等待下一页面稳定出现。
 
         Args:
@@ -492,6 +492,8 @@ class GameUi(BaseTask, GameUiAssets):
             if self.confirm_page(destination, skip_first_screenshot=False):
                 self.navigator.current_page = destination
                 return True
+            if while_waiting is not None:
+                self._execute_action(while_waiting, interval=6, skip_first_screenshot=True)
         return False
 
     def _execute_transition(self, transition: Transition) -> bool:
@@ -509,7 +511,7 @@ class GameUi(BaseTask, GameUiAssets):
 
         logger.info(f"Page switch: {source} -> {destination}")
 
-        action_timer = Timer(6.0).start()
+        action_timer = Timer(12.0).start()
         action_done = False
         while not action_timer.reached():
             if self._execute_action(transition.action, interval=0.8, skip_first_screenshot=False):
@@ -555,7 +557,8 @@ class GameUi(BaseTask, GameUiAssets):
             )
             return False
 
-        if self._wait_for_destination(destination):
+        if self._wait_for_destination(destination, timeout=transition.arrival_timeout,
+                                      while_waiting=transition.while_waiting):
             self._run_hooks(source.on_leave_success)
             self._run_hooks(transition.on_leave_success)
             self._run_hooks(destination.on_enter_success)
@@ -714,7 +717,7 @@ class GameUi(BaseTask, GameUiAssets):
 
         # 客户端掉回登录态（掉线/被顶号）时页面上的标志全部不可信，点关闭动作
         # 没有意义，交回 Restart 处理（登录流程会关掉弹窗）
-        if self.device.app_lost_login():
+        if self.device.is_desktop and self.device.app_lost_login():
             raise GameNotRunningError('Client dropped back to login')
 
         logger.warning("Try switch to a supported page")
@@ -773,7 +776,7 @@ class GameUi(BaseTask, GameUiAssets):
         return True
 
     def goto_page(self, destination: Page, confirm_wait: float = 0, skip_first_screenshot: bool = True,
-                  timeout: int = 30, *, accepted_pages: tuple[Page, ...] = ()) -> bool | None:
+                  timeout: int = 90, *, accepted_pages: tuple[Page, ...] = ()) -> bool | None:
         """导航到目标页面。
 
         Args:

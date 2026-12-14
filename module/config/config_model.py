@@ -166,6 +166,9 @@ class ConfigModel(ConfigBase):
         data = self.read_json(config_name)
         data["config_name"] = config_name
         super().__init__(**data)
+        from module.role_profiles import PATTERN, serialized
+        if PATTERN.fullmatch(config_name):
+            object.__setattr__(self, '_workspace_baseline', serialized(self))
 
     def __setattr__(self, key, value):
         """
@@ -241,6 +244,9 @@ class ConfigModel(ConfigBase):
 
         :return:
         """
+        if getattr(self, '_workspace_baseline', None) is not None:
+            from module.role_profiles import save_model
+            return save_model(self)
         self.write_json(self.config_name, self.model_dump())
 
     @staticmethod

@@ -1,0 +1,265 @@
+"""委派 check_reward() 画面卡死降级桩测试：在引擎容器内跑，cwd=/app/OnmyojiAutoScript。
+测的是已部署的 tasks/Delegation/script_task.py 里的 check_reward()。
+
+    docker exec -w /app/OnmyojiAutoScript onmyoji-oas-engine python tests/test_delegation_stuck.py
+
+背景：2026-11-26 角色甲的委派三单全死在同一步——点“打开已完成委派”后
+画面 110 秒没有任何可识别的变化，device 的 stuck 计时器（110 秒）先触发，
+GameStuckError 从 screenshot() 里抛出来，run() 接住后整单失败、本轮不派新委派。
+修法：check_reward() 循环里接住 screenshot() 抛出的 GameStuckError，当作没有
+可领的奖励，返回已处理的数目，让本轮继续派新委派；派新委派时 enter_delegation
+会先核对画面，不是委派列表就直接跳过，不会误点。
+
+场景：
+1. screenshot() 直接抛 GameStuckError → check_reward() 返回 0，不抛异常。
+2. 列表页正常、无待领取项（completed_card() 为 None，静默 3 秒）→ 返回 0。
+"""
+import sys, types, importlib.util, unittest
+
+OAS = "/app/OnmyojiAutoScript"
+sys.path.insert(0, OAS)
+
+
+def stub_mod(name, **attrs):
+    m = types.ModuleType(name)
+    for k, v in attrs.items():
+        setattr(m, k, v)
+    sys.modules[name] = m
+    return m
+
+
+class FakeGameUi:
+    def __init__(self, *a, **k):
+        pass
+
+
+class FakeAssets:
+    pass
+
+
+class FakeLogger:
+    def info(self, *a, **k):
+        pass
+
+    def warning(self, *a, **k):
+        pass
+
+    def hr(self, *a, **k):
+        pass
+
+
+class GameStuckError(Exception):
+    pass
+
+
+class GameTooManyClickError(Exception):
+    pass
+
+
+class TaskEnd(Exception):
+    pass
+
+
+class FakeTimer:
+    def __init__(self, *a, **k):
+        pass
+
+    def start(self):
+        return self
+
+    def reached(self):
+        return False
+
+    def reset(self):
+        pass
+
+    def current(self):
+        return 0.0
+
+
+stub_mod("tasks", __path__=[])
+stub_mod("tasks.GameUi", __path__=[])
+stub_mod("tasks.GameUi.game_ui", GameUi=FakeGameUi)
+stub_mod("tasks.Delegation", __path__=[])
+stub_mod("tasks.Delegation.assets", DelegationAssets=FakeAssets)
+stub_mod("tasks.Delegation.config", DelegationConfig=object)
+stub_mod("tasks.Delegation.reward_screen",
+         result_buttons=lambda self: [],
+         dialogue_text=lambda self, **k: "",
+         raw_dialogue_ocr=lambda self: "")
+stub_mod("module", __path__=[])
+stub_mod("module.logger", logger=FakeLogger())
+stub_mod("module.exception",
+         GameStuckError=GameStuckError,
+         GameTooManyClickError=GameTooManyClickError,
+         TaskEnd=TaskEnd)
+stub_mod("module.base", __path__=[])
+stub_mod("module.base.timer", Timer=FakeTimer)
+stub_mod("tasks.GameUi.page", page_main=object(), page_delegation=object())
+
+spec = importlib.util.spec_from_file_location(
+    "delegation_script_task", OAS + "/tasks/Delegation/script_task.py")
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+ScriptTask = mod.ScriptTask
+
+# check_reward() 里用到的模板哨兵
+_TEMPLATES = ["I_REWARDS_DONE", "I_UI_CONFIRM", "I_UI_CANCEL", "I_REWARDS_GET",
+              "I_REWARDS_FALSE", "I_CHECK_DELEGATION", "I_REWARDS_MIN",
+              "I_CHAT_1", "I_CHAT_2"]
+
+
+class FakeClock:
+    """每次读表前进 1 秒，让 quiet_since 的 3 秒静默能走完。"""
+
+    def __init__(self):
+        self.now = 0.0
+
+    def __call__(self):
+        self.now += 1.0
+        return self.now
+
+
+def make_task(monotonic):
+    task = ScriptTask(object(), object())
+    for name in _TEMPLATES:
+        setattr(task, name, object())
+    task._clock = monotonic
+    task.device = FakeDevice()
+    task.goto_page = lambda page, *a, **k: None
+    return task
+
+
+class TestCheckRewardStuck(unittest.TestCase):
+    def setUp(self):
+        self._real_monotonic = mod.time.monotonic
+        self.clock = FakeClock()
+        mod.time.monotonic = self.clock
+
+    def tearDown(self):
+        mod.time.monotonic = self._real_monotonic
+
+    def test_screenshot_stuck_returns_claimed(self):
+        """场景 1：screenshot() 抛 GameStuckError → 返回已处理数，不抛异常。"""
+        task = make_task(self.clock)
+
+        def stuck_shot():
+            raise GameStuckError("等待游戏画面变化超时")
+
+        task.screenshot = stuck_shot
+        task.appear = lambda *a, **k: False
+        self.assertEqual(task.check_reward(), 0)
+
+    def test_no_completed_items_returns_zero(self):
+        """场景 2：列表页正常、无待领取项 → 静默 3 秒后返回 0。"""
+        task = make_task(self.clock)
+        task.screenshot = lambda: None
+        check = task.I_CHECK_DELEGATION
+        task.appear = lambda btn, *a, **k: btn is check
+        task.completed_card = lambda: None
+        self.assertEqual(task.check_reward(), 0)
+
+
+class FakeWord:
+    def __init__(self, text, score=0.95):
+        self.ocr_text = text
+        self.score = score
+
+
+class FakeDevice:
+    """模拟一台有 3 屏委派列表的设备：上滑进下一屏，下滑回上一屏，到底/到顶不再变。"""
+
+    SCREENS = ({"画", "猫老大"}, {"鸟羽", "寻找耳环"}, {"接送"})
+
+    def __init__(self):
+        self.screen = 0
+        self.swipes = []
+        self.saved = []
+        self.image = object()
+
+    def swipe_adb(self, p1, p2, duration=1.5):
+        self.swipes.append((p1, p2))
+        if p1[1] > p2[1]:
+            self.screen = min(self.screen + 1, len(self.SCREENS) - 1)
+        else:
+            self.screen = max(self.screen - 1, 0)
+
+    def image_save(self, path):
+        self.saved.append(str(path))
+
+
+class FakeOcrRule:
+    def __init__(self, device):
+        self.device = device
+        self.keyword = ""
+
+    def detect_and_ocr(self, image, logDisplay=False):
+        return [FakeWord(t) for t in sorted(self.device.SCREENS[self.device.screen])]
+
+
+def make_scroll_task():
+    task = ScriptTask(object(), object())
+    task.device = FakeDevice()
+    task.O_D_NAME = FakeOcrRule(task.device)
+    task.screenshot = lambda: None
+    task.appear = lambda *a, **k: False
+    return task
+
+
+class TestEnterDelegationScroll(unittest.TestCase):
+    def test_found_on_first_screen(self):
+        """场景 3：名字就在首屏 → 直接进入，不用上滑找。"""
+        task = make_scroll_task()
+        task.ocr_appear = lambda rule, *a, **k: rule.keyword in task.device.SCREENS[task.device.screen]
+        task.active_countdown = lambda name: None
+        task.appear = lambda btn, *a, **k: btn is task.I_D_START
+        task.I_D_START = object()
+        self.assertTrue(task.enter_delegation("画"))
+
+    def test_found_after_scrolling(self):
+        """场景 4：名字在第二屏 → 上滑一屏后找到，进入。"""
+        task = make_scroll_task()
+        task.ocr_appear = lambda rule, *a, **k: rule.keyword in task.device.SCREENS[task.device.screen]
+        task.active_countdown = lambda name: None
+        task.appear = lambda btn, *a, **k: btn is task.I_D_START
+        task.I_D_START = object()
+        self.assertTrue(task.enter_delegation("鸟羽"))
+        self.assertEqual(task.device.screen, 1)
+
+    def test_not_found_after_full_scroll(self):
+        """场景 5：名字整张列表都没有 → 翻到底也没找到，返回 False。"""
+        task = make_scroll_task()
+        task.ocr_appear = lambda rule, *a, **k: rule.keyword in task.device.SCREENS[task.device.screen]
+        self.assertFalse(task.enter_delegation("痕迹"))
+        self.assertEqual(task.device.screen, 2)
+
+    def test_scroll_to_top_from_middle(self):
+        """场景 6：从中间屏下滑回顶部（run() 开头调一次，后面不再逐个回顶）。"""
+        task = make_scroll_task()
+        task.device.screen = 2
+        task._last_list_names = None
+        task.scroll_list_to_top()
+        self.assertEqual(task.device.screen, 0)
+
+
+class TestCheckRewardStuckScreenshot(unittest.TestCase):
+    def test_stuck_saves_screenshot_and_returns_to_list(self):
+        """场景 7：screenshot() 卡死 → 存截图、尝试回列表、返回已处理数。"""
+        task = make_task(FakeClock())
+
+        def stuck_shot():
+            raise GameStuckError("等待游戏画面变化超时")
+
+        task.screenshot = stuck_shot
+        task.appear = lambda *a, **k: False
+        task.device = FakeDevice()
+        calls = []
+        task.goto_page = lambda page, *a, **k: calls.append(page)
+        self.assertEqual(task.check_reward(), 0)
+        self.assertEqual(len(task.device.saved), 1)
+        self.assertTrue(task.device.saved[0].startswith("log/screenshots/delegation-stuck-"))
+        self.assertEqual(calls, [mod.page_delegation])
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

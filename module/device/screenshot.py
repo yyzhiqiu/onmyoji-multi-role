@@ -31,7 +31,9 @@ class Screenshot(Adb, DroidCast, Scrcpy, Window, NemuIpc):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        super(Window, self).__init__(*args, **kwargs)
+        # Linux 的 Window 是空占位类，不能再次向 object 传递设备配置。
+        if IS_WINDOWS:
+            super(Window, self).__init__(*args, **kwargs)
 
     @cached_property
     def screenshot_methods(self):
@@ -77,6 +79,8 @@ class Screenshot(Adb, DroidCast, Scrcpy, Window, NemuIpc):
             else:
                 continue
 
+        from module.role_displacement import observe
+        observe(self.image)
         return self.image
 
     def _handle_orientated_image(self, image):

@@ -31,7 +31,7 @@ class Device(DesktopDevice, Platform, Screenshot, Control, AppControl):
     _screen_size_checked = False
     detect_record = set()
     click_record = deque(maxlen=15)
-    stuck_timer = Timer(60, count=60).start()
+    stuck_timer = Timer(110, count=60).start()
     stuck_timer_long = Timer(300, count=300).start()
     stuck_long_wait_list = ['BATTLE_STATUS_S', 'PAUSE', 'LOGIN_CHECK', 'PREPARE_BEFORE_BATTLE']
 
@@ -154,7 +154,7 @@ class Device(DesktopDevice, Platform, Screenshot, Control, AppControl):
         :return:
         """
         self.detect_record.add(str(button))
-        logger.info(f'Add stuck record: {button}')
+        logger.debug(f'记录已识别的游戏界面：{button}')
 
     def stuck_record_clear(self):
         self.detect_record = set()
@@ -176,12 +176,12 @@ class Device(DesktopDevice, Platform, Screenshot, Control, AppControl):
                 if button in self.detect_record:
                     return False
 
-        logger.warning('Wait too long')
-        logger.warning(f'Waiting for {self.detect_record}')
+        logger.warning('等待游戏画面变化超时')
+        logger.warning(f'最后等待的界面标记：{self.detect_record}')
         self.stuck_record_clear()
 
         if self.app_is_running():
-            raise GameStuckError(f'Wait too long')
+            raise GameStuckError('等待游戏画面变化超时')
         else:
             raise GameNotRunningError('Game died')
 

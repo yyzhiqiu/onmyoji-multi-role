@@ -8,17 +8,18 @@ import numpy as np
 import random
 import re
 from module.atom.click import RuleClick
+from module.atom.swipe import RuleSwipe
 from tasks.base_task import BaseTask
 from tasks.Component.GeneralBattle.general_battle import GeneralBattle
 from tasks.Component.GeneralBattle.battle import Battle
 from tasks.Component.GeneralBattle.battle_wait import battle_wait_strategy, battle_wait_options
 from tasks.GameUi.game_ui import GameUi
-from tasks.GameUi.page import page_area_boss, page_shikigami_records
+from tasks.GameUi.page import page_main, page_area_boss, page_shikigami_records
 from tasks.Component.SwitchSoul.switch_soul import SwitchSoul
 from tasks.AreaBoss.assets import AreaBossAssets
 from tasks.AreaBoss.config_boss import AreaBossFloor
 from module.logger import logger
-from module.exception import TaskEnd
+from module.exception import TaskEnd, GameStuckError
 from module.atom.image import RuleImage
 from typing import List
 
@@ -32,7 +33,7 @@ class ScriptTask(Battle, GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
         """
         self.screenshot()
         rep = self.O_AB_REPUTATION.ocr_digit(self.device.image)
-        logger.info(f"Area boss reputation: {rep}")
+        logger.info(f"地域鬼王：当前声望 {rep}")
         if rep >= 10000:
             return 3
         elif rep >= 2000:
@@ -40,71 +41,49 @@ class ScriptTask(Battle, GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
         else:
             return 1
 
+
     def run(self) -> bool:
-        """
-        运行脚本
-        :return:
-        """
-        # 直接手动关闭这个锁定阵容的设置
         self.config.area_boss.general_battle.lock_team_enable = False
         con = self.config.area_boss.boss
-
-        if self.config.area_boss.switch_soul.enable:
+        soul = self.config.area_boss.switch_soul
+        if soul.enable:
             self.goto_page(page_shikigami_records)
-            self.run_switch_soul(self.config.area_boss.switch_soul.switch_group_team)
-
-        if self.config.area_boss.switch_soul.enable_switch_by_name:
+            self.run_switch_soul(soul.switch_group_team)
+        if soul.enable_switch_by_name:
             self.goto_page(page_shikigami_records)
-            self.run_switch_soul_by_name(self.config.area_boss.switch_soul.group_name,
-                                         self.config.area_boss.switch_soul.team_name)
+            self.run_switch_soul_by_name(soul.group_name, soul.team_name)
 
         self.goto_page(page_area_boss)
+        limit = self._get_dynamic_boss_count()
+        completed = 0
+        if con.boss_reward and self.fight_reward_boss():
+            completed += 1
 
-        # 已挑战鬼王数量
-        boss_fought = 0
-        if con.boss_reward:
-            if self.fight_reward_boss():  # 挑战成功则加一
-                boss_fought += 1
+        candidates = (self.I_BATTLE_1, self.I_BATTLE_2, self.I_BATTLE_3)
+        for slot_idx, battle in enumerate(candidates, 1):
+            if completed >= limit:
+                break
+            logger.info(f'地域鬼王：准备挑战第 {completed + 1}/{limit} 只（候选位 {slot_idx}），难度 {con.reward_floor.value}')
+            if self.boss_fight(battle):
+                completed += 1
+                logger.info(f'地域鬼王：已确认胜利 {completed}/{limit}')
+            elif slot_idx < len(candidates):
+                logger.warning(f'地域鬼王：候选位 {slot_idx} 未能完成挑战（可能声望不足/未解锁），尝试下一位')
 
-        self.open_filter()
-        # 切换到对应集合(热门/收藏)
-        if con.use_collect:
-            self.switch_to_collect()
-        else:
-            self.switch_to_famous()
+        self.finish_area_boss(completed, limit, completed >= limit)
 
-        # 动态获取可挑战次数
-        dynamic_count = self._get_dynamic_boss_count()
-        available = dynamic_count - boss_fought
-        if available >= 3:
-            self.boss_fight(self.I_BATTLE_1)
-            self.boss_fight(self.I_BATTLE_2)
-            self.boss_fight(self.I_BATTLE_3)
-        elif available == 2:
-            self.boss_fight(self.I_BATTLE_1)
-            self.boss_fight(self.I_BATTLE_2)
-        elif available == 1:
-            self.boss_fight(self.I_BATTLE_1)
-        # 退出
-        self.go_back()
-        self.set_next_run(task='AreaBoss', success=True, finish=False)
-
-        # 以抛出异常的形式结束
-        raise TaskEnd
+    def finish_area_boss(self, completed: int, limit: int, success: bool):
+        result = '已确认胜利' if success else '本轮结束，已确认胜利'
+        self.result_message = f'地域鬼王 {self.config.area_boss.boss.reward_floor.value}，{result} {completed}/{limit}'
+        if not success:
+            self.result_message += '；其余挑战未完成'
+        (logger.info if success else logger.warning)(self.result_message)
+        # 先保存已经核验的结果与下轮时间，再退出地图，收尾失败不能重复挑战。
+        self.set_next_run(task='AreaBoss', success=success, finish=False)
+        raise TaskEnd('AreaBoss')
 
     def go_back(self) -> None:
-        """
-        返回, 要求这个时候是出现在地域鬼王的主界面
-        :return:
-        """
-        # 点击返回
-        logger.info("Script back home")
-        while 1:
-            self.screenshot()
-            if self.appear_then_click(self.I_UI_BACK_YELLOW, threshold=0.6, interval=2):
-                continue
-            if self.appear(self.I_CHECK_MAIN, threshold=0.6):
-                break
+        self.goto_page(page_main)
 
     def boss(self, battle: RuleImage, collect: bool = False):
 
@@ -154,53 +133,139 @@ class ScriptTask(Battle, GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
         @rtype:
         """
         reward_floor = self.config.area_boss.boss.reward_floor
-        if fileter_open and not self.appear(self.I_AB_FILTER_OPENED):
+        if fileter_open:
             self.open_filter()
+            if self.config.area_boss.boss.use_collect:
+                self.switch_to_collect()
+            else:
+                self.switch_to_famous()
         # 如果打不开鬼王详情界面,直接退出
         if not self.open_boss_detail(battle, 3):
             return False
 
-        # 如果已经打过该BOSS,直接跳过不打了
-        # if self.is_group_ranked():
-        #     logger.warning("There is no boss could be challenged")
-        #     self.ui_click_until_disappear(self.I_AB_CLOSE_RED, interval=3)
-        #     return True
+        if reward_floor == AreaBossFloor.NORMAL_LV1 and self.boss_has_score():
+            logger.info('地域鬼王：已连续核实该鬼王已有成绩，跳过重复挑战')
+            self.close_boss_detail()
+            return True
 
         # 根据 reward_floor 决定模式
         if reward_floor in (AreaBossFloor.ONE, AreaBossFloor.TEN):
-            # 极模式分支
-            if self.setup_ultra(reward_floor):
-                pass
+            if not self.setup_ultra(reward_floor):
+                return False
         elif reward_floor == AreaBossFloor.NORMAL_LV60:
-            # 普通模式-拉到60级
-            self.setup_normal()
+            if not self.setup_normal():
+                return False
             self.switch_to_level_60()
         elif reward_floor == AreaBossFloor.NORMAL_LV1:
-            # 普通模式-保持1级
-            self.setup_normal()
+            self.setup_normal_level_one()
         # DEFAULT: 不更改，直接打
 
         result = True
         if not self.start_fight():
             result = False
-            logger.warning("Area Boss Fight Failed ")
-        self.wait_until_appear(self.I_AB_CLOSE_RED)
-        self.ui_click_until_disappear(self.I_AB_CLOSE_RED, interval=1)
+            logger.warning('地域鬼王：本场战斗未确认胜利')
+        # 战斗模块允许直接返回地图；收尾同时接受地图和详情页，不能只等红叉。
+        self.close_boss_detail()
         return result
 
     def start_fight(self) -> bool:
-        while 1:
+        deadline = time.monotonic() + 75
+        attempts = 0
+        next_click = 0
+        while time.monotonic() < deadline:
             self.screenshot()
-            if self.appear_then_click(self.I_FIRE, interval=1):
-                continue
-            if not self.appear(self.I_AB_CLOSE_RED):  # 如果这个红色的关闭不见了才可以进行继续
-                break
+            if not self.appear(self.I_AB_CLOSE_RED):
+                if attempts:
+                    break
+                raise GameStuckError('发起挑战前鬼王详情页发生变化，已停止')
+            if attempts < 3 and time.monotonic() >= next_click and self.appear(self.I_FIRE):
+                if self.config.area_boss.boss.reward_floor == AreaBossFloor.NORMAL_LV1 and not self.normal_level_one():
+                    raise GameStuckError('发起挑战前未核实普通1级，已停止')
+                self.click(self.I_FIRE)
+                attempts += 1
+                next_click = time.monotonic() + 12
+            time.sleep(.6)
+        else:
+            raise GameStuckError('75秒内未确认地域鬼王进入战斗，已停止重复点击')
         strategies, options = self.loadout_from_config(self.config.area_boss.general_battle)
         options['completion'].check_imgs = [self.I_FIRE, self.I_FILTER]
+        options['prepare'].click_interval = 8.0
         self.loadout_show((strategies, options))  # 使用的是默认的策略： strategies
         with battle_wait_options(**options):
             win = self.battle_wait()
             return win
+
+
+
+    def score_on_detail(self):
+        if not (self.appear(self.I_AB_CLOSE_RED) and self.appear(self.I_FIRE)):
+            return None
+        # “无小组排名”是尚未完成的正向标记，不能用没有识别到排名反推成功。
+        if self.appear(self.I_AB_GROUP_RANK_NONE):
+            return 0
+        from module.ocr.models import get_ocr_model
+        crop = self.device.image[431:474, 1045:1119, ::-1].copy()
+        text, confidence = get_ocr_model().ocr_single_line(crop)
+        if text.strip().isdigit() and int(text) > 0 and confidence >= .95:
+            return int(text)
+        return None
+
+    def boss_has_score(self):
+        deadline = time.monotonic() + 30
+        previous = None
+        while time.monotonic() < deadline:
+            self.screenshot()
+            score = self.score_on_detail()
+            if score is not None and score == previous:
+                return score > 0
+            previous = score
+            time.sleep(.7)
+        raise GameStuckError('未能核实鬼王当前成绩，已停止，避免重复挑战')
+
+    def normal_level_one(self) -> bool:
+        if not (self.appear(self.I_AB_CLOSE_RED) and self.appear(self.I_AB_LEVEL_HANDLE)):
+            return False
+        x, _ = self.I_AB_LEVEL_HANDLE.front_center()
+        if not 174 <= x <= 199:
+            return False
+        # 滑块在最左端，并且等级数字清楚读到 1，两个条件同时满足才允许开战。
+        from module.ocr.models import get_ocr_model
+        crop = self.device.image[190:227, 334:358, ::-1].copy()
+        text, confidence = get_ocr_model().ocr_single_line(crop)
+        return text.strip() == '1' and confidence >= .90
+
+    def setup_normal_level_one(self):
+        deadline = time.monotonic() + 65
+        next_action = 0
+        attempts = 0
+        confirmed = 0
+        while time.monotonic() < deadline:
+            self.screenshot()
+            if self.normal_level_one():
+                confirmed += 1
+                if confirmed == 2:
+                    logger.info('地域鬼王：已连续两帧核实普通模式、等级 1')
+                    return
+                time.sleep(.7)
+                continue
+            else:
+                confirmed = 0
+            now = time.monotonic()
+            if now >= next_action and attempts < 3 and self.appear(self.I_AB_CLOSE_RED):
+                if self.appear(self.I_AB_DIFFICULTY_JI):
+                    self.click(self.I_AB_DIFFICULTY_JI)
+                elif self.appear(self.I_AB_LEVEL_HANDLE):
+                    x, y = self.I_AB_LEVEL_HANDLE.front_center()
+                    gesture = RuleSwipe(roi_front=(x-2,y-2,4,4), roi_back=(174,y-2,4,4),
+                                        mode='vector', name='普通鬼王调整至1级')
+                    self.swipe(gesture)
+                else:
+                    time.sleep(.7)
+                    continue
+                attempts += 1
+                next_action = now + 8
+            time.sleep(.7)
+        raise GameStuckError('未能核实地域鬼王为普通1级，已停止挑战')
 
     def setup_ultra(self, floor: AreaBossFloor = AreaBossFloor.ONE) -> bool:
         # 确定进入鬼王界面
@@ -432,20 +497,22 @@ class ScriptTask(Battle, GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
         @rtype:
         """
         try_count = 0
-        while 1:
+        next_click = 0
+        deadline = time.monotonic() + 65
+        while time.monotonic() < deadline:
             self.screenshot()
             if self.appear(self.I_AB_CLOSE_RED) and self.appear(self.I_FIRE):
                 self.screenshot()
                 if not self.appear(self.I_FIRE):
                     continue
                 return True
-            if try_count >= try_num:
-                logger.warning(f"Cannot boss_detail, try {try_count} times")
-                return False
-            if self.click(battle, interval=3):
-                try_count += 1
-                continue
-        return True
+            if try_count < try_num and time.monotonic() >= next_click and self.appear(battle):
+                if self.click(battle, interval=3):
+                    try_count += 1
+                    next_click = time.monotonic() + 10
+            time.sleep(.6)
+        logger.warning(f'地域鬼王详情未打开，已尝试 {try_count} 次')
+        return False
 
     def is_group_ranked(self):
         """
@@ -454,10 +521,75 @@ class ScriptTask(Battle, GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
         return not self.appear(self.I_AB_GROUP_RANK_NONE)
         pass
 
+
+    def close_boss_detail(self):
+        deadline = time.monotonic() + 65
+        next_click = 0
+        attempts = 0
+        stable = 0
+        while time.monotonic() < deadline:
+            self.screenshot()
+            if not self.appear(self.I_AB_CLOSE_RED) and self.appear(self.I_FILTER):
+                stable += 1
+                if stable >= 3:
+                    return
+                time.sleep(.7)
+                continue
+            stable = 0
+            if attempts < 3 and time.monotonic() >= next_click and self.appear(self.I_AB_CLOSE_RED):
+                self.click(self.I_AB_CLOSE_RED)
+                attempts += 1
+                next_click = time.monotonic() + 10
+            time.sleep(.7)
+        raise GameStuckError('鬼王详情关闭后未确认地图已恢复，已停止重复点击')
+
     def open_filter(self):
-        """打开筛选界面"""
-        logger.info("openFilter")
-        self.ui_click(self.I_FILTER, self.I_AB_FILTER_OPENED, interval=3)
+        logger.info('地域鬼王：打开列表并等待展开完成')
+        self.screenshot()
+        if self.appear(self.I_AB_CLOSE_RED) and self.appear(self.I_FIRE):
+            logger.info('地域鬼王详情仍在前台，先返回地图再打开列表')
+            self.close_boss_detail()
+        deadline = time.monotonic() + 75
+        next_click = 0
+        attempts = 0
+        stable = 0
+        missing_since = None
+        reentered = False
+        while time.monotonic() < deadline:
+            self.screenshot()
+            if self.appear(self.I_AB_FILTER_OPENED):
+                stable += 1
+                missing_since = None
+                if stable >= 3:
+                    return
+                time.sleep(.7)
+                continue
+            stable = 0
+            now = time.monotonic()
+            has_filter = self.appear(self.I_FILTER)
+            has_close = self.appear(self.I_AB_CLOSE_RED)
+            if has_filter or has_close:
+                missing_since = None
+                if attempts < 3 and now >= next_click and has_filter and not has_close:
+                    self.click(self.I_FILTER)
+                    attempts += 1
+                    next_click = now + 10
+            else:
+                if missing_since is None:
+                    missing_since = now
+                elif not reentered and now - missing_since >= 8:
+                    current = self.get_current_page(skip_first_screenshot=True, fallback=True)
+                    if current is not None and current != page_area_boss:
+                        logger.warning(f'地域鬼王：展开列表时退回至 {current.name}，重新进入地域鬼王')
+                        self.goto_page(page_area_boss)
+                        reentered = True
+                        attempts = 0
+                        next_click = 0
+                        missing_since = None
+                        deadline = max(deadline, time.monotonic() + 45)
+                        continue
+            time.sleep(.7)
+        raise GameStuckError('地域鬼王列表未稳定展开，已停止重复点击')
 
     def switch_to_collect(self):
         while 1:

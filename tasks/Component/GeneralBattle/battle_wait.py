@@ -187,6 +187,8 @@ class OptionIdleDefault:
 @dataclass
 class OptionPrepareDefault:
     lock_team: bool = False
+    # 慢设备可按任务调低准备按钮重试频率，避免加载期间触发连点保护。
+    click_interval: float = 1.0
 
 
 @dataclass
@@ -1272,12 +1274,12 @@ class BattleWait(BaseTask, GeneralBattleAssets):
                 return HookSignal.CONTINUE
             # 计时8秒时间到了， 那就一直按 准备按钮 直到消失去
             # 不要把这行代码合并到下面去
-            self.appear_then_click(self.I_PREPARE_HIGHLIGHT, interval=0.8)
+            self.appear_then_click(self.I_PREPARE_HIGHLIGHT, interval=pri_options.click_interval)
             return HookSignal.CONTINUE
 
         # 没有切阵容那就一直按 准备按钮 直到消失去]
 
-        self.appear_then_click(self.I_PREPARE_HIGHLIGHT, interval=1)
+        self.appear_then_click(self.I_PREPARE_HIGHLIGHT, interval=pri_options.click_interval)
         return HookSignal.CONTINUE
 
     def _bw_preset_default(self, pub: PublicContext, pri: PrivateContext) -> HookSignal:

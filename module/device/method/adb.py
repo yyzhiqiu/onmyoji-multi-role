@@ -160,6 +160,14 @@ class Adb(Connection):
     @retry
     @Config.when(DEVICE_OVER_HTTP=False)
     def screenshot_adb(self):
+        try:
+            data = self.adb_shell(['screencap'], stream=True)
+            if len(data) >= 500:
+                return load_screencap(data)
+            logger.warning(f'Unexpected raw screenshot: {data[:100]}')
+        except Exception as e:
+            logger.warning(f'Raw screencap failed, falling back to PNG: {e}')
+
         data = self.adb_shell(['screencap', '-p'], stream=True)
         if len(data) < 500:
             logger.warning(f'Unexpected screenshot: {data}')

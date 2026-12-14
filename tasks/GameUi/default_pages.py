@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from tasks.ActivityShikigami.assets import ActivityShikigamiAssets
+from tasks.Component.Costume.config import MainType
 from tasks.Component.GeneralInvite.assets import GeneralInviteAssets
 from tasks.Component.SwitchAccount.assets import SwitchAccountAssets
 from tasks.Exploration.assets import ExplorationAssets
@@ -16,7 +17,10 @@ from module.atom.click import RuleClick
 from tasks.Component.GeneralBattle.assets import GeneralBattleAssets
 from tasks.GlobalGame.assets import GlobalGameAssets
 from tasks.GameUi.assets import GameUiAssets
-from tasks.GameUi.matcher import any_of, all_of
+from module.atom.image import RuleImage
+from tasks.Component.ReplaceShikigami.assets import ReplaceShikigamiAssets
+from tasks.GameUi.matcher import any_of, all_of, not_
+from tasks.GameUi.courtyard_hud import courtyard_actions, courtyard_controls, town_landmarks
 from tasks.GameUi.page_definition import Page
 from tasks.KekkaiUtilize.assets import KekkaiUtilizeAssets
 from tasks.Restart.assets import RestartAssets
@@ -49,6 +53,81 @@ def random_click(
     return [click for _ in range(random.randint(low, high))]
 
 
+def click_courtyard_sign(task, sign) -> bool:
+    if task.config.global_game.costume_config.costume_main_type == MainType.COSTUME_MAIN:
+        # 庭院镜头会缩放探索灯笼和町中木牌，始终沿用各自资源的阈值及命中位置。
+        return task.appear_then_click_multi_scale(sign, interval=0.8, scales=[0.9, 1.0])
+    return task.appear_then_click(sign, interval=0.8)
+
+
+def open_exploration(task) -> bool:
+    return click_courtyard_sign(task, task.I_MAIN_GOTO_EXPLORATION)
+
+
+def open_town(task) -> bool:
+    return click_courtyard_sign(task, GameUiAssets.I_MAIN_GOTO_TOWN)
+
+
+def enter_realworld_if_prompted(task) -> bool:
+    # 同一町中入口可能直达现世地图，也可能先出现现世／彼世选择页。
+    if task.appear(GameUiAssets.I_CHECK_DEMON_ENCOUNTER_2):
+        return task.appear_then_click(GameUiAssets.I_DEMON_ENCOUNTER_REALWORLD_GOTO, interval=6)
+    if not task.appear(ActivityShikigamiAssets.I_SKIP_BUTTON):
+        return False
+    # 只跳过首次进入时的彼世介绍，避免在其他对白或玩法中点击跳过。
+    from module.ocr.models import get_ocr_model
+    crop = task.device.image[410:495, 742:1059, ::-1].copy()
+    words = get_ocr_model().detect_and_ocr(crop)
+    if any(w.score >= .85 and w.ocr_text.strip() == '开启「彼世逢魔」' for w in words):
+        return task.appear_then_click(ActivityShikigamiAssets.I_SKIP_BUTTON, interval=6)
+    return False
+
+
+def leave_realworld_if_prompted(task) -> bool:
+    if task.appear(GameUiAssets.I_CHECK_DEMON_ENCOUNTER_2):
+        return task.appear_then_click(GlobalGameAssets.I_UI_BACK_YELLOW, interval=6)
+    if not (task.appear(GameUiAssets.I_CHECK_DEMON_ENCOUNTER_REALWORLD)
+            and task.appear(GlobalGameAssets.I_UI_CONFIRM_SAMLL)):
+        return False
+    # 只确认当前导航操作触发的退出弹窗，不能把购买等其他确认按钮当成退出。
+    from module.ocr.models import get_ocr_model
+    from module.logger import logger
+    crop = task.device.image[299:338, 480:809].copy()
+    text, score = get_ocr_model().ocr_single_line(crop)
+    text = text.replace(' ', '').strip('？?')
+    if score < .90 or text != '确认退出集结场景吗':
+        return False
+    logger.info('已核实退出集结场景提示，确认返回町中')
+    return task.appear_then_click(GlobalGameAssets.I_UI_CONFIRM_SAMLL, interval=6)
+
+
+def open_guild(task) -> bool:
+    import time
+    guild = GameUiAssets.I_MAIN_GOTO_GUILD
+    def toolbar_open():
+        return task.appear(guild) and (
+            task.appear(GameUiAssets.I_MAIN_GOTO_TEAM) or task.appear(GameUiAssets.I_MAIN_GOTO_COLLECTION))
+
+    if not toolbar_open():
+        if not task.appear_then_click(GameUiAssets.I_MAIN_SCROLL_CLOSE, interval=8):
+            return False
+        # 展开动画期间仍可能匹配到旧的收起图标。再次点击会把刚打开的卷轴合上。
+        end = time.monotonic() + 11
+        while time.monotonic() < end:
+            task.screenshot()
+            if toolbar_open():
+                break
+        else:
+            return False
+    time.sleep(1)
+    task.screenshot()
+    if not toolbar_open():
+        return False
+    x, y, w, h = guild.roi_front
+    task.device.click(x=x+w//2, y=y+h//2, control_name='打开庭院卷轴中的阴阳寮')
+    return True
+
+
 def handle_login_page(task) -> bool:
     from tasks.Restart.login import LoginHandler
     return LoginHandler(config=task.config, device=task.device).app_handle_login()
@@ -59,11 +138,25 @@ page_login = Page(SwitchAccountAssets.I_CHECK_LOGIN_FORM, category="global")
 page_login.add_enter_success_hooks(handle_login_page)
 
 # 庭院主页(此处通过提高阈值来处理部分探索章节会识别成原始庭院的问题, 后续有其他更好方法需改善)
-page_main = Page(GameUiAssets.I_CHECK_MAIN, category="global")
+page_main = Page(all_of(not_(town_landmarks), any_of(GameUiAssets.I_CHECK_MAIN, courtyard_controls)), category="global")
 page_main.add_enter_success_hooks(
     GameUiAssets.I_AD_CLOSE_RED, GlobalGameAssets.I_UI_BACK_RED, GlobalGameAssets.I_UI_CANCEL_SAMLL,
     conditional_action(RestartAssets.I_LOGIN_COURTYARD, RestartAssets.C_LOGIN_SCROLL_CLOSE_AREA),
 )
+
+# 误点庭院人物会出现“切换角色”等选项。点菜单外的卷轴可以安全收起浮层。
+page_courtyard_actions = Page(courtyard_actions, category="global", priority=85)
+page_courtyard_actions.connect(page_main, GameUiAssets.I_MAIN_SCROLL_CLOSE,
+                               key="page_courtyard_actions->page_main", arrival_timeout=35.0)
+
+# 首次进入町中会提示如何修改画面设置。只处理已核对的说明正文和继续提示。
+town_settings_text = RuleImage((454, 290, 405, 93), (440, 277, 437, 121), "Template matching", .90,
+                              "./tasks/GameUi/page/town_settings_text.png")
+town_settings_continue = RuleImage((537, 458, 206, 38), (525, 447, 230, 60), "Template matching", .85,
+                                  "./tasks/GameUi/page/town_settings_continue.png")
+page_town_settings_hint = Page(all_of(town_settings_text, town_settings_continue), category="global", priority=90)
+page_town_settings_hint.connect(page_main, town_settings_continue, key="page_town_settings_hint->page_main",
+                                arrival_timeout=35.0)
 
 # 庭院区域页面。
 page_shikigami_records = Page(GameUiAssets.I_CHECK_RECORDS, category="global")
@@ -109,10 +202,58 @@ page_main.connect(page_mall_recommend, GameUiAssets.I_MAIN_GOTO_MALL, key="page_
 
 page_guild = Page(GameUiAssets.I_CHECK_GUILD, category="global")
 page_guild.add_enter_success_hooks(KekkaiUtilizeAssets.I_PLANT_TREE_CLOSE)
-page_guild.add_enter_failure_hooks(conditional_action(condition=GameUiAssets.I_CHECK_MAIN,
-                                                      action=RestartAssets.C_LOGIN_SCROLL_CLOSE_AREA))
-page_guild.connect(page_main, GlobalGameAssets.I_UI_BACK_YELLOW, key="page_guild->page_main")
-page_main.connect(page_guild, GameUiAssets.I_MAIN_GOTO_GUILD, key="page_main->page_guild")
+page_guild.connect(page_main, GlobalGameAssets.I_UI_BACK_YELLOW, key="page_guild->page_main", arrival_timeout=35.0)
+page_main.connect(page_guild, open_guild, key="page_main->page_guild", arrival_timeout=35.0)
+
+# 自己的结界、自己的育成页，以及好友的结界共用部分图标。各自用独立标志确认。
+my_foster_title = RuleImage(roi_front=(1068,48,30,100), roi_back=(1053,20,61,145),
+                            threshold=0.85, method="Template matching",
+                            file="./tasks/KekkaiUtilize/utilize/my_foster_title.png")
+friend_foster_list = any_of(KekkaiUtilizeAssets.I_UTILIZE_FRIEND_GROUP, KekkaiUtilizeAssets.I_UTILIZE_ZONES_GROUP,
+                            KekkaiUtilizeAssets.I_U_ENTER_REALM)
+# 自家神社与返回键用于识别外景；育成木牌随镜头缩放，只用于定位点击。
+page_own_realm = Page(all_of(KekkaiUtilizeAssets.I_REALM_SHIN, GlobalGameAssets.I_UI_BACK_YELLOW),
+                      category="global", priority=80)
+page_own_growth = Page(all_of(my_foster_title, ReplaceShikigamiAssets.I_RS_RECORDS_SHIKI, not_(friend_foster_list)),
+                       category="global", priority=80)
+def friend_realm_title(task) -> bool:
+    from module.ocr.models import get_ocr_model
+    title = task.device.image[12:59, 450:835, ::-1].copy()
+    text, score = get_ocr_model().ocr_single_line(title)
+    return score >= .72 and '的结界' in text
+
+
+def enter_realm_growth(task) -> bool:
+    return task.appear_then_click_multi_scale(KekkaiUtilizeAssets.I_SHI_GROWN, interval=.8)
+
+
+def close_friend_list(task) -> bool:
+    if not friend_foster_list.evaluate(task):
+        return False
+    task.device.click(x=65, y=394, control_name='收起寄养好友列表')
+    return True
+
+
+# 好友结界也有“式神育成”。顶部的“某某的结界”和返回按钮区分外景与育成页。
+# 外景靠返回钮和“某某的结界”标题确认；不同皮肤的育成入口图案只影响进入，不影响退出。
+page_friend_realm = Page(all_of(GlobalGameAssets.I_UI_BACK_YELLOW, not_(KekkaiUtilizeAssets.I_REALM_SHIN),
+                                friend_realm_title), category="global", priority=75)
+page_friend_growth = Page(all_of(ReplaceShikigamiAssets.I_RS_RECORDS_SHIKI, GlobalGameAssets.I_UI_BACK_BLUE,
+                                 not_(my_foster_title), not_(friend_foster_list),
+                                 any_of(KekkaiUtilizeAssets.I_CHECK_FRIEND_REALM_1,
+                                        KekkaiUtilizeAssets.I_CHECK_FRIEND_REALM_3, friend_realm_title)),
+                          category="global", priority=75)
+page_foster_list = Page(all_of(ReplaceShikigamiAssets.I_RS_RECORDS_SHIKI, friend_foster_list),
+                        category="global", priority=75)
+page_friend_realm.connect(page_friend_growth, enter_realm_growth, arrival_timeout=35)
+page_friend_growth.connect(page_friend_realm, GlobalGameAssets.I_UI_BACK_BLUE, arrival_timeout=35)
+page_friend_realm.connect(page_own_realm, GlobalGameAssets.I_UI_BACK_YELLOW, arrival_timeout=35)
+page_foster_list.connect(page_own_growth, close_friend_list, arrival_timeout=35)
+
+page_guild.connect(page_own_realm, KekkaiUtilizeAssets.I_GUILD_REALM, arrival_timeout=35)
+page_own_realm.connect(page_guild, GlobalGameAssets.I_UI_BACK_YELLOW, arrival_timeout=35)
+page_own_realm.connect(page_own_growth, enter_realm_growth, arrival_timeout=35)
+page_own_growth.connect(page_own_realm, GlobalGameAssets.I_UI_BACK_BLUE, arrival_timeout=35)
 
 # 摸鱼行动页面。
 page_touch_fish = Page(WeeklyTriflesAssets.I_CHECK_TOUCH_FISH, category="global")
@@ -168,9 +309,10 @@ page_summon.connect(page_main, GlobalGameAssets.I_UI_BACK_YELLOW, key="page_summ
 page_main.connect(page_summon, GameUiAssets.I_MAIN_GOTO_SUMMON, key="page_main->page_summon")
 
 # 町中主页。
-page_town = Page(GameUiAssets.I_CHECK_TOWN, category="global")
-page_town.connect(page_main, GameUiAssets.I_TOWN_GOTO_MAIN, key="page_town->page_main")
-page_main.connect(page_town, GameUiAssets.I_MAIN_GOTO_TOWN, key="page_main->page_town")
+page_town = Page(town_landmarks, category="global")
+# 从町中返回庭院需要重新加载场景，慢速设备可能超过默认等待时间。
+page_town.connect(page_main, GameUiAssets.I_TOWN_GOTO_MAIN, key="page_town->page_main", arrival_timeout=50.0)
+page_main.connect(page_town, open_town, key="page_main->page_town")
 
 # 町中区域页面。
 page_entertainment = Page(GameUiAssets.I_CHECK_ENTERTAINMENT, category="global")
@@ -197,6 +339,13 @@ page_town.connect(page_demon_encounter, GameUiAssets.I_TOWN_GOTO_DEMON_ENCOUNTER
 page_demon_encounter_realworld = Page(GameUiAssets.I_CHECK_DEMON_ENCOUNTER_REALWORLD, category="global")
 page_demon_encounter_realworld.connect(page_demon_encounter, GlobalGameAssets.I_UI_BACK_YELLOW, key="page_demon_encounter_realworld->page_demon_encounter")
 page_demon_encounter.connect(page_demon_encounter_realworld, GameUiAssets.I_DEMON_ENCOUNTER_REALWORLD_GOTO, key="page_demon_encounter->page_demon_encounter_realworld")
+# 当前客户端可从町中直接进入现世逢魔，地图返回键回到同一町中。
+page_town.connect(page_demon_encounter_realworld, GameUiAssets.I_TOWN_GOTO_DEMON_ENCOUNTER,
+                  key="page_town->page_demon_encounter_realworld", arrival_timeout=50.0,
+                  while_waiting=enter_realworld_if_prompted)
+page_demon_encounter_realworld.connect(page_town, GlobalGameAssets.I_UI_BACK_YELLOW,
+                                       key="page_demon_encounter_realworld->page_town", arrival_timeout=50.0,
+                                       while_waiting=leave_realworld_if_prompted)
 
 page_hunt = Page(GameUiAssets.I_CHECK_HUNT, category="global")
 page_hunt.connect(page_town, GlobalGameAssets.I_UI_BACK_YELLOW, key="page_hunt->page_town")
@@ -219,7 +368,7 @@ page_town.connect(page_hyakkiyakou, GameUiAssets.I_TOWN_GOTO_HYAKKIYAKOU, key="p
 page_exploration = Page(GameUiAssets.I_CHECK_EXPLORATION, category="global")
 page_exploration.connect(page_main, GlobalGameAssets.I_UI_BACK_YELLOW, key="page_exploration->page_main")
 page_exploration.add_enter_failure_hooks(ExplorationAssets.I_E_OPEN_FOLDER)
-page_main.connect(page_exploration, GameUiAssets.I_MAIN_GOTO_EXPLORATION, key="page_main->page_exploration")
+page_main.connect(page_exploration, open_exploration, key="page_main->page_exploration")
 
 # 探索区域页面。
 page_awake_zones = Page(GameUiAssets.I_CHECK_AWAKE, category="global")
@@ -246,6 +395,24 @@ page_goryou_realm.connect(page_exploration, GlobalGameAssets.I_UI_BACK_YELLOW, k
 page_exploration.connect(page_goryou_realm, GameUiAssets.I_EXPLORATION_GOTO_GORYOU_REALM, key="page_exploration->page_goryou_realm")
 
 page_delegation = Page(GameUiAssets.I_CHECK_DELEGATION, category="global")
+# 领奖详情同时显示聊天图标、完成任务、返回。交接只走“返回”，不领取前一个角色的奖励。
+def delegation_result_return(task):
+    from tasks.Delegation.reward_screen import detail_back
+    point = detail_back(task)
+    if point is None:
+        return False
+    x, y = point
+    task.device.click(x=x, y=y, control_name='返回委派列表')
+    return True
+
+
+def delegation_result_visible(task):
+    from tasks.Delegation.reward_screen import detail_back
+    return detail_back(task) is not None
+
+
+page_delegation_result = Page(delegation_result_visible, category="global", priority=85)
+page_delegation_result.connect(page_delegation, delegation_result_return, arrival_timeout=45)
 page_delegation.connect(page_exploration, GlobalGameAssets.I_UI_BACK_YELLOW, key="page_delegation->page_exploration")
 page_exploration.connect(page_delegation, GameUiAssets.I_EXPLORATION_GOTO_DELEGATION, key="page_exploration->page_delegation")
 

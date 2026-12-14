@@ -403,6 +403,9 @@ class Script:
         :param next_run: 下一个任务的时间
         :return: True 表示等待成功完成, False 表示等待被中断
         """
+        if self.config_name == "oas1":
+            # 空闲时不抢占手动账号识别；轮换在每次任务结束后负责返回庭院。
+            return self.wait_until(next_run)
         method = self.config.script.optimization.when_task_queue_empty
         strategy_map = {
             "close_game": self._wait_close_game,
@@ -564,7 +567,15 @@ class Script:
             module_path = str(Path.cwd() / 'tasks' / command / (module_name+'.py'))
             logger.info(f'module_path: {module_path}, module_name: {module_name}')
             task_module = load_module(module_name, module_path)
-            task_module.ScriptTask(config=self.config, device=self.device).run()
+            if self.config_name == "oas1":
+                from module import role_worker,role_store
+                if command in role_worker.SUPPORTED:
+                    role_worker.run_daily(self,command,task_module.ScriptTask)
+                else:
+                    with role_store.device_lock(wait=True):
+                        task_module.ScriptTask(config=self.config, device=self.device).run()
+            else:
+                task_module.ScriptTask(config=self.config, device=self.device).run()
         except TaskEnd:
             return True
         except GameNotRunningError as e:
