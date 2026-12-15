@@ -536,7 +536,6 @@
   .rv-hero-st.on .hs-dot{background:var(--accent)}
   .rv-hero-st.err{background:var(--red-bg);color:var(--red);border-color:var(--alert-line)}
   .rv-hero-st.err .hs-dot{background:var(--red)}
-  .rv-legacy-link{flex:none;min-height:26px;padding:0 8px;border-radius:7px;font-size:11.5px;font-weight:600;color:var(--ink3);text-decoration:none;display:inline-flex;align-items:center;gap:3px}
   .rv-hero-foot{padding:9px 14px;border-top:.5px solid var(--line);background:var(--subrail);display:flex;align-items:center;gap:8px;flex-wrap:wrap}
   .rv-sum-stat{display:inline-flex;align-items:baseline;gap:4px;font-size:12px;color:var(--ink2);flex:none}
   .rv-sum-stat strong{font-size:14.5px;font-weight:800;color:var(--accent-ink)}
@@ -698,8 +697,7 @@
     .more-btn:hover,.rv-sched-tog:hover{color:var(--accent-ink)}
     .rv-sched-tog:hover{background:var(--subrail)}
     .act:hover{background:linear-gradient(90deg,transparent,var(--subrail),transparent)}
-    .rv-role-btn:hover,.rv-legacy-link:hover,.rv-step-btn:hover{background:var(--accent-soft)}
-    .rv-legacy-link:hover{color:var(--accent-ink)}
+    .rv-role-btn:hover,.rv-step-btn:hover{background:var(--accent-soft)}
     .rv-search-clr:hover{background:var(--track-idle);color:var(--ink)}
     .rv-nx-edit:hover{border-color:var(--accent);color:var(--accent-ink)}
     .rv-row-now:hover{background:var(--accent);border-color:var(--accent);color:var(--accent-fg)}
@@ -847,7 +845,6 @@
           </div>
           <div class="rv-hero-acts">
             <button type="button" class="rv-reauth-btn" id="rvReauthBtn" title="账号重新授权">重新授权</button>
-            <a class="rv-legacy-link" id="rvLegacy" target="_blank" rel="noopener" title="打开原版 Flutter 面板">原版面板<span class="ico-inline" aria-hidden="true"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg></span></a>
           </div>
         </div>
         <div class="rv-hero-foot">
@@ -3410,8 +3407,7 @@ function renderRvRoleMenu(){
   }).join("");
 }
 function renderRvHeader(){
-  var r=rvState.role, pid=rvState.pid;
-  $("rvLegacy").href="panel.html?role="+encodeURIComponent(pid||"");
+  var r=rvState.role;
   renderRvRoleMenu();
   if(rvState.task){
     $("rvBackText").textContent="任务列表";

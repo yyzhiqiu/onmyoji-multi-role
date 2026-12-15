@@ -369,6 +369,8 @@ class TestWorkbenchEnhancements(unittest.TestCase):
             "data-rv-run-now",
         ):
             self.assertIn(token, html)
+        for legacy_token in ("panel.html", "rvLegacy", "原版面板"):
+            self.assertNotIn(legacy_token, html)
 
 
 if __name__ == "__main__":
