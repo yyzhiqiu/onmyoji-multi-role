@@ -360,7 +360,6 @@ class TestWorkbenchEnhancements(unittest.TestCase):
             "copySheet",
             "rvCopyToRoles",
             "copy_to",
-            "role-tags",
             "rv-t-rule",
             "box_buy_amulet",
             "oas-i18n-zh-v5",
@@ -369,8 +368,8 @@ class TestWorkbenchEnhancements(unittest.TestCase):
             "data-rv-run-now",
         ):
             self.assertIn(token, html)
-        for legacy_token in ("panel.html", "rvLegacy", "原版面板"):
-            self.assertNotIn(legacy_token, html)
+        for hidden_token in ("role-tags", "panel.html", "rvLegacy", "原版面板"):
+            self.assertNotIn(hidden_token, html)
 
 
 if __name__ == "__main__":

@@ -275,8 +275,6 @@
   .role-main .sb .sb-sep{opacity:.5;flex:none}
   .role-main .sb .sb-next{color:var(--ink2);font-weight:500;flex:none}
   .role-main .sb .sb-next.warn{color:var(--amber);font-weight:600}
-  .role-tags{display:flex;flex-wrap:wrap;gap:5px;padding-left:15px;margin-top:4px}
-  .role-tag{font-size:11px;line-height:1.35;color:var(--ink3);background:var(--subrail);border:1px solid var(--hairline);border-radius:5px;padding:1px 6px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .role.paused .role-main{opacity:.52}
   .role-skel{min-height:58px;padding:12px 16px;display:flex;align-items:center;gap:12px}
   .role-skel+.role-skel{border-top:1px solid var(--line)}
@@ -1781,13 +1779,10 @@ function renderRoles(){
         var nextHint=(r.enabled&&!r.running&&!r.problem&&!r.auth_expired)?roleNextHint(r.id):null;
         var sbHtml='<span class="sb-id">'+esc(r.zone+" · "+r.label)+'</span>'
           +(nextHint?'<span class="sb-sep">·</span><span class="sb-next num'+(nextHint.due?" warn":"")+'">'+esc(nextHint.text)+'</span>':"");
-        var ruleTagsHtml=(Array.isArray(r.rule_tags)&&r.rule_tags.length)
-          ?('<span class="role-tags">'+r.rule_tags.map(function(t){return '<span class="role-tag">'+esc(t)+'</span>'}).join("")+'</span>')
-          :"";
         var swPending=!!pendingSwitches[r.id];
         return '<article class="role'+(paused?" paused":"")+'" data-id="'+esc(r.id)+'"><div class="row">'
           +'<button type="button" class="handle" data-drag="'+esc(r.id)+'" aria-label="拖动排序">'+gripSvg()+'</button>'
-          +'<button type="button" class="role-main" data-open="'+esc(r.id)+'"><span class="nm"><span class="'+roleDotCls(r)+'" aria-hidden="true"></span><span class="nm-txt">'+esc(r.name)+'</span>'+inlineBadge+'</span><span class="sb">'+sbHtml+'</span>'+ruleTagsHtml+badges+'</button>'
+          +'<button type="button" class="role-main" data-open="'+esc(r.id)+'"><span class="nm"><span class="'+roleDotCls(r)+'" aria-hidden="true"></span><span class="nm-txt">'+esc(r.name)+'</span>'+inlineBadge+'</span><span class="sb">'+sbHtml+'</span>'+badges+'</button>'
           +'<span class="role-chev" aria-hidden="true">'+chevRightSvg(15)+'</span>'
           +'<span class="manage-actions"><button type="button" data-rename="'+esc(r.id)+'">'+pencilSvg()+'改名</button><button type="button" class="arc" data-archive="'+esc(r.id)+'"'+(r.running?' disabled title="请等本轮任务结束后再移入回收站"':'')+'>'+archiveSvg()+'归档</button></span>'
           +'<span class="switch-zone"><button type="button" class="switch'+(swPending?" pending":"")+'" role="switch" aria-checked="'+(r.enabled?"true":"false")+'" aria-label="'+esc(r.name)+'调度开关" data-switch="'+esc(r.id)+'"'+(swPending?" disabled":"")+'><span class="pill"></span></button></span>'
