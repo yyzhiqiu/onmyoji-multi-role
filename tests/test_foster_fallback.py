@@ -226,6 +226,57 @@ class TestFosterFallback(unittest.TestCase):
         self.assertTrue(res)
         self.assertEqual(clicks, ["slot_4"])
 
+    def test_submit_foster_handles_stacked_reserve_shikigami_confirm(self):
+        # Stage 1: click slot 4 -> I_U_CONFIRM_SMALL appears.
+        # Stage 2: clicking I_U_CONFIRM_SMALL opens 「是否育成候补式神」(I_UI_CONFIRM) on top
+        #          while dimmed I_U_CONFIRM_SMALL still matches underneath.
+        # Must click I_UI_CONFIRM instead of re-clicking dimmed I_U_CONFIRM_SMALL,
+        # and must not re-click I_U_CONFIRM_SMALL if it lingers briefly while closing.
+        frame = {1: "max", 2: "max", 3: "busy", 4: "available", 5: "max", 6: "empty", 7: "empty"}
+        task, clicks, _ = self._make_task([frame, frame])
+
+        stage = {"s": "pick", "fade_frames": 0}
+
+        def fake_appear(target):
+            if target == task.I_RS_MATERIAL_SELECTED:
+                return stage["s"] == "pick"
+            if stage["s"] == "confirm1":
+                return target == task.I_U_CONFIRM_SMALL
+            if stage["s"] == "confirm2":
+                # Both foreground I_UI_CONFIRM and dimmed underlying I_U_CONFIRM_SMALL match
+                return target in (task.I_UI_CONFIRM, task.I_U_CONFIRM_SMALL)
+            if stage["s"] == "fading":
+                # Underlying dialog lingers for 2 frames (<10s) after stage-2 confirm
+                stage["fade_frames"] += 1
+                if stage["fade_frames"] > 2:
+                    stage["s"] = "done"
+                    return False
+                return target == task.I_U_CONFIRM_SMALL
+            return False
+
+        def fake_click(target):
+            clicks.append(target)
+            if target == "slot_4":
+                stage["s"] = "confirm1"
+            elif target == task.I_U_CONFIRM_SMALL and stage["s"] == "confirm1":
+                stage["s"] = "confirm2"
+            elif target == task.I_UI_CONFIRM and stage["s"] == "confirm2":
+                stage["s"] = "fading"
+
+        task.appear = fake_appear
+        task.click = fake_click
+
+        orig_monotonic = self.mod.time.monotonic
+        ticks = [0.0]
+        self.mod.time.monotonic = lambda: (ticks.__setitem__(0, ticks[0] + 0.5) or ticks[0])
+        try:
+            res = task.submit_foster(7, _ShikigamiClass.MATERIAL)
+        finally:
+            self.mod.time.monotonic = orig_monotonic
+
+        self.assertTrue(res)
+        self.assertEqual(clicks, ["slot_4", "confirm_small", "confirm"])
+
     def test_run_utilize_cascades_through_rarities(self):
         obj = self.ScriptTask.__new__(self.ScriptTask)
         obj.switch_friend_list = lambda *a, **k: True

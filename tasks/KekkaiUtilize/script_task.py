@@ -872,6 +872,8 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
         deadline = time.monotonic() + 55
         open_attempts = 0
         next_open = 0
+        stray_closes = 0
+        stray_close_at = 0
         panel_seen = False
         requested = False
         confirmed = False
@@ -912,7 +914,13 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
                 continue
 
             if self.appear(self.I_UI_BACK_RED):
-                panel_seen = bool(open_attempts)
+                if open_attempts:
+                    panel_seen = True
+                elif stray_closes < 2 and now >= stray_close_at:
+                    logger.info(f'{name}前发现未关闭的结界弹窗，先关闭返回结界')
+                    self.click(self.I_UI_BACK_RED)
+                    stray_closes += 1
+                    stray_close_at = now + 5
                 continue
             if not page_own_realm.recognizer.evaluate(self):
                 continue
@@ -1260,18 +1268,29 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
         deadline = time.monotonic() + 65
         selected = confirmed = 0
         next_select = last_confirm = 0
+        dialog_clicks = {}
         previous_states = None
         empty_since = None
         chosen = None
         while time.monotonic() < deadline:
             self.screenshot()
             now = time.monotonic()
+            # 候补式神会叠加第二层「是否育成候补式神」(I_UI_CONFIRM)，
+            # 此时底层「确认寄养所选式神？」(I_U_CONFIRM_SMALL) 变暗但仍可匹配，
+            # 必须优先点击上层弹窗，并按弹窗分别记录点击次数避免误重提或卡死。
             dialog = selected and next((item for item in (
-                self.I_U_CONFIRM_SMALL, self.I_UI_CONFIRM, self.I_UI_CONFIRM_SAMLL)
+                self.I_UI_CONFIRM, self.I_UI_CONFIRM_SAMLL, self.I_U_CONFIRM_SMALL)
                 if self.appear(item)), None)
             if dialog:
-                if not confirmed or (confirmed == 1 and now-last_confirm >= 10):
+                dkey = id(dialog)
+                clicks = dialog_clicks.get(dkey, 0)
+                can_click = (
+                    (clicks == 0 and (not confirmed or now - last_confirm >= 1.5))
+                    or (clicks == 1 and now - last_confirm >= 10)
+                )
+                if can_click:
                     self.click(dialog)
+                    dialog_clicks[dkey] = clicks + 1
                     confirmed += 1
                     last_confirm = now
                     logger.info('已点击寄养确认，等待结果，只回自己的寄养位核对')

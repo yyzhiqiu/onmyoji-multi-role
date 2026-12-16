@@ -269,6 +269,44 @@ class TestUtilizeRule(unittest.TestCase):
         self.assertNotIn("经验盒未确认领取", task.result_message)
         self.assertEqual(warnings, [])
 
+    def test_collect_realm_box_closes_stray_modal_before_opening_box(self):
+        task = self.ScriptTask.__new__(self.ScriptTask)
+        task.device = types.SimpleNamespace(image="frame")
+        task.I_BOX_AP = "box_ap"
+        task.I_AP_EXTRACT = "ap_extract"
+        task.I_UI_REWARD = "ui_reward"
+        task.I_UI_CONFIRM = "ui_confirm"
+        task.I_UI_CANCEL = "ui_cancel"
+        task.I_UI_BACK_RED = "ui_back_red"
+        task.C_UI_REWARD = "c_ui_reward"
+
+        # Screen starts on stray realm card modal (I_UI_BACK_RED visible, not page_own_realm).
+        # Closing it returns to page_own_realm where box_ap is not present -> clean return.
+        state = {"stray_open": True}
+        clicks = []
+
+        def fake_appear(target):
+            if state["stray_open"]:
+                return target == "ui_back_red"
+            return False
+
+        def fake_click(target):
+            clicks.append(target)
+            if target == "ui_back_red":
+                state["stray_open"] = False
+
+        task.screenshot = lambda: None
+        task.appear = fake_appear
+        task.click = fake_click
+        task.close_realm_box = lambda name, req: None
+
+        self.scr_mod.page_own_realm = types.SimpleNamespace(
+            recognizer=types.SimpleNamespace(evaluate=lambda _self: not state["stray_open"])
+        )
+
+        task.collect_realm_box("体力盒", ("box_ap",), "ap_extract")
+        self.assertEqual(clicks, ["ui_back_red"])
+
 
 if __name__ == "__main__":
     unittest.main()
