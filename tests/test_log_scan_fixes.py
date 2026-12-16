@@ -435,7 +435,7 @@ class TestRoleStoreVerifiedPreservesName(unittest.TestCase):
             self.assertEqual((row["name"], row["uid"]), ("角色丙", "100010001"))
 
         # Subsequent verification with same uid but OCR misread must NOT overwrite name
-        self.rs_mod.verified("acc1", "雅乐之邦", "办浴生", "100010001")
+        self.rs_mod.verified("acc1", "雅乐之邦", "角色内", "100010001")
         with self.rs_mod.database() as db:
             row = db.execute("SELECT name, uid FROM role WHERE a='acc1' AND zone='雅乐之邦'").fetchone()
             self.assertEqual((row["name"], row["uid"]), ("角色丙", "100010001"))

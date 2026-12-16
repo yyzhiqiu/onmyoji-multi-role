@@ -153,7 +153,7 @@ def start_scan():
 def verified(a,z,name,uid):
     with database() as db:
         # 首次绑定 uid 或原名为空时写入角色名；已绑定 uid 的角色不再用设置页 OCR 覆盖原名，
-        # 避免单次 OCR 错字（如“角色丙”误读为“办浴生”）破坏后续二次选角匹配。
+        # 避免单次 OCR 错字（如“角色丙”误读为“角色内”）破坏后续二次选角匹配。
         if not db.execute(
             "UPDATE role SET uid=?, name=CASE WHEN uid IS NULL OR COALESCE(name,'')='' THEN ? ELSE name END "
             "WHERE a=? AND zone=? AND (uid IS NULL OR uid=?)",

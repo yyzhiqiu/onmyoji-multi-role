@@ -141,7 +141,7 @@ class TestRoleRoutesWorkbench(unittest.TestCase):
                 sys.modules[k] = orig
 
     def test_tasks_summary_excludes_overview_and_extracts_schedulers(self):
-        out = self.mod.tasks_summary("rd77bf81693aa437bdeae9af4")
+        out = self.mod.tasks_summary("r000000000000000000000001")
         self.assertRegex(out["server_now"], r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$")
         self.assertNotIn("Overview", out["menu"])
         self.assertEqual(list(out["menu"].keys()), ["Script", "Daily Task", "Guild"])
@@ -181,7 +181,7 @@ class TestRoleRoutesWorkbench(unittest.TestCase):
             try:
                 self.mod._I18N_PATH = p
                 self.mod._I18N_CACHE = (None, {})
-                res = asyncio.run(self.mod.role_i18n("rd77bf81693aa437bdeae9af4"))
+                res = asyncio.run(self.mod.role_i18n("r000000000000000000000001"))
             finally:
                 self.mod._I18N_PATH = orig_path
                 self.mod._I18N_CACHE = orig_cache

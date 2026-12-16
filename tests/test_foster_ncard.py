@@ -4,7 +4,7 @@
     docker exec -w /app/OnmyojiAutoScript onmyoji-oas-engine python tests/test_foster_ncard.py
 
 用图：matchtest/shots/foster-ncard-lv1.png（2026-11-25 22:05 角色丙寄养失败现场帧，
-从 config/rotation/diagnostics/rd77bf81693aa437bdeae9af4-KekkaiUtilize.png 拷来；
+从 config/rotation/diagnostics/r000000000000000000000001-KekkaiUtilize.png 拷来；
 画面是角色乙结界的好友育成页，下方 7 张 N 卡为 3 张 1 级 + 4 张满级）。
 旧阈值下 3 张 1 级卡全读成 unknown（OCR 0.62 < 0.70，第 3 张边框 0.489 < 0.50，
 白像素 31 贴着 30 的线），65 秒等不到稳定识别就报“未能稳定识别 N 卡候选等级”；
