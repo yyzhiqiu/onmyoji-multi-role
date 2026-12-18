@@ -270,7 +270,9 @@
   .role-inline{font-size:12px;font-weight:600;white-space:nowrap;flex:none}
   .role-inline.run{color:var(--green)}
   .role-inline.warn{color:var(--amber);font-weight:500}
-  .role-inline.quiet{color:var(--ink3);font-weight:500}
+  .role-inline.quiet{color:var(--ink2);font-weight:600;display:inline-flex;align-items:center;gap:3px}
+  .role-inline.quiet-cfg{color:var(--ink3);font-weight:500;font-size:11.5px;display:inline-flex;align-items:center;gap:3px;min-width:0;overflow:hidden;text-overflow:ellipsis;flex-shrink:1}
+  .role-inline svg{flex:none;opacity:.85}
   .role-main .sb{font-size:12px;color:var(--ink3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:flex;align-items:center;gap:5px;padding-left:15px}
   .role-main .sb .sb-id{min-width:0;overflow:hidden;text-overflow:ellipsis}
   .role-main .sb .sb-sep{opacity:.5;flex:none}
@@ -1837,7 +1839,12 @@ function renderRoles(){
         }else if(r.cooldown){
           inlineBadge='<span class="role-inline warn">冷却至 '+esc(r.cooldown)+'</span>';
         }else if(r.enabled&&r.quiet_until_hm){
-          inlineBadge='<span class="role-inline quiet">免打扰至 '+esc(r.quiet_until_hm)+'</span>';
+          inlineBadge='<span class="role-inline quiet num" title="当前处于免打扰时段">'+moonSvg(11)+'免打扰至 '+esc(r.quiet_until_hm)+'</span>';
+        }else{
+          var qHint=roleQuietHomeHint(r);
+          if(qHint){
+            inlineBadge='<span class="role-inline quiet-cfg num" title="'+esc(qHint.title)+'">'+moonSvg(11)+esc(qHint.text)+'</span>';
+          }
         }
         var nextHint=(r.enabled&&!r.running&&!r.problem&&!r.auth_expired)?roleNextHint(r.id):null;
         var sbHtml='<span class="sb-id">'+esc(r.zone+" · "+r.label)+'</span>'
@@ -2944,6 +2951,26 @@ var quietCtx={
   syncTargets:{}
 };
 var QUIET_COMMON_TASKS=["KekkaiUtilize","KekkaiActivation","Delegation","AreaBoss","Hunt","DemonEncounter","DailyTrifles"];
+var QUIET_TASK_SHORT={KekkaiUtilize:"蹭卡",KekkaiActivation:"挂卡",Delegation:"委派",AreaBoss:"鬼王",Hunt:"狩猎",DemonEncounter:"逢魔",DailyTrifles:"琐事"};
+function moonSvg(sz){
+  var s=sz||11;
+  return '<svg width="'+s+'" height="'+s+'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>';
+}
+function roleQuietHomeHint(r){
+  var own=quietRoleWindows(r).filter(function(w){return w.enabled!==false});
+  var inh=quietRoleInherited(r);
+  var all=own.concat(inh);
+  if(!all.length)return null;
+  var first=all[0];
+  var range=first.start+"–"+first.end;
+  var prefix=first.scope==="task"?((QUIET_TASK_SHORT[first.task]||rvTr(first.task,first.task))+" "):"";
+  var text=prefix+range+(all.length>1?(" +"+(all.length-1)):"");
+  var title="已设免打扰 / 禁跑时段："+all.map(function(w){
+    var sc=w.scope==="task"?(QUIET_TASK_SHORT[w.task]||rvTr(w.task,w.task)):(w.inherited_from?("同号("+w.inherited_from+")"):"角色");
+    return sc+" "+w.start+"–"+w.end+(w.label?(" "+w.label):"");
+  }).join("；");
+  return {text:text,title:title};
+}
 function quietRoleWindows(r){
   return (r&&Array.isArray(r.quiet_windows))?r.quiet_windows:[];
 }
