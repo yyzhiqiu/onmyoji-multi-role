@@ -17,16 +17,21 @@ from module.server.home_router import home_menu,home_test,chinese_translate,addi
 router=APIRouter()
 @router.get('/role-catalog')
 def catalog():
+    from module import role_quiet
     profiles.refresh()
     with role_store.database() as db:
         scan_text = role_store.active_scan_msg(db) if hasattr(role_store, 'active_scan_msg') else (
             (db.execute("SELECT v FROM meta WHERE k='scan'").fetchone() or [''])[0]
         )
-    return {'roles':[profiles.public(r) for r in profiles.available()],'scan':scan_text}
+    rows = profiles.available()
+    eff_map = role_quiet.effective_windows_by_role(rows, role_quiet.load_windows_map())
+    return {'roles':[profiles.public(r, effective_quiet=eff_map.get(r['id'])) for r in rows],'scan':scan_text}
 
 class RoleEdit(BaseModel):
     action: str
     name: StrictStr | None = None
+    quiet_windows: list | None = None
+    copy_to_pids: list[StrictStr] | None = None
 
 
 @router.get('/role-catalog/recycle')
@@ -37,7 +42,7 @@ def recycle():
 @router.post('/role-catalog/{pid}/manage')
 def manage_role(pid:str, edit:RoleEdit):
     try:
-        profiles.manage(pid, edit.action, edit.name)
+        profiles.manage(pid, edit.action, edit.name, quiet_windows=edit.quiet_windows, copy_to_pids=edit.copy_to_pids)
     except KeyError:
         raise HTTPException(404,'角色不存在')
     except ValueError as exc:
@@ -146,7 +151,12 @@ def reauth_clear(pid:str):
     from module import role_reauth
     return role_reauth.clear_manual(pid)
 @api.get('/info')
-def info(pid:str):return profiles.public(profiles.get(pid))
+def info(pid:str):
+    from module import role_quiet
+    rows = profiles.available()
+    eff_map = role_quiet.effective_windows_by_role(rows, role_quiet.load_windows_map())
+    row = next((r for r in rows if r['id'] == pid), None) or profiles.get(pid)
+    return profiles.public(row, effective_quiet=eff_map.get(pid))
 
 _I18N_PATH=Path('module/config/i18n/zh-CN.json')
 _I18N_CACHE=(None,{})

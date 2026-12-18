@@ -30,7 +30,8 @@ def next_due(plan):
     ]
     times.extend(
         max(float(item["until"]), resume)
-        for item in plan.get("blocked", [])
+        for group in ("blocked", "quiet")
+        for item in plan.get(group, [])
         if item.get("until") is not None
     )
     return min(times) if times else None
@@ -53,7 +54,7 @@ def next_task(plan, current_account=None):
     service = plan.get("service") or {}
     resume = float(service.get("until", 0))
     best = None
-    for group, key in (("ready", "due"), ("waiting", "due"), ("blocked", "until")):
+    for group, key in (("ready", "due"), ("waiting", "due"), ("blocked", "until"), ("quiet", "until")):
         for item in plan.get(group, []) or []:
             if item.get(key) is None:
                 continue

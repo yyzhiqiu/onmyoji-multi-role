@@ -70,6 +70,7 @@ jobs:
             tests/test_activation_rule.py \
             tests/test_utilize_rule.py \
             tests/test_foster_fallback.py \
+            tests/test_role_quiet.py \
             tests/test_role_vision_timeouts.py
           do
             echo "=== Running $t ==="

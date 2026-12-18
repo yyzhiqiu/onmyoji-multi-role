@@ -180,6 +180,7 @@ def schedule_plan(now, guards, cache, deferred=None, last_account=None):
     # 的虚拟到期时间加成（见下方），而非硬性置顶：其他账号逾期远超加成
     # 幅度时仍会赢，不会饿死；逢魔之时窗口短，另给小幅加成防错过。
     from module.role_displacement import cooling, service_pause
+    from module import role_quiet
     blocked = cooling()
     service = service_pause()
     reauth_active = None
@@ -195,8 +196,10 @@ def schedule_plan(now, guards, cache, deferred=None, last_account=None):
             int(reauth_active.get('expires_at') or (time.time() + 180)),
             f"正在为 {reauth_active.get('label', '账号')} 重新授权，等待扫码完成",
         )
-    choices=[]; ready=[]; waiting=[]; paused=[]; idle=[]
-    for row in profiles.available():
+    choices=[]; ready=[]; waiting=[]; paused=[]; quiet_roles=[]; idle=[]
+    rows = profiles.available()
+    eff_windows = role_quiet.effective_windows_by_role(rows, role_quiet.load_windows_map())
+    for row in rows:
         pid=row['id']
         if row['problem']:
             paused.append(dict(pid=pid,reason=row['problem']))
@@ -214,6 +217,12 @@ def schedule_plan(now, guards, cache, deferred=None, last_account=None):
         if delay>0:
             paused.append(dict(pid=pid,reason='等待登录页面恢复后重试',until=int(time.time()+delay)))
             continue
+        role_wins = eff_windows.get(pid, [])
+        if not row['running']:
+            q_until, q_label = role_quiet.active_quiet_until(now, role_wins, task=None)
+            if q_until:
+                quiet_roles.append(dict(pid=pid, reason=q_label or '免打扰时段', until=int(q_until.timestamp())))
+                continue
         stamp=(profiles.CONFIG/(pid+'.json')).stat().st_mtime_ns
         if pid not in cache or cache[pid][0]!=stamp:cache[pid]=(stamp,Config(pid))
         cfg=cache[pid][1]
@@ -223,13 +232,25 @@ def schedule_plan(now, guards, cache, deferred=None, last_account=None):
                 paused.append(dict(pid=pid,reason='处于角色配置的休息时段',until=int(wake.timestamp())))
                 continue
         cfg.update_scheduler()
+        picked_for_role = False
         for pending,tasks in [(True,cfg.pending_task),(False,cfg.waiting_task)]:
-            for idx,task in enumerate(tasks):
+            for task in tasks:
                 if task.command==row['running'] and str(task.next_run)==row['due']:continue
-                entry=dict(pid=pid,task=task.command,due=int(task.next_run.timestamp()))
-                if pending and idx==0 and not row['running']:
+                eff_due, q_deferred, q_label = role_quiet.project_task_due(task.next_run, now, role_wins, task.command)
+                if pending and q_deferred:
+                    waiting.append(dict(
+                        pid=pid, task=task.command, due=int(eff_due.timestamp()),
+                        quiet_until=int(eff_due.timestamp()), quiet_label=q_label,
+                    ))
+                    continue
+                entry=dict(pid=pid,task=task.command,due=int(eff_due.timestamp()))
+                if q_deferred:
+                    entry['quiet_until'] = int(eff_due.timestamp())
+                    entry['quiet_label'] = q_label
+                if pending and not picked_for_role and not row['running']:
                     key=(task.next_run,task.priority,row['account'],row['zone'],pid,task.command)
                     choices.append((key,entry))
+                    picked_for_role = True
                 elif pending:
                     ready.append(dict(**entry,behind=True))
                 else:waiting.append(entry)
@@ -252,7 +273,7 @@ def schedule_plan(now, guards, cache, deferred=None, last_account=None):
     # 保留原到期时间和排序，只暂缓领取；开服后仍由唯一调度器逐个执行。
     service_info=dict(until=service[0],reason=service[1]) if service else None
     return (choices[0][0] if choices and not service else None),dict(service=service_info,ready=[e for _,e in choices]+ready,
-             waiting=sorted(waiting,key=lambda e:e['due']),blocked=paused,idle=idle)
+             waiting=sorted(waiting,key=lambda e:e['due']),blocked=paused,quiet=quiet_roles,idle=idle)
 
 def save_task_frame(image, pid, command):
     """按角色和任务保留最近一次异常画面，后续切号不会覆盖其他角色的现场。"""

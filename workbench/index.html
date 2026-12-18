@@ -270,6 +270,7 @@
   .role-inline{font-size:12px;font-weight:600;white-space:nowrap;flex:none}
   .role-inline.run{color:var(--green)}
   .role-inline.warn{color:var(--amber);font-weight:500}
+  .role-inline.quiet{color:var(--ink3);font-weight:500}
   .role-main .sb{font-size:12px;color:var(--ink3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:flex;align-items:center;gap:5px;padding-left:15px}
   .role-main .sb .sb-id{min-width:0;overflow:hidden;text-overflow:ellipsis}
   .role-main .sb .sb-sep{opacity:.5;flex:none}
@@ -587,6 +588,46 @@
   .rv-copy-sub{font-size:11px;color:var(--ink3);line-height:1.45}
   .rv-copy-btn{border:1px solid var(--hairline);background:var(--subrail);color:var(--ink);font-size:12px;font-weight:600;border-radius:10px;padding:8px 12px;cursor:pointer;white-space:nowrap;flex:none}
   .rv-copy-btn:active{opacity:.75}
+  .rv-quiet-strip{padding:8px 14px;border-top:.5px solid var(--line);background:var(--card);display:flex;align-items:center;gap:8px;font-size:12px;color:var(--ink2);cursor:pointer;width:100%;text-align:left}
+  .rv-quiet-strip[hidden]{display:none}
+  .rv-quiet-strip:active{background:var(--subrail)}
+  .rv-quiet-strip .qt-k{font-weight:700;color:var(--ink);flex:none}
+  .rv-quiet-strip .qt-v{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ink3)}
+  .rv-quiet-strip .qt-go{font-weight:600;color:var(--ink2);flex:none;display:inline-flex;align-items:center;gap:2px}
+  .rv-sched-quiet{padding:8px 14px;border-top:.5px solid var(--line);display:flex;align-items:center;gap:8px;font-size:12px;background:var(--card)}
+  .rv-sched-quiet .sq-k{color:var(--ink3);flex:none}
+  .rv-sched-quiet .sq-v{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ink2);font-weight:500}
+  .rv-sched-quiet .sq-btn{flex:none;border:1px solid var(--hairline);background:var(--subrail);color:var(--ink);font-size:11.5px;font-weight:600;border-radius:999px;padding:3px 10px;cursor:pointer}
+  .quiet-list{display:flex;flex-direction:column;gap:6px;max-height:30vh;overflow-y:auto;margin:6px 0 10px}
+  .quiet-empty{padding:12px;border:1px dashed var(--line-strong);border-radius:10px;font-size:12px;color:var(--ink3);text-align:center;margin:6px 0 10px}
+  .quiet-item{display:flex;align-items:center;gap:8px;padding:9px 11px;border:1px solid var(--hairline);border-radius:11px;background:var(--card)}
+  .quiet-item.off{opacity:.55}
+  .quiet-item-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+  .quiet-item-top{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+  .quiet-scope{font-size:11px;font-weight:700;padding:1px 6px;border-radius:5px;background:var(--subrail);color:var(--ink);border:1px solid var(--hairline)}
+  .quiet-time{font-size:13px;font-weight:700;color:var(--ink)}
+  .quiet-item-sub{font-size:11px;color:var(--ink3)}
+  .quiet-item .switch{width:42px;height:30px;min-height:30px;flex:none}
+  .quiet-del{width:28px;height:28px;border-radius:8px;color:var(--ink3);display:inline-flex;align-items:center;justify-content:center;flex:none}
+  .quiet-del:hover{background:var(--red-bg);color:var(--red)}
+  .quiet-inh{font-size:11.5px;color:var(--ink3);background:var(--subrail);border-radius:9px;padding:7px 10px;margin-bottom:8px;line-height:1.45}
+  .quiet-form{border:1px solid var(--hairline);border-radius:12px;padding:10px 11px;background:var(--subrail);display:flex;flex-direction:column;gap:8px;margin-bottom:10px}
+  .quiet-form-hd{font-size:12px;font-weight:700;color:var(--ink)}
+  .quiet-row{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+  .quiet-row select,.quiet-row input[type="time"],.quiet-row input[type="text"]{background:var(--card);border:1px solid var(--line-strong);border-radius:8px;padding:6px 8px;font-size:12.5px;color:var(--ink);min-height:34px}
+  .quiet-row select{flex:1;min-width:150px}
+  .quiet-row input[type="time"]{flex:1;min-width:96px;font-variant-numeric:tabular-nums}
+  .quiet-row input[type="text"]{flex:1;min-width:140px}
+  .quiet-check{display:flex;align-items:center;gap:7px;font-size:12px;color:var(--ink2);cursor:pointer;user-select:none}
+  .quiet-check input{width:15px;height:15px;accent-color:var(--ink);flex:none}
+  .quiet-add-btn{border:1px solid var(--line-strong);background:var(--card);color:var(--ink);font-size:12.5px;font-weight:700;border-radius:9px;padding:7px 12px;cursor:pointer;align-self:flex-start}
+  .quiet-add-btn:active{opacity:.75}
+  .quiet-sync-box{border-top:.5px solid var(--line);padding-top:8px;margin-top:2px}
+  .quiet-sync-tog{font-size:12px;font-weight:600;color:var(--ink2);display:inline-flex;align-items:center;gap:4px;padding:2px 0}
+  .quiet-sync-list{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+  .quiet-sync-chip{display:inline-flex;align-items:center;gap:5px;padding:4px 9px;border:1px solid var(--hairline);border-radius:999px;font-size:12px;background:var(--card);cursor:pointer}
+  .quiet-sync-chip.checked{border-color:var(--ink);background:var(--subrail);font-weight:600}
+  .quiet-sync-chip input{width:14px;height:14px;accent-color:var(--ink)}
   .copy-quick{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:6px 0 10px}
   .copy-quick button{border:1px solid var(--hairline);background:var(--subrail);color:var(--ink2);font-size:12px;border-radius:999px;padding:4px 10px;cursor:pointer}
   .copy-list{display:flex;flex-direction:column;gap:6px;max-height:46vh;overflow-y:auto;padding-right:2px}
@@ -849,9 +890,15 @@
             <span class="rv-hero-st" id="rvHeroSt"><span class="hs-dot" aria-hidden="true"></span><span id="rvHeroStText">读取中…</span></span>
           </div>
           <div class="rv-hero-acts">
+            <button type="button" class="rv-reauth-btn" id="rvQuietBtn" title="设置免打扰与禁跑时段">免打扰</button>
             <button type="button" class="rv-reauth-btn" id="rvReauthBtn" title="账号重新授权">重新授权</button>
           </div>
         </div>
+        <button type="button" class="rv-quiet-strip" id="rvQuietStrip" hidden>
+          <span class="qt-k">免打扰</span>
+          <span class="qt-v" id="rvQuietStripText"></span>
+          <span class="qt-go">管理</span>
+        </button>
         <div class="rv-hero-foot">
           <span class="rv-sum-stat">已启用 <strong class="num" id="rvEnabledCnt">-/-</strong></span>
           <span class="rv-sum-sep" aria-hidden="true"></span>
@@ -928,6 +975,15 @@
   <div id="copyBody"></div>
   <p class="sheet-err" id="copyError" role="alert" hidden></p>
   <div class="sheet-actions" id="copyActions"></div>
+</aside>
+
+<aside class="sheet" id="quietSheet" role="dialog" aria-modal="true" aria-labelledby="quietTitle" hidden>
+  <div class="grab"></div>
+  <h2 id="quietTitle">免打扰 / 禁跑时段</h2>
+  <div class="who-line" id="quietWho"></div>
+  <div id="quietBody"></div>
+  <p class="sheet-err" id="quietError" role="alert" hidden></p>
+  <div class="sheet-actions" id="quietActions"></div>
 </aside>
 
 <div class="shot-full" id="shotFull">
@@ -1320,6 +1376,11 @@ function nextUrgency(d,nx){
 }
 function roleNextHint(pid){
   var d=lastBoard; if(!d)return null;
+  if(Array.isArray(d.quiet)){
+    for(var q=0;q<d.quiet.length;q++){
+      if(d.quiet[q].pid===pid)return {due:false,text:"免打扰至 "+hm(d.quiet[q].until)};
+    }
+  }
   if(Array.isArray(d.ready)){
     for(var i=0;i<d.ready.length;i++){
       if(d.ready[i].pid===pid)return {due:true,text:"已到点 · "+d.ready[i].task_name};
@@ -1775,6 +1836,8 @@ function renderRoles(){
           inlineBadge='<span class="role-inline run">'+(liveTask?("执行中 · "+esc(liveTask)):"执行中")+'</span>';
         }else if(r.cooldown){
           inlineBadge='<span class="role-inline warn">冷却至 '+esc(r.cooldown)+'</span>';
+        }else if(r.enabled&&r.quiet_until_hm){
+          inlineBadge='<span class="role-inline quiet">免打扰至 '+esc(r.quiet_until_hm)+'</span>';
         }
         var nextHint=(r.enabled&&!r.running&&!r.problem&&!r.auth_expired)?roleNextHint(r.id):null;
         var sbHtml='<span class="sb-id">'+esc(r.zone+" · "+r.label)+'</span>'
@@ -1830,6 +1893,7 @@ function renderQueue(){
   if(d.live)addQPid(d.live.pid);
   (d.ready||[]).forEach(function(t){addQPid(t.pid)});
   (d.blocked||[]).forEach(function(b){addQPid(b.pid)});
+  (d.quiet||[]).forEach(function(q){addQPid(q.pid)});
   (d.waiting||[]).forEach(function(t){addQPid(t.pid)});
   (d.idle||[]).forEach(addQPid);
   if(state.queueRole!=="all"&&!qPids[state.queueRole])state.queueRole="all";
@@ -1888,12 +1952,18 @@ function renderQueue(){
     var z=boardRoleInfo(d,b.pid)?boardRoleInfo(d,b.pid).zone:"";
     planItems.push({kind:"blocked",pid:b.pid,task:"",time:"受限",timeCls:"warn",title:boardRoleName(d,b.pid,false),subHtml:esc((z?z+" · ":"")+(b.reason||"受限")+(b.until?" · 至 "+fmtPlanTime(b.until,d.now):"")),subCls:"err"});
   });
+  (d.quiet||[]).forEach(function(q){
+    if(qf!=="all"&&q.pid!==qf)return;
+    var z=boardRoleInfo(d,q.pid)?boardRoleInfo(d,q.pid).zone:"";
+    planItems.push({kind:"quiet",pid:q.pid,task:"",time:"免打扰",timeCls:"idle",title:boardRoleName(d,q.pid,false),subHtml:esc((z?z+" · ":"")+(q.reason||"免打扰时段")+(q.until?" · 至 "+fmtPlanTime(q.until,d.now):""))});
+  });
   (d.waiting||[]).forEach(function(t){
     if(qf!=="all"&&t.pid!==qf)return;
     var z=boardRoleInfo(d,t.pid)?boardRoleInfo(d,t.pid).zone:"";
     var cd=fmtCountdown(t.due,nowSec);
     var cdBadge=cd?'<span class="q-badge cd num" data-cd-due="'+t.due+'">'+esc(cd)+'</span>':"";
-    planItems.push({kind:"waiting",pid:t.pid,task:t.task,time:fmtPlanTime(t.due,d.now),timeCls:"",title:boardRoleName(d,t.pid,false)+" · "+t.task_name,badgesHtml:cdBadge,subHtml:esc(z)});
+    var qNote=t.quiet_until?(" · 禁跑顺延"+(t.quiet_label?("("+t.quiet_label+")"):"")):"";
+    planItems.push({kind:"waiting",pid:t.pid,task:t.task,time:fmtPlanTime(t.due,d.now),timeCls:"",title:boardRoleName(d,t.pid,false)+" · "+t.task_name,badgesHtml:cdBadge,subHtml:esc((z||"")+qNote)});
   });
   (d.idle||[]).forEach(function(pid){
     if(qf!=="all"&&pid!==qf)return;
@@ -2859,6 +2929,275 @@ async function submitCopySheet(){
   }
 }
 
+/* ---------- quiet-hours sheet (角色免打扰 & 任务禁跑时段) ---------- */
+var quietCtx={
+  pid:null,
+  windows:[],
+  inherited:[],
+  busy:false,
+  draftScope:"role",
+  draftStart:"20:00",
+  draftEnd:"23:00",
+  draftSameAcct:true,
+  draftLabel:"",
+  syncOpen:false,
+  syncTargets:{}
+};
+var QUIET_COMMON_TASKS=["KekkaiUtilize","KekkaiActivation","Delegation","AreaBoss","Hunt","DemonEncounter","DailyTrifles"];
+function quietRoleWindows(r){
+  return (r&&Array.isArray(r.quiet_windows))?r.quiet_windows:[];
+}
+function quietRoleInherited(r){
+  return (r&&Array.isArray(r.quiet_inherited))?r.quiet_inherited:[];
+}
+function quietFormatOne(w){
+  var scope=w.scope==="task"?rvTr(w.task,w.task):"整个角色";
+  var cross=(w.start&&w.end&&w.start>w.end)?"(次日)":"";
+  return scope+" "+w.start+"–"+w.end+cross;
+}
+function quietTaskSummaryText(r,task){
+  var all=quietRoleWindows(r).concat(quietRoleInherited(r)).filter(function(w){
+    if(w.enabled===false)return false;
+    return w.scope==="role"||(w.scope==="task"&&w.task===task);
+  });
+  if(!all.length)return "";
+  return all.map(function(w){
+    var range=w.start+"–"+w.end;
+    if(w.scope==="role")return "角色免打扰 "+range;
+    return range+(w.label?("（"+w.label+"）"):"");
+  }).join(" · ");
+}
+function quietTaskOwnText(r,task){
+  var own=quietRoleWindows(r).filter(function(w){
+    return w.enabled!==false&&w.scope==="task"&&w.task===task;
+  });
+  if(!own.length)return "";
+  return own.map(function(w){return w.start+"–"+w.end}).join(" / ");
+}
+function quietAvailableTasks(){
+  var seen={}, out=[];
+  QUIET_COMMON_TASKS.forEach(function(t){seen[t]=true;out.push(t)});
+  var menu=(rvState.summary&&rvState.summary.menu)||{};
+  var tasks=(rvState.summary&&rvState.summary.tasks)||{};
+  Object.keys(menu).forEach(function(cat){
+    (menu[cat]||[]).forEach(function(t){
+      if(!seen[t]&&tasks[t]&&tasks[t].has_scheduler){seen[t]=true;out.push(t)}
+    });
+  });
+  return out;
+}
+function openQuietSheet(preselectTask){
+  var r=rvState.role||roleById(rvState.pid);
+  if(!r){toast("未找到当前角色");return}
+  closeRvRoleMenu();
+  quietCtx.pid=r.id;
+  quietCtx.windows=quietRoleWindows(r).map(function(w){return Object.assign({},w)});
+  quietCtx.inherited=quietRoleInherited(r).map(function(w){return Object.assign({},w)});
+  quietCtx.busy=false;
+  if(preselectTask){
+    quietCtx.draftScope="task:"+preselectTask;
+    quietCtx.draftStart="01:00";
+    quietCtx.draftEnd="07:00";
+    quietCtx.draftSameAcct=false;
+    quietCtx.draftLabel=preselectTask==="KekkaiUtilize"?"后半夜不寄养":"";
+  }else{
+    quietCtx.draftScope="role";
+    quietCtx.draftStart="20:00";
+    quietCtx.draftEnd="23:00";
+    quietCtx.draftSameAcct=true;
+    quietCtx.draftLabel="";
+  }
+  quietCtx.syncOpen=false;
+  quietCtx.syncTargets={};
+  renderQuietSheet();
+  $("quietSheet").hidden=false;
+  $("overlay").classList.add("show");
+  requestAnimationFrame(function(){$("quietSheet").classList.add("show")});
+}
+function closeQuietSheet(){
+  var s=$("quietSheet");
+  if(!s||!s.classList.contains("show"))return;
+  s.classList.remove("show");
+  $("overlay").classList.remove("show");
+  setTimeout(function(){s.hidden=true},280);
+}
+function quietAddRule(rule){
+  var dup=quietCtx.windows.some(function(w){
+    return w.scope===rule.scope&&w.task===rule.task&&w.start===rule.start&&w.end===rule.end;
+  });
+  if(dup){toast("已有相同的时段规则");return false}
+  if(quietCtx.windows.length>=20){toast("单个角色最多配置 20 条时段");return false}
+  quietCtx.windows.push(Object.assign({id:"qw_"+Math.random().toString(16).slice(2,10),enabled:true},rule));
+  return true;
+}
+function renderQuietSheet(){
+  var r=rvState.role||roleById(quietCtx.pid)||{name:""};
+  $("quietTitle").textContent="免打扰 / 禁跑时段";
+  $("quietWho").textContent=(r.name||quietCtx.pid)+" · 命中时段自动顺延，不触发受限告警";
+  $("quietError").hidden=true;
+
+  var html='<div class="copy-quick">'
+    +'<button type="button" id="qtPresetFoster">+ 后半夜不寄养 (01:00–07:00)</button>'
+    +'<button type="button" id="qtPresetEvening">+ 晚间手动玩 (20:00–23:00)</button>'
+    +'</div>';
+
+  if(quietCtx.inherited.length){
+    var inhTxt=quietCtx.inherited.map(function(w){
+      return (w.inherited_from||"同账号角色")+"（"+w.start+"–"+w.end+(w.label?" · "+w.label:"")+"）";
+    }).join("、");
+    html+='<div class="quiet-inh">同账号联动生效中：'+esc(inhTxt)+'</div>';
+  }
+
+  if(quietCtx.windows.length){
+    html+='<div class="quiet-list">'+quietCtx.windows.map(function(w,idx){
+      var scopeTxt=w.scope==="task"?rvTr(w.task,w.task):"整个角色";
+      var cross=w.start>w.end?" (次日)":"";
+      var subParts=[];
+      if(w.label)subParts.push(w.label);
+      if(w.scope==="role"&&w.same_account)subParts.push("同时暂停同账号其他角色");
+      if(w.enabled===false)subParts.push("已停用");
+      return '<div class="quiet-item'+(w.enabled===false?" off":"")+'" data-q-idx="'+idx+'">'
+        +'<div class="quiet-item-main">'
+        +'<div class="quiet-item-top"><span class="quiet-scope">'+esc(scopeTxt)+'</span><span class="quiet-time num">'+esc(w.start+" – "+w.end+cross)+'</span></div>'
+        +(subParts.length?('<div class="quiet-item-sub">'+esc(subParts.join(" · "))+'</div>'):"")
+        +'</div>'
+        +'<button type="button" class="switch" role="switch" aria-checked="'+(w.enabled===false?"false":"true")+'" aria-label="启用该时段" data-q-toggle="'+idx+'"><span class="pill"></span></button>'
+        +'<button type="button" class="quiet-del" data-q-del="'+idx+'" aria-label="删除时段" title="删除"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>'
+        +'</div>';
+    }).join("")+'</div>';
+  }else{
+    html+='<div class="quiet-empty">尚未设置免打扰时段，可点上方快捷模板或下方自定义添加</div>';
+  }
+
+  var taskOpts=quietAvailableTasks().map(function(t){
+    var val="task:"+t;
+    return '<option value="'+esc(val)+'"'+(quietCtx.draftScope===val?" selected":"")+'>仅任务：'+esc(rvTr(t,t))+'</option>';
+  }).join("");
+  var isRoleScope=quietCtx.draftScope==="role";
+  html+='<div class="quiet-form">'
+    +'<div class="quiet-form-hd">添加自定义时段（支持跨午夜，如 23:30 至 07:00）</div>'
+    +'<div class="quiet-row">'
+    +'<select id="qtScopeSel" aria-label="限制范围"><option value="role"'+(isRoleScope?" selected":"")+'>整个角色（防手动游玩顶号）</option>'+taskOpts+'</select>'
+    +'</div>'
+    +'<div class="quiet-row">'
+    +'<input type="time" id="qtStart" value="'+esc(quietCtx.draftStart)+'" aria-label="开始时间" />'
+    +'<span style="font-size:12px;color:var(--ink3)">至</span>'
+    +'<input type="time" id="qtEnd" value="'+esc(quietCtx.draftEnd)+'" aria-label="结束时间" />'
+    +'</div>'
+    +'<div class="quiet-row">'
+    +'<input type="text" id="qtLabel" maxlength="24" value="'+esc(quietCtx.draftLabel)+'" placeholder="备注（可选，如：晚间手动玩 / 后半夜不寄养）" />'
+    +'<button type="button" class="quiet-add-btn" id="qtAddBtn">添加</button>'
+    +'</div>'
+    +(isRoleScope?('<label class="quiet-check"><input type="checkbox" id="qtSameAcct" '+(quietCtx.draftSameAcct?"checked":"")+' /><span>同时暂停同账号下其他角色（防止同通行证顶号）</span></label>'):"")
+    +'</div>';
+
+  var others=lastRoles.filter(function(x){return x.id!==quietCtx.pid});
+  if(others.length){
+    var selCnt=Object.keys(quietCtx.syncTargets).filter(function(k){return quietCtx.syncTargets[k]}).length;
+    html+='<div class="quiet-sync-box">'
+      +'<button type="button" class="quiet-sync-tog" id="qtSyncTog">'+(quietCtx.syncOpen?"收起":"保存时同步到其他角色")+(selCnt?("（已选 "+selCnt+"）"):"")+'</button>'
+      +(quietCtx.syncOpen?('<div class="quiet-sync-list">'+others.map(function(o){
+        var ck=!!quietCtx.syncTargets[o.id];
+        return '<label class="quiet-sync-chip'+(ck?" checked":"")+'"><input type="checkbox" data-q-sync="'+esc(o.id)+'" '+(ck?"checked":"")+' /><span>'+esc(o.name)+'</span></label>';
+      }).join("")+'</div>'):"")
+      +'</div>';
+  }
+
+  $("quietBody").innerHTML=html;
+
+  var acts=$("quietActions");
+  acts.innerHTML="";
+  var saveBtn=document.createElement("button");
+  saveBtn.type="button"; saveBtn.className="btn-main";
+  var syncCnt=Object.keys(quietCtx.syncTargets).filter(function(k){return quietCtx.syncTargets[k]}).length;
+  saveBtn.textContent=quietCtx.busy?"正在保存…":(syncCnt?("保存并同步给 "+syncCnt+" 个角色"):"保存设置");
+  saveBtn.disabled=quietCtx.busy;
+  saveBtn.onclick=submitQuietSheet;
+  var cancelBtn=document.createElement("button");
+  cancelBtn.type="button"; cancelBtn.className="btn-sub";
+  cancelBtn.textContent="取消";
+  cancelBtn.disabled=quietCtx.busy;
+  cancelBtn.onclick=closeQuietSheet;
+  acts.append(saveBtn,cancelBtn);
+
+  $("qtPresetFoster").onclick=function(){
+    if(quietAddRule({scope:"task",task:"KekkaiUtilize",start:"01:00",end:"07:00",same_account:false,label:"后半夜不寄养"}))renderQuietSheet();
+  };
+  $("qtPresetEvening").onclick=function(){
+    if(quietAddRule({scope:"role",task:"",start:"20:00",end:"23:00",same_account:true,label:"晚间手动玩"}))renderQuietSheet();
+  };
+  $("qtScopeSel").onchange=function(){
+    quietCtx.draftScope=this.value;
+    quietCtx.draftSameAcct=this.value==="role";
+    renderQuietSheet();
+  };
+  $("qtStart").onchange=function(){quietCtx.draftStart=this.value};
+  $("qtEnd").onchange=function(){quietCtx.draftEnd=this.value};
+  $("qtLabel").oninput=function(){quietCtx.draftLabel=this.value};
+  var sameCb=$("qtSameAcct");
+  if(sameCb)sameCb.onchange=function(){quietCtx.draftSameAcct=this.checked};
+  $("qtAddBtn").onclick=function(){
+    var st=($("qtStart").value||"").trim(), ed=($("qtEnd").value||"").trim();
+    if(!st||!ed){$("quietError").textContent="请选择完整的开始和结束时间";$("quietError").hidden=false;return}
+    if(st===ed){$("quietError").textContent="开始时间和结束时间不能相同";$("quietError").hidden=false;return}
+    var isTask=quietCtx.draftScope.indexOf("task:")===0;
+    var ok=quietAddRule({
+      scope:isTask?"task":"role",
+      task:isTask?quietCtx.draftScope.slice(5):"",
+      start:st,
+      end:ed,
+      same_account:!isTask&&!!quietCtx.draftSameAcct,
+      label:($("qtLabel").value||"").trim().slice(0,24)
+    });
+    if(ok){quietCtx.draftLabel="";renderQuietSheet()}
+  };
+  $all("#quietBody [data-q-toggle]").forEach(function(btn){
+    btn.onclick=function(){
+      var i=Number(btn.getAttribute("data-q-toggle"));
+      if(quietCtx.windows[i]){quietCtx.windows[i].enabled=quietCtx.windows[i].enabled===false;renderQuietSheet()}
+    };
+  });
+  $all("#quietBody [data-q-del]").forEach(function(btn){
+    btn.onclick=function(){
+      var i=Number(btn.getAttribute("data-q-del"));
+      quietCtx.windows.splice(i,1);
+      renderQuietSheet();
+    };
+  });
+  var syncTog=$("qtSyncTog");
+  if(syncTog)syncTog.onclick=function(){quietCtx.syncOpen=!quietCtx.syncOpen;renderQuietSheet()};
+  $all("#quietBody [data-q-sync]").forEach(function(cb){
+    cb.onchange=function(){quietCtx.syncTargets[cb.getAttribute("data-q-sync")]=cb.checked;renderQuietSheet()};
+  });
+}
+async function submitQuietSheet(){
+  if(quietCtx.busy)return;
+  var targets=Object.keys(quietCtx.syncTargets).filter(function(k){return quietCtx.syncTargets[k]});
+  quietCtx.busy=true;
+  renderQuietSheet();
+  try{
+    await fetchJSON("/role-catalog/"+encodeURIComponent(quietCtx.pid)+"/manage",true,{
+      action:"set_quiet",
+      quiet_windows:quietCtx.windows,
+      copy_to_pids:targets
+    });
+    closeQuietSheet();
+    toast(targets.length?("已保存并同步免打扰时段给 "+targets.length+" 个角色"):"已保存免打扰时段");
+    await Promise.all([loadCatalog(),loadBoard()]);
+    if(rvState.pid){
+      rvState.role=roleById(rvState.pid)||rvState.role;
+      renderRvHero();
+      if(rvState.task)renderRvTask();
+      else renderRvCatalog();
+    }
+  }catch(err){
+    quietCtx.busy=false;
+    renderQuietSheet();
+    $("quietError").textContent=err.message||"保存失败";
+    $("quietError").hidden=false;
+  }
+}
+
 function closeFilterMenu(){
   $("filterMenu").classList.remove("show");
   $("roleFilterBtn").classList.remove("open");
@@ -2870,15 +3209,16 @@ function closeRvRoleMenu(){
   if(b)b.setAttribute("aria-expanded","false");
 }
 
-$("overlay").addEventListener("click",function(){closeSheet();closeReauthSheet();closeCopySheet();closeRename();closeLogSheet()});
+$("overlay").addEventListener("click",function(){closeSheet();closeReauthSheet();closeCopySheet();closeQuietSheet();closeRename();closeLogSheet()});
 $("shotFullClose").addEventListener("click",function(){$("shotFull").classList.remove("show")});
 $("shotFull").addEventListener("click",function(e){if(e.target===$("shotFull"))$("shotFull").classList.remove("show")});
 document.addEventListener("keydown",function(e){
   var tag=(e.target&&e.target.tagName)||"";
   var inEdit=tag==="INPUT"||tag==="TEXTAREA"||tag==="SELECT"||(e.target&&e.target.isContentEditable);
-  var modalOpen=$("shotFull").classList.contains("show")||$("copySheet").classList.contains("show")||$("reauthSheet").classList.contains("show")||$("checkSheet").classList.contains("show")||$("logSheet").classList.contains("show")||$("renameModal").classList.contains("show");
+  var modalOpen=$("shotFull").classList.contains("show")||$("quietSheet").classList.contains("show")||$("copySheet").classList.contains("show")||$("reauthSheet").classList.contains("show")||$("checkSheet").classList.contains("show")||$("logSheet").classList.contains("show")||$("renameModal").classList.contains("show");
   if(e.key==="Escape"){
     if($("shotFull").classList.contains("show"))$("shotFull").classList.remove("show");
+    else if($("quietSheet").classList.contains("show"))closeQuietSheet();
     else if($("copySheet").classList.contains("show"))closeCopySheet();
     else if($("reauthSheet").classList.contains("show"))closeReauthSheet();
     else if($("checkSheet").classList.contains("show"))closeSheet();
@@ -3514,6 +3854,26 @@ function renderRvHero(){
     reauthBtn.textContent=(r&&r.auth_expired)?"去授权":"重新授权";
     reauthBtn.onclick=r?function(){openReauthSheet(r,false)}:null;
   }
+  var quietBtn=$("rvQuietBtn"), quietStrip=$("rvQuietStrip");
+  var activeWins=r?quietRoleWindows(r).filter(function(w){return w.enabled!==false}):[];
+  var inhWins=r?quietRoleInherited(r):[];
+  var totalActiveQuiet=activeWins.length+inhWins.length;
+  if(quietBtn){
+    quietBtn.hidden=!r;
+    quietBtn.textContent=totalActiveQuiet?("免打扰 · "+totalActiveQuiet):"免打扰";
+    quietBtn.onclick=r?function(){openQuietSheet(null)}:null;
+  }
+  if(quietStrip){
+    if(r&&totalActiveQuiet){
+      quietStrip.hidden=false;
+      var parts=activeWins.map(quietFormatOne);
+      inhWins.forEach(function(w){parts.push("同号 "+w.start+"–"+w.end)});
+      $("rvQuietStripText").textContent=parts.join(" · ");
+      quietStrip.onclick=function(){openQuietSheet(null)};
+    }else{
+      quietStrip.hidden=true;
+    }
+  }
   if(r&&r.auth_expired){
     al.hidden=false;
     al.classList.remove("warn");
@@ -3542,6 +3902,9 @@ function renderRvHero(){
   }else if(r&&r.problem){
     stEl.className="rv-hero-st err";
     stTxt.textContent="已触发保护暂停";
+  }else if(r&&r.enabled&&r.quiet_until_hm){
+    stEl.className="rv-hero-st";
+    stTxt.textContent="免打扰至 "+r.quiet_until_hm;
   }else if(r&&r.enabled){
     stEl.className="rv-hero-st on";
     stTxt.textContent="调度运行中";
@@ -3582,7 +3945,9 @@ function rvTaskRowHtml(t,info,q,opts){
     ?(' data-rv-due="'+due.sec+'" data-rv-cls-on="rv-t-sub on num" data-rv-cls-due="rv-t-sub due num"')
     :"";
   var subHtml='<span class="rv-t-sub '+due.cls+(info.has_scheduler?" num":"")+'"'+subAttr+'>'+esc(due.text)+'</span>';
-  var ruleHtml=info.summary?('<span class="rv-t-rule">'+esc(info.summary)+'</span>'):"";
+  var qOwn=quietTaskOwnText(rvState.role,t);
+  var ruleText=[info.summary||"",qOwn?("禁跑 "+qOwn):""].filter(Boolean).join(" · ");
+  var ruleHtml=ruleText?('<span class="rv-t-rule">'+esc(ruleText)+'</span>'):"";
   var nowBtnHtml=(info.has_scheduler&&info.enable&&due.cls!=="due")
     ?('<button type="button" class="rv-row-now" data-rv-run-now="'+esc(t)+'" title="将下次运行时间设为现在">立即</button>')
     :"";
@@ -3860,6 +4225,14 @@ function renderRvTask(anim){
         +'<button type="button" class="rv-defer-chip" data-rv-defer="60">+1h</button>'
         +'<button type="button" class="rv-defer-chip" data-rv-defer="tom09">明日 09:00</button>'
         +'</div>'):"")
+      +(function(){
+        var qTxt=quietTaskSummaryText(rvState.role,rvState.task);
+        return '<div class="rv-sched-quiet">'
+          +'<span class="sq-k">禁跑时段</span>'
+          +'<span class="sq-v num">'+esc(qTxt||"未设置（全天可运行）")+'</span>'
+          +'<button type="button" class="sq-btn" id="rvTaskQuietBtn">'+(qTxt?"管理":"设置")+'</button>'
+          +'</div>';
+      })()
       +(others.length?('<button type="button" class="rv-sched-tog" id="rvSchedTog" aria-expanded="'+(rvState.schedOpen?"true":"false")+'">'+(rvState.schedOpen?('收起调度细节 '+chevUpSvg(13)):('展开调度细节（优先级 / 间隔）'+chevDownSvg(13)))+'</button>'
         +'<div class="acc-wrap'+(rvState.schedOpen?" open":"")+'" id="rvSchedAcc"><div class="acc-in">'
         +others.map(function(f){return rvFieldHtml("scheduler",f)}).join("")
@@ -4275,6 +4648,8 @@ $("rvList").addEventListener("click",function(e){
 });
 
 $("rvTaskBody").addEventListener("click",function(e){
+  var qBtn=e.target.closest("#rvTaskQuietBtn");
+  if(qBtn){openQuietSheet(rvState.task);return}
   var copyBtn=e.target.closest("#rvCopyToRoles");
   if(copyBtn){openCopySheet();return}
   var nxBtn=e.target.closest("#rvSchedNextVal");

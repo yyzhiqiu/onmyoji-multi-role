@@ -157,15 +157,28 @@ def recycled():
     with database() as db:
         return [dict(row) for row in db.execute(ROLE_ROWS + " WHERE p.archived_at>0 ORDER BY p.archived_at DESC,w.rowid")]
 
-def manage(pid, action, name=None):
+def manage(pid, action, name=None, quiet_windows=None, copy_to_pids=None):
     if not PATTERN.fullmatch(pid):
         raise KeyError('未知角色')
-    if action not in {'rename', 'archive', 'restore'}:
+    if action not in {'rename', 'archive', 'restore', 'set_quiet'}:
         raise ValueError('未知角色操作')
     if action == 'rename':
         if not isinstance(name, str) or len(name.strip()) > 32 or any(unicodedata.category(ch) == 'Cc' for ch in name):
             raise ValueError('角色名称最多 32 个字符，不能含换行或控制字符')
         name = name.strip() or None
+    normalized_quiet = None
+    target_pids = []
+    if action == 'set_quiet':
+        from module import role_quiet
+        normalized_quiet = role_quiet.normalize_windows(quiet_windows)
+        if copy_to_pids:
+            if not isinstance(copy_to_pids, list):
+                raise ValueError('同步目标角色格式无效')
+            for tp in copy_to_pids:
+                if not isinstance(tp, str) or not PATTERN.fullmatch(tp):
+                    raise ValueError('同步目标包含无效角色')
+                if tp != pid and tp not in target_pids:
+                    target_pids.append(tp)
     with database() as db:
         # 和任务领取竞争时，只允许先获得写锁的一方成功，避免藏起一个仍在执行的角色。
         db.execute('BEGIN IMMEDIATE')
@@ -180,6 +193,14 @@ def manage(pid, action, name=None):
             if action == 'archive':
                 return
             raise ValueError('角色在回收站，请先恢复')
+        if action == 'set_quiet':
+            from module import role_quiet
+            role_quiet.save_windows(pid, normalized_quiet, db=db)
+            for tp in target_pids:
+                trow = db.execute(ROLE_ROWS + " WHERE w.id=?", (tp,)).fetchone()
+                if trow and not trow['archived_at']:
+                    role_quiet.save_windows(tp, normalized_quiet, db=db)
+            return
         if action == 'rename':
             db.execute("""INSERT INTO role_preferences(a,zone,manual_name,ocr_at_edit) VALUES(?,?,?,?)
                 ON CONFLICT(a,zone) DO UPDATE SET manual_name=excluded.manual_name,
@@ -412,8 +433,9 @@ def copy_task_groups(target_pid, task_key, groups_patch):
     return True
 
 
-def public(row, notices=None):
+def public(row, notices=None, effective_quiet=None):
     from module.role_displacement import cooling
+    from module import role_quiet
     result = {k:row[k] for k in ('id','label','zone','name','recognized_name','manual_name','archived_at','enabled','problem','running','account')}
     until = cooling().get(row['account'])
     result['cooldown'] = datetime.fromtimestamp(until).strftime('%H:%M') if until else ''
@@ -431,6 +453,14 @@ def public(row, notices=None):
     result['auth_reason'] = auth_info['reason'] if auth_info else ''
     result['auth_expired_at'] = int(auth_info['at']) if auth_info else 0
     result['rule_tags'] = read_rule_tags(row['id'])
+    own_quiet = role_quiet.load_windows_map().get(row['id'], []) if effective_quiet is None else [w for w in effective_quiet if not w.get('inherited_from')]
+    eff_quiet = effective_quiet if effective_quiet is not None else own_quiet
+    q_until, q_label = role_quiet.active_quiet_until(datetime.now(), eff_quiet, task=None)
+    result['quiet_windows'] = own_quiet
+    result['quiet_inherited'] = [w for w in eff_quiet if w.get('inherited_from')]
+    result['quiet_until'] = int(q_until.timestamp()) if q_until else 0
+    result['quiet_until_hm'] = q_until.strftime('%H:%M') if q_until else ''
+    result['quiet_label'] = q_label if q_until else ''
     return result
 
 def set_enabled(pid,enabled):

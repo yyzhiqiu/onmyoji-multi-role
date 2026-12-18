@@ -129,10 +129,11 @@ def publish(plan):
 
 
 
-def next_upcoming(names, enabled=None):
+def next_upcoming(names, enabled=None, eff_windows=None):
     """下一单未到点的任务：扫各角色配置里已启用任务的 next_run，取最早的未来项。
     enabled 给出时只算其中调度已开启的角色（workspace enabled=1），
-    面板上暂停的角色不再顶到顶栏。"""
+    面板上暂停的角色不再顶到顶栏；同时计入角色/任务级免打扰顺延。"""
+    from module import role_quiet
     best = None
     now = datetime.now(TZ)
     for pid in names:
@@ -142,6 +143,7 @@ def next_upcoming(names, enabled=None):
             data = json.loads((profiles.CONFIG / (pid + '.json')).read_text(encoding='utf-8'))
         except Exception:
             continue
+        role_wins = (eff_windows or {}).get(pid, [])
         for task, value in data.items():
             if not isinstance(value, dict):
                 continue
@@ -155,29 +157,30 @@ def next_upcoming(names, enabled=None):
                 dt = datetime.fromisoformat(str(nr)).replace(tzinfo=TZ)
             except ValueError:
                 continue
-            if dt < now:
+            command = ''.join(w.capitalize() for w in task.split('_'))
+            eff_dt, _, _ = role_quiet.project_task_due(dt, now, role_wins, command)
+            if eff_dt < now:
                 continue
-            if best is None or dt < best[0]:
-                best = (dt, pid, task)
+            if best is None or eff_dt < best[0]:
+                best = (eff_dt, pid, command)
     if best is None:
         return None
-    dt, pid, task = best
-    # 配置键是 snake_case（如 kekkai_utilize），看板任务名是 PascalCase
-    #（如 KekkaiUtilize），转一下翻译字典才能认出中文名。
-    command = ''.join(w.capitalize() for w in task.split('_'))
+    dt, pid, command = best
     return {'pid': pid, 'task': command, 'due': int(dt.timestamp())}
 
 
 def overview(pid="", errors=False):
+    from module import role_quiet
     dictionary=translations()
     with database() as db:
         row=db.execute("SELECT v FROM meta WHERE k='board_plan'").fetchone()
-        plan=json.loads(row[0]) if row else {"at":0,"ready":[],"waiting":[],"blocked":[],"idle":[]}
+        plan=json.loads(row[0]) if row else {"at":0,"ready":[],"waiting":[],"blocked":[],"quiet":[],"idle":[]}
+        plan.setdefault("quiet", [])
         rows=list(db.execute(profiles.LOOKUP+" ORDER BY w.rowid"))
         names={r["id"]:{"name":r["name"],"zone":r["zone"]} for r in rows}
         # 上次队列快照可能早于移入回收站的操作，返回前按当前可见角色再次过滤。
-        for group in ('ready','waiting','blocked'):
-            plan[group] = [item for item in plan[group] if item['pid'] in names]
+        for group in ('ready','waiting','blocked','quiet'):
+            plan[group] = [item for item in plan.get(group, []) if item['pid'] in names]
         plan['idle'] = [key for key in plan['idle'] if key in names]
         live=None
         for r in rows:
@@ -201,7 +204,8 @@ def overview(pid="", errors=False):
         if where:sql+=" WHERE "+" AND ".join(where)
         logs=[dict(x) for x in db.execute(sql+" ORDER BY id DESC LIMIT 60",args)]
     enabled_pids = {r["id"] for r in rows if r["enabled"]}
-    nxt = next_upcoming(names, enabled_pids)
+    eff_windows = role_quiet.effective_windows_by_role([dict(r) for r in rows], role_quiet.load_windows_map())
+    nxt = next_upcoming(names, enabled_pids, eff_windows)
     for item in [*plan["ready"],*plan["waiting"],*logs]+([live] if live else [])+([nxt] if nxt else []):
         item["task_name"]=dictionary.get(item["task"],item["task"])
     return {**plan,"roles":names,"live":live,"logs":logs,"now":int(time.time()),"next":nxt}
