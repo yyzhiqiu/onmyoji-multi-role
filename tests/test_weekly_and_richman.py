@@ -377,6 +377,36 @@ class TestRichManHardening(unittest.TestCase):
             fp.buy_mall_more(btn, False, ocr_one, 5, 99, 100)
         self.assertEqual(bought, [1])
 
+    def test_special_breaks_early_for_totem_only_and_caps_swipes(self):
+        _, fp_mod, _ = self._load_richman_modules()
+        sp = fp_mod.Special.__new__(fp_mod.Special)
+        sp._enter_special = lambda: None
+        sp.screenshot = lambda: None
+        sp.I_SP_BUY_TOTEM = "totem"
+        sp.I_SP_BUY_MEDIUM = "medium"
+        sp.I_SP_BUY_LOW = "low"
+        sp.I_SP_SWIPE_CHECK = "bottom"
+        sp.S_SP_DOWN = "down"
+        swipes = []
+        sp.swipe = lambda s, interval=0: swipes.append(s) or True
+        sp.appear = lambda a: a == "totem"
+        sp._special_totom = lambda en: True
+        sp._richman_notes = []
+        con = types.SimpleNamespace(enable=True, totem_pass=True, medium_bondling_discs=0, low_bondling_discs=0)
+        with patch("time.sleep"):
+            sp.execute_special(con)
+        self.assertEqual(swipes, [])
+        self.assertEqual(sp._richman_notes, ["特殊买御灵券"])
+
+        # Cap swipes when totem never appears
+        swipes.clear()
+        sp._richman_notes.clear()
+        sp.appear = lambda a: False
+        with patch("time.sleep"):
+            sp.execute_special(con)
+        self.assertEqual(len(swipes), 6)
+        self.assertEqual(sp._richman_notes, ["特殊已巡检"])
+
 
 if __name__ == "__main__":
     unittest.main()

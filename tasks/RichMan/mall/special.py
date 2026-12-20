@@ -24,22 +24,34 @@ class Special(Buy, MallNavbar):
             return
 
         self._enter_special()
+        notes = getattr(self, '_richman_notes', None)
+        need_totem = bool(con.totem_pass)
+        need_medium = con.medium_bondling_discs > 0
+        need_low = con.low_bondling_discs > 0
+        totem_done = not need_totem
+        medium_done = not need_medium
+        low_done = not need_low
+        totem_ok = False
+        max_swipes = 6
+        swipe_count = 0
         # 向下滑找到购买的物品
-        totem_bought, medium_bought, low_bought = False, False, False
         while 1:
             self.screenshot()
-            if not totem_bought and self.appear(self.I_SP_BUY_TOTEM):
-                self._special_totom(con.totem_pass)
-                totem_bought = True
-            if not medium_bought and self.appear(self.I_SP_BUY_MEDIUM):
+            if not totem_done and self.appear(self.I_SP_BUY_TOTEM):
+                totem_ok = self._special_totom(con.totem_pass)
+                totem_done = True
+            if not medium_done and self.appear(self.I_SP_BUY_MEDIUM):
                 self._special_medium(con.medium_bondling_discs)
-                medium_bought = True
-            if not low_bought and self.appear(self.I_SP_BUY_LOW):
+                medium_done = True
+            if not low_done and self.appear(self.I_SP_BUY_LOW):
                 self._special_low(con.low_bondling_discs)
-                low_bought = True
+                low_done = True
 
-            if totem_bought and medium_bought and low_bought:
-                logger.info('All bought')
+            if totem_done and medium_done and low_done:
+                logger.info('All enabled special items processed')
+                break
+            if swipe_count >= max_swipes:
+                logger.warning('Special shop swipe limit reached')
                 break
             if self.appear(self.I_SP_SWIPE_CHECK):
                 # 如果滑动到底了
@@ -47,9 +59,12 @@ class Special(Buy, MallNavbar):
                 break
 
             if self.swipe(self.S_SP_DOWN, interval=2):
+                swipe_count += 1
                 time.sleep(2)
+        if notes is not None:
+            notes.append('特殊买御灵券' if totem_ok else '特殊已巡检')
 
-    def _special_totom(self, totem_pass: bool):
+    def _special_totom(self, totem_pass: bool) -> bool:
         """
         购买御灵，要求必须下滑出现御灵
         :return:
@@ -57,7 +72,7 @@ class Special(Buy, MallNavbar):
         logger.hr('Buy totem', 3)
         if not totem_pass:
             logger.info('Buy totem is disabled')
-            return
+            return False
         # 检查剩余数量
         buy_number = 40
         remain_number = self._special_check_remain(self.I_SP_BUY_TOTEM)
@@ -65,12 +80,13 @@ class Special(Buy, MallNavbar):
             logger.warning(f'Totem is not enough: {remain_number}')
             if remain_number <= 0:
                 logger.warning('Totem remain is empty')
-                return
+                return False
             buy_number = remain_number
         # 用金币买的没必要再检查金币
         # 购买
-        self.buy_more(self.I_SP_BUY_TOTEM)
+        ok = bool(self.buy_more(self.I_SP_BUY_TOTEM))
         time.sleep(1)
+        return ok
 
     def _special_medium(self, buy_number: int = 10):
         """
