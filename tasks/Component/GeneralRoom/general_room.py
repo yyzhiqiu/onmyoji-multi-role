@@ -30,17 +30,19 @@ class GeneralRoom(BaseTask, GeneralRoomAssets):
         click_number = 0
         while 1:
             self.screenshot()
-            if click_number > 3:
-                logger.warning('Create room button do not take effect')
-                logger.warning('The most possible reason is that there are not challenge tickets')
-                return False
-            if self.appear_then_click(self.I_CREATE_ROOM, interval=2):
-                click_number += 1
-                continue
+            # 必须先判断创建弹窗是否已弹出：弹窗外变暗的「创建队伍」按钮仍能匹配，
+            # 先点 I_CREATE_ROOM 会把刚弹出的创建窗口误点关闭。
             if self.appear(self.I_CREATE_ENSURE):
                 return True
             if self.appear(self.I_CREATE_ENSURE_2):
                 return True
+            if click_number > 3:
+                logger.warning('Create room button do not take effect')
+                logger.warning('The most possible reason is that there are not challenge tickets')
+                return False
+            if self.appear_then_click(self.I_CREATE_ROOM, interval=4):
+                click_number += 1
+                continue
 
     def ensure_private(self) -> bool:
         """
@@ -65,12 +67,16 @@ class GeneralRoom(BaseTask, GeneralRoomAssets):
         :return:
         """
         logger.info('Ensure public')
+        timeout = Timer(20).start()
         while 1:
             self.screenshot()
             if self.appear(self.I_ENSURE_PUBLIC):
                 return True
             if self.appear(self.I_ENSURE_PUBLIC_2):
                 return True
+            if timeout.reached():
+                logger.warning('Ensure public timeout: create room dialog not visible')
+                return False
             if self.appear_then_click(self.I_ENSURE_PUBLIC_FALSE, interval=1):
                 continue
             if self.appear_then_click(self.I_ENSURE_PUBLIC_FALSE_2, interval=1):
@@ -93,12 +99,16 @@ class GeneralRoom(BaseTask, GeneralRoomAssets):
             logger.warning('No create ensure button')
             return False
 
+        timeout = Timer(20).start()
         while 1:
             self.screenshot()
-            if self.appear_then_click(target, interval=1.5):
-                continue
             if not self.appear(target):
                 return True
+            if timeout.reached():
+                logger.warning('Create ensure timeout')
+                return False
+            if self.appear_then_click(target, interval=1.5):
+                continue
 
     def exit_team(self) -> bool:
         """

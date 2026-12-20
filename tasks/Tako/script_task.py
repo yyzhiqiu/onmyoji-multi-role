@@ -52,27 +52,57 @@ class ScriptTask(GameUi, GeneralBattle, GeneralRoom, GeneralInvite, SwitchSoul):
             self.check_zones('石距')
         if not self.create_room():
             self.exit_task()
-        self.ensure_public()
-        self.create_ensure()
+        if not self.ensure_public() or not self.create_ensure():
+            self.exit_task()
         # 进入到了房间里面
         wait_timer = Timer(60)
         wait_timer.start()
+        enter_timer = Timer(15).start()
+        settle_timer = None
+        teammate_frames = 0
+        fire_cooldown = Timer(5)
         while 1:
             self.screenshot()
 
             if not self.is_in_room():
+                if enter_timer.reached() or wait_timer.reached():
+                    logger.warning('Failed to enter Tako room in time, exit')
+                    break
                 continue
+            if settle_timer is None:
+                settle_timer = Timer(2.5).start()
             if wait_timer.reached():
                 logger.warning('Wait for too long, exit')
                 self.exit_room()
                 break
-            if not self.appear(self.I_ADD_1):
-                # 有人进来了，可以进行挑战
+            if not settle_timer.reached():
+                continue
+            if self.appear(self.I_ADD_1):
+                teammate_frames = 0
+                continue
+            teammate_frames += 1
+            if teammate_frames >= 2 and (not fire_cooldown.started() or fire_cooldown.reached()):
+                # 连续两帧确认空位「+」消失，再尝试点击挑战；若游戏提示“需要有队友”未离房，
+                # 最多点 2 次即退回继续等待，避免连点 GI_FIRE 触发连点保护。
                 logger.info('There is someone in the room and start the challenge')
-                self.click_fire()
-                self.run_general_battle()
-                break
+                if self._try_click_fire(max_clicks=2):
+                    self.run_general_battle()
+                    break
+                teammate_frames = 0
+                fire_cooldown.reset()
         self.exit_task()
+
+    def _try_click_fire(self, max_clicks: int = 2) -> bool:
+        clicks = 0
+        check_timer = Timer(4.5).start()
+        while not check_timer.reached():
+            self.screenshot()
+            if not self.is_in_room(False):
+                return True
+            if clicks < max_clicks and self.appear_then_click(self.I_FIRE, interval=1.5, threshold=0.7):
+                clicks += 1
+                continue
+        return not self.is_in_room(False)
 
     def exit_task(self):
         """

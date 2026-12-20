@@ -1234,9 +1234,11 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
             checked, checked_confidence = model.ocr_single_line(enlarged)
             level_text = level_text.strip()
             # 小字号在原始帧上的分数偏低；原图、放大图必须同读出合法等级，外层还会核对两帧状态。
-            # 2026-11-25 角色丙现场帧：单字“1”两次读数一致但分数只有 0.62–0.70，
-            # 0.70 的门槛刚好卡住；放宽到 0.60，双读数一致仍是把关。
-            if (min(confidence, checked_confidence) < .60 or checked.strip() != level_text
+            # 2026-11-25 & 2026-12-18 现场帧：1 级 N 卡（max_score=0.300, white=31）双读数一致
+            # 均为 "1"，但放大图单字置信度为 0.581；当明确非满级（max_score < 0.50）时，
+            # 放宽双读数门槛到 0.45，满级卡（max_score >= 0.95, white <= 1）绝不会误判。
+            min_conf = .45 if max_score < .50 else .60
+            if (min(confidence, checked_confidence) < min_conf or checked.strip() != level_text
                     or not re.fullmatch(r'(?:[1-9]|[1-5][0-9])', level_text)):
                 states[slot] = 'unknown'
                 continue

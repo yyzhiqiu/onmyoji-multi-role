@@ -177,6 +177,7 @@ class ScriptTask(GameUi, GeneralBattle, GeneralInvite, SwitchSoul, HuntAssets):
         logger.info("Start battle process")
         stuck_timer = Timer(180)
         stuck_timer.start()
+        extensions_left = 3  # 阴界之门 70 轮在低帧率容器下约需 11-12 分钟，最多续期 3 次（总上限 ~14 分钟）
         while 1:
             self.screenshot()
             if self.appear(self.I_WIN):
@@ -193,9 +194,10 @@ class ScriptTask(GameUi, GeneralBattle, GeneralInvite, SwitchSoul, HuntAssets):
                     logger.info('Netherworld click prepare after maybe failed')
                     self.device.stuck_record_add('BATTLE_STATUS_S')
                     continue
-            # 如果三分钟还没打完，再延长五分钟
-            if stuck_timer and stuck_timer.reached():
-                stuck_timer = None
+            # 每 3 分钟续期一次防卡死计时（最多 3 次），避免阴界之门正常自动战斗被误判超时
+            if extensions_left > 0 and stuck_timer.reached():
+                extensions_left -= 1
+                stuck_timer.reset()
                 self.device.stuck_record_clear()
                 self.device.stuck_record_add('BATTLE_STATUS_S')
 

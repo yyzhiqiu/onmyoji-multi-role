@@ -42,22 +42,37 @@ class ScriptTask(GameUi, GeneralBattle, GeneralRoom, GeneralInvite, SwitchSoul, 
                 self.gold_100()
             self.close_buff()
         count = 0
+        create_fails = 0
         while count < 2:
             self.goto_page(page_team)
             self.check_zones('金币妖怪')
             # 开始
             if not self.create_room():
                 self.gold_exit(con)
-            self.ensure_public()
-            self.create_ensure()
+            if not self.ensure_public() or not self.create_ensure():
+                create_fails += 1
+                if create_fails >= 3:
+                    logger.warning('Create GoldYoukai room failed repeatedly, exiting')
+                    self.gold_exit(con)
+                continue
             # 进入到了房间里面
             wait_timer = Timer(50)
             wait_timer.start()
+            enter_timer = Timer(15).start()
+            settle_timer = None
             while 1:
                 self.screenshot()
 
                 if not self.is_in_room():
+                    if enter_timer.reached() or wait_timer.reached():
+                        logger.warning('Failed to enter GoldYoukai room in time')
+                        create_fails += 1
+                        if create_fails >= 3:
+                            self.gold_exit(con)
+                        break
                     continue
+                if settle_timer is None:
+                    settle_timer = Timer(2.5).start()
                 if wait_timer.reached():
                     # 超过时间依然挑战
                     logger.warning('Wait for too long and start the challenge')
@@ -65,7 +80,7 @@ class ScriptTask(GameUi, GeneralBattle, GeneralRoom, GeneralInvite, SwitchSoul, 
                     count += 1
                     self.run_general_battle()
                     break
-                if not self.appear(self.I_ADD_5_1):
+                if settle_timer.reached() and not self.appear(self.I_ADD_5_1):
                     # 有人进来了，可以进行挑战
                     logger.info('There is someone in the room and start the challenge')
                     self.click_fire()
