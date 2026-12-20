@@ -18,6 +18,20 @@ class Mall(Medal, Charisma, Honor, Consignment, Scales, Bondlings):
 
     def execute_mall(self):
         logger.hr('Mall', 1)
+        con = self.config.rich_man
+        sub_configs = (
+            con.consignment,
+            con.scales,
+            con.bondlings,
+            con.special_room,
+            con.honor_room,
+            con.friendship_points,
+            con.medal_room,
+            con.charisma,
+        )
+        if not any(getattr(sc, 'enable', False) for sc in sub_configs):
+            logger.info('No mall sub-room is enabled, skip entering page_mall')
+            return
         self.goto_page(page_mall, confirm_wait=2.5)
 
         # 寄售屋
@@ -35,4 +49,4 @@ class Mall(Medal, Charisma, Honor, Consignment, Scales, Bondlings):
         self.execute_charisma()
 
         # 退出
-        self.back_mall()
+        self.goto_page(page_main)

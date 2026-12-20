@@ -20,17 +20,24 @@ class FriendshipPoints(Special):
             logger.info('Friendship points is not enable')
             return
         self._enter_friendship()
+        self.screenshot()
+        notes = getattr(self, '_richman_notes', None)
+        money_ocr = self.resolve_mall_resource_ocr(self.I_MALL_RESOURCE_FRIENDS, self.O_MALL_RESOURCE_5)
+        bought = 0
 
         # 购买
         if con.white_daruma:
-            self.buy_mall_one(buy_button=self.I_FS_WHITE_CLICK, buy_check=self.I_FS_WHITE_CHECK,
-                              money_ocr=self.I_MALL_RESOURCE_FRIENDS.build_mall_resource_ocr(self.device.image), buy_money=1000)
+            if self.buy_mall_one(buy_button=self.I_FS_WHITE_CLICK, buy_check=self.I_FS_WHITE_CHECK,
+                                 money_ocr=money_ocr, buy_money=1000):
+                bought += 1
         if con.red_daruma != 0:
-            self.buy_mall_more(buy_button=self.I_FS_RED, remain_number=False, money_ocr=self.I_MALL_RESOURCE_FRIENDS.build_mall_resource_ocr(self.device.image),
+            self.buy_mall_more(buy_button=self.I_FS_RED, remain_number=False, money_ocr=money_ocr,
                                buy_number=con.red_daruma, buy_max=99, buy_money=150)
         if con.broken_amulet != 0:
-            self.buy_mall_more(buy_button=self.I_FS_BROKEN, remain_number=False, money_ocr=self.I_MALL_RESOURCE_FRIENDS.build_mall_resource_ocr(self.device.image),
+            self.buy_mall_more(buy_button=self.I_FS_BROKEN, remain_number=False, money_ocr=money_ocr,
                                buy_number=con.broken_amulet, buy_max=99, buy_money=100)
+        if notes is not None:
+            notes.append(f'友情点买{bought}项' if bought else '友情点已巡检')
 
     def buy_mall_one(self, buy_button: RuleImage, buy_check: RuleImage, money_ocr: RuleOcr, buy_money: int,
                      more_window: bool = False, max_price: int = None):
@@ -56,6 +63,9 @@ class FriendshipPoints(Special):
             logger.warning('Remain number is 0')
             return False
         # 检查总勋章
+        if money_ocr is None:
+            logger.warning('Money ocr is None')
+            return False
         current_money = money_ocr.ocr(self.device.image)
         if not isinstance(current_money, int):
             logger.warning('Money ocr failed')
@@ -106,6 +116,9 @@ class FriendshipPoints(Special):
                 logger.warning(f'Remain number is {_remain}, buy number is {buy_number}')
                 buy_number = _remain
         # 检查钱够不够
+        if money_ocr is None:
+            logger.warning('Money ocr is None')
+            return
         current_money = money_ocr.ocr(self.device.image)
         if not isinstance(current_money, int):
             logger.warning('Money ocr failed')
@@ -113,13 +126,17 @@ class FriendshipPoints(Special):
         money_enough = current_money >= buy_money * buy_number
         if not money_enough:
             logger.warning(f'Money is not enough {current_money}')
-            # 判断够不够买2个
-            if current_money < buy_money * 2:
-                logger.warning('Money is not enough 2')
+            # 至少够买 1 个
+            if current_money < buy_money:
+                logger.warning('Money is not enough for 1')
                 return
             buy_number = current_money // buy_money
         # 购买
         logger.info(f'Buy number is {buy_number}')
+        if buy_number == 1:
+            self.buy_one_or_more(buy_button, buy_button, number=1)
+            time.sleep(0.5)
+            return
         if buy_number >= buy_max:
             buy_cycles_number = buy_number // buy_max
             buy_res_number = buy_number % buy_max

@@ -22,7 +22,9 @@ class Honor(Special):
             logger.info('Honor is not enable')
             return
         self._enter_honor()
-        
+        notes = getattr(self, '_richman_notes', None)
+        bought = 0
+
         # 向下滑找到购买的物品
         mystery_bought, black_bought = False, False
         max_swipes = 3
@@ -31,10 +33,12 @@ class Honor(Special):
         while 1:
             self.screenshot()
             if not mystery_bought and con.mystery_amulet and self.appear(self.I_HONOR_BLUE):
-                self._honor_mystery_amulet(con.mystery_amulet)
+                if self._honor_mystery_amulet(con.mystery_amulet):
+                    bought += 1
                 mystery_bought = True
             if not black_bought and con.black_daruma_scrap and self.appear(self.I_HONOR_BLACK):
-                self._honor_black_daruma_scrap(con.black_daruma_scrap)
+                if self._honor_black_daruma_scrap(con.black_daruma_scrap):
+                    bought += 1
                 black_bought = True
 
             # 如果所有需要购买的物品都已购买完成
@@ -52,47 +56,52 @@ class Honor(Special):
             if self.swipe(self.S_SP_DOWN, interval=2):
                 swipe_count += 1
                 time.sleep(2)
+        if notes is not None:
+            notes.append(f'荣誉买{bought}项' if bought else '荣誉已巡检')
 
-    def _honor_mystery_amulet(self, enable: bool=False):
+    def _honor_mystery_amulet(self, enable: bool=False) -> bool:
         logger.hr('Buy mystery amulet', 3)
         if not enable:
             logger.info('Buy mystery amulet is disabled')
-            return
+            return False
 
         # 检查剩余数量
         remain_number = self._special_check_remain(self.I_HONOR_BLUE)
         if not isinstance(remain_number, int):
             logger.warning('Can not get remain number')
-            return
+            return False
         if remain_number == 0:
             logger.warning(f'No blue honor {remain_number}')
-            return
-        if not self.mall_check_money(4, 1500):
+            return False
+        money_ocr = self.resolve_mall_resource_ocr(self.I_MALL_RESOURCE_HONOR, self.O_MALL_RESOURCE_4)
+        if money_ocr is None or not self.buy_check_money(money_ocr, 1500):
             logger.warning('No enough money')
-            return
+            return False
         # 购买: 点商品打开购买弹窗, 点加号拉满数量后确认购买
-        self.buy_more(self.I_HONOR_BLUE)
+        return bool(self.buy_more(self.I_HONOR_BLUE))
 
-    def _honor_black_daruma_scrap(self, enable: bool=False):
+    def _honor_black_daruma_scrap(self, enable: bool=False) -> bool:
         logger.hr('Buy black daruma scrap', 3)
         if not enable:
             logger.info('Buy black daruma scrap is disabled')
-            return
+            return False
 
         # 检查剩余数量
         remain_number = self._special_check_remain(self.I_HONOR_BLACK)
         if not isinstance(remain_number, int):
             logger.warning('Can not get remain number')
-            return
+            return False
         if remain_number == 0:
             logger.warning(f'No black daruma scrap {remain_number}')
-            return
-        if not self.mall_check_money(4, 540):
+            return False
+        money_ocr = self.resolve_mall_resource_ocr(self.I_MALL_RESOURCE_HONOR, self.O_MALL_RESOURCE_4)
+        if money_ocr is None or not self.buy_check_money(money_ocr, 540):
             logger.warning('No enough money')
-            return
+            return False
         # 使用动态位置点击购买
-        self.buy_more(self.I_HONOR_BLACK)
+        ok = bool(self.buy_more(self.I_HONOR_BLACK))
         time.sleep(0.5)
+        return ok
 
 
 if __name__ == '__main__':

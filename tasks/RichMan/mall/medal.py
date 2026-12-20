@@ -22,6 +22,10 @@ class Medal(FriendshipPoints):
             logger.info('Medal is not enable')
             return
         self._enter_medal()
+        self.screenshot()
+        money_ocr = self.resolve_mall_resource_ocr(self.I_MALL_RESOURCE_MEDAL, self.O_MALL_RESOURCE_3)
+        notes = getattr(self, '_richman_notes', None)
+        bought = 0
 
         # 记录识别失败的商品，用于事后核对是否为售罄
         not_found = []
@@ -30,47 +34,56 @@ class Medal(FriendshipPoints):
         if con.black_daruma:
             self.screenshot()
             if self.appear(self.I_ME_BLACK):
-                self.buy_mall_one(buy_button=self.I_ME_BLACK, buy_check=self.I_ME_CHECK_BLACK,
-                                  money_ocr=self.O_MALL_RESOURCE_3, buy_money=480)
+                if self.buy_mall_one(buy_button=self.I_ME_BLACK, buy_check=self.I_ME_CHECK_BLACK,
+                                     money_ocr=money_ocr, buy_money=480):
+                    bought += 1
+                    time.sleep(0.6)
             else:
                 not_found.append('black_daruma')
         # 蓝票
         if con.mystery_amulet:
             self.screenshot()
             if self.appear(self.I_ME_BLUE):
-                self.buy_mall_one(buy_button=self.I_ME_BLUE, buy_check=self.I_ME_CHECK_BLUE,
-                                  money_ocr=self.O_MALL_RESOURCE_3, buy_money=180)
+                if self.buy_mall_one(buy_button=self.I_ME_BLUE, buy_check=self.I_ME_CHECK_BLUE,
+                                     money_ocr=money_ocr, buy_money=180):
+                    bought += 1
+                    time.sleep(0.6)
             else:
                 not_found.append('mystery_amulet')
         # 体力100
         if con.ap_100:
             self.screenshot()
             if self.appear(self.I_ME_AP):
-                self.buy_mall_one(buy_button=self.I_ME_AP, buy_check=self.I_ME_CHECK_AP,
-                                  money_ocr=self.O_MALL_RESOURCE_3, buy_money=120)
+                if self.buy_mall_one(buy_button=self.I_ME_AP, buy_check=self.I_ME_CHECK_AP,
+                                     money_ocr=money_ocr, buy_money=120):
+                    bought += 1
+                    time.sleep(0.6)
             else:
                 not_found.append('ap_100')
         # 随机御魂
         if con.random_soul:
             self.screenshot()
             if self.appear(self.I_ME_SOULS):
-                self.buy_mall_one(buy_button=self.I_ME_SOULS, buy_check=self.I_ME_CHECK_SOULS,
-                                  money_ocr=self.O_MALL_RESOURCE_3, buy_money=320)
+                if self.buy_mall_one(buy_button=self.I_ME_SOULS, buy_check=self.I_ME_CHECK_SOULS,
+                                     money_ocr=money_ocr, buy_money=320):
+                    bought += 1
+                    time.sleep(0.6)
             else:
                 not_found.append('random_soul')
         # 两颗白蛋
         if con.white_daruma:
             self.screenshot()
             if self.appear(self.I_ME_WHITE):
-                self.buy_mall_more(buy_button=self.I_ME_WHITE, remain_number=True, money_ocr=self.I_MALL_RESOURCE_MEDAL.build_mall_resource_ocr(self.device.image),
+                self.buy_mall_more(buy_button=self.I_ME_WHITE, remain_number=True, money_ocr=money_ocr,
                                    buy_number=2, buy_max=2, buy_money=100)
+                time.sleep(0.6)
             else:
                 not_found.append('white_daruma')
         # 十张挑战券
         if con.challenge_pass:
             self.screenshot()
             if self.appear(self.I_ME_CHALLENGE_PASS):
-                self.buy_mall_more(buy_button=self.I_ME_CHALLENGE_PASS, remain_number=True, money_ocr=self.I_MALL_RESOURCE_MEDAL.build_mall_resource_ocr(self.device.image),
+                self.buy_mall_more(buy_button=self.I_ME_CHALLENGE_PASS, remain_number=True, money_ocr=money_ocr,
                                    buy_number=con.challenge_pass, buy_max=10, buy_money=30)
             else:
                 not_found.append('challenge_pass')
@@ -79,7 +92,7 @@ class Medal(FriendshipPoints):
             self.screenshot()
             if self.appear(self.I_ME_RED):
                 self.buy_mall_more(buy_button=self.I_ME_RED, remain_number=False,
-                                   money_ocr=self.I_MALL_RESOURCE_MEDAL.build_mall_resource_ocr(self.device.image),
+                                   money_ocr=money_ocr,
                                    buy_number=con.red_daruma, buy_max=99, buy_money=30)
             else:
                 not_found.append('red_daruma')
@@ -88,7 +101,7 @@ class Medal(FriendshipPoints):
             self.screenshot()
             if self.appear(self.I_ME_BROKEN):
                 self.buy_mall_more(buy_button=self.I_ME_BROKEN, remain_number=False,
-                                   money_ocr=self.I_MALL_RESOURCE_MEDAL.build_mall_resource_ocr(self.device.image),
+                                   money_ocr=money_ocr,
                                    buy_number=con.broken_amulet, buy_max=99, buy_money=20)
             else:
                 not_found.append('broken_amulet')
@@ -105,6 +118,8 @@ class Medal(FriendshipPoints):
                 logger.warning(f'Medal: {len(not_found)} item(s) not detected, but sold out count is only {soldout_count}, '
                                f'some items may not be sold out, page may be abnormal, please check manually')
 
+        if notes is not None:
+            notes.append(f'勋章买{bought}项' if bought else '勋章已巡检')
         time.sleep(1)
 
     def count_soldout(self) -> int:

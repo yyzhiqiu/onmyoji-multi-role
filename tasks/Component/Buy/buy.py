@@ -25,11 +25,16 @@ class Buy(BaseTask, BuyAssets):
         :param start_click: 开始点击
         :return:
         """
+        wait_popup = Timer(15).start()
         while 1:
             self.screenshot()
 
             if self.appear(check_image):
                 break
+            if wait_popup.reached():
+                logger.warning('Buy_one wait popup timeout')
+                self._buy_cancel(check_image)
+                return False
 
             if isinstance(start_click, RuleImage):
                 if self.appear_then_click(start_click, interval=1):
@@ -40,15 +45,17 @@ class Buy(BaseTask, BuyAssets):
             elif isinstance(start_click, RuleClick):
                 if self.click(start_click, interval=1):
                     continue
+        confirm_timer = Timer(15).start()
         while 1:
             self.screenshot()
 
             if self.appear(self.I_BUY_RMB):
                 # 用人民币购买的，就取消
                 logger.warning('OAS do not support buy with RMB')
+                rmb_timer = Timer(10).start()
                 while 1:
                     self.screenshot()
-                    if not self.appear(self.I_BUY_RMB):
+                    if not self.appear(self.I_BUY_RMB) or rmb_timer.reached():
                         break
                     if self.click(self.C_BUY_CANCEL, interval=1):
                         continue
@@ -60,16 +67,22 @@ class Buy(BaseTask, BuyAssets):
                 break
 
             if self.ui_reward_appear_click():
+                reward_timer = Timer(10).start()
                 while 1:
                     self.screenshot()
                     # 等待动画结束
-                    if not self.appear(self.I_UI_REWARD, threshold=0.6):
+                    if not self.appear(self.I_UI_REWARD, threshold=0.6) or reward_timer.reached():
                         logger.info('Get reward success')
                         break
                     # 一直点击
                     if self.ui_reward_appear_click():
                         continue
                 break
+
+            if confirm_timer.reached():
+                logger.warning('Buy_one confirm/reward timeout')
+                self._buy_cancel(check_image)
+                return False
 
             if self.click(self.C_BUY_ONE, interval=2.8):
                 continue
@@ -109,16 +122,23 @@ class Buy(BaseTask, BuyAssets):
                     continue
         # 设置购买的数量
         if number is None:
-            self.appear_then_click(self.I_BUY_PLUS, interval=0.4)
+            self.appear_then_click(self.I_BUY_PLUS, interval=0.6)
             time.sleep(0.5)
-            self.appear_then_click(self.I_BUY_PLUS, interval=0.4)
+            self.screenshot()
+            if self.appear(self.I_BUY_PLUS):
+                self.appear_then_click(self.I_BUY_PLUS, interval=0.6)
         else:
             # 四次截图数字都一样，就可以退出了
             number_record = []
-            ocr_timer = Timer(0.8)
-            ocr_timer.start()
+            ocr_timer = Timer(0.8).start()
+            adjust_timer = Timer(15).start()
             while 1:
                 self.screenshot()
+
+                if adjust_timer.reached():
+                    logger.warning('Buy_more adjust number timeout')
+                    self._buy_cancel(self.I_BUY_PLUS)
+                    return False
 
                 if self.appear_then_click(self.I_BUY_ADD, interval=0.8):
                     continue
@@ -138,15 +158,24 @@ class Buy(BaseTask, BuyAssets):
                     number_record.pop(0)
 
         # 购买确认
+        confirm_timer = Timer(15).start()
+        clicked_confirm = False
+        gone_timer = None
         while 1:
             self.screenshot()
 
+            if self.appear(self.I_BUY_SUCCESS):
+                self.ui_click_until_smt_disappear(random_click(), self.I_BUY_SUCCESS, interval=0.8)
+                logger.info('Get reward success')
+                break
+
             if self.ui_reward_appear_click():
                 time.sleep(0.5)
+                reward_timer = Timer(10).start()
                 while 1:
                     self.screenshot()
                     # 等待动画结束
-                    if not self.appear(self.I_UI_REWARD, threshold=0.6):
+                    if not self.appear(self.I_UI_REWARD, threshold=0.6) or reward_timer.reached():
                         logger.info('Get reward success')
                         break
                     # 一直点击
@@ -160,7 +189,31 @@ class Buy(BaseTask, BuyAssets):
                 logger.warning('Buy number limit')
                 break
 
+            # 兼容「获得: XXX」白字叠加在「获得奖励」标题上的新版弹窗：
+            # 已点确认购买且数量加号弹窗已消失、又无上限提示时，点击安全区收起奖励弹窗
+            if clicked_confirm and not self.appear(self.I_BUY_PLUS):
+                if gone_timer is None:
+                    gone_timer = Timer(1.2).start()
+                elif gone_timer.reached():
+                    logger.info('Buy modal closed after confirm, dismissing reward overlay')
+                    self.click(random_click(), interval=0.5)
+                    time.sleep(0.6)
+                    self.screenshot()
+                    if self.appear(self.I_UI_REWARD, threshold=0.55):
+                        self.ui_reward_appear_click()
+                    logger.info('Get reward success')
+                    break
+                continue
+            else:
+                gone_timer = None
+
+            if confirm_timer.reached():
+                logger.warning('Buy_more confirm/reward timeout')
+                self._buy_cancel(self.I_BUY_PLUS)
+                return False
+
             if self.click(self.C_BUY_MORE, interval=2):
+                clicked_confirm = True
                 continue
         return True
 

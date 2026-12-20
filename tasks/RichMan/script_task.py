@@ -20,6 +20,7 @@ class ScriptTask(Mall, Guild, ThousandThings, Shrine):
 
     def run(self):
         con: RichMan = self.config.rich_man
+        self._richman_notes = []
         # 千物宝箱
         self.execute_tt(con.thousand_things)
         # 神龛
@@ -29,7 +30,8 @@ class ScriptTask(Mall, Guild, ThousandThings, Shrine):
         # 商店
         self.execute_mall()
 
-        self.set_next_run(task='RichMan', success=True, finish=False)
+        self.result_message = ' · '.join(self._richman_notes) or '商店已巡检'
+        self.set_next_run(task='RichMan', success=True, finish=True)
 
         raise TaskEnd('RichMan')
 

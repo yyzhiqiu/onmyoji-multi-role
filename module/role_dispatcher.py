@@ -32,6 +32,8 @@ SOFT_DEFER_MINUTES = {
     'Delegation': 30,
     'DailyTrifles': 30,
     'DemonEncounter': 30,
+    'WeeklyTrifles': 30,
+    'RichMan': 30,
 }
 TASK_SOFT_FAIL_LIMIT = 2
 
@@ -571,7 +573,7 @@ def run_job(pid,command,due):
             # 任务核验游戏内结果后会先安排下轮，再整理奖励或回庭院。
             # 在这个边界即刻保存业务结果，收尾失败不能再把它显示成“待核对”。
             result = getattr(script_task,'result_message',None)
-            if this_task and command in ('KekkaiUtilize','KekkaiActivation','Delegation','DemonEncounter','AreaBoss','DailyTrifles') and result and result != recorded_result:
+            if this_task and command in ('KekkaiUtilize','KekkaiActivation','Delegation','DemonEncounter','AreaBoss','DailyTrifles','WeeklyTrifles','RichMan') and result and result != recorded_result:
                 with database() as db:
                     db.execute("UPDATE history SET status=?,stamp=CURRENT_TIMESTAMP WHERE task=? AND due=? AND a=? AND zone=?",(result,*job))
                     phase = '等待复查' if (preflight_recheck or soft_deferred) else '收尾'

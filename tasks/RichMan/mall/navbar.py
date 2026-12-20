@@ -42,7 +42,7 @@ class MallNavbar(GameUi, RichManAssets):
         进入杂货铺
         :return:
         """
-        self.ui_click(self.I_MALL_SUNDRY, self.I_MALL_SUNDRY_CHECK)
+        self.ui_click(self.I_MALL_SUNDRY, self.I_MALL_SUNDRY_CHECK, timeout=15)
 
     def _enter_special(self):
         """
@@ -50,7 +50,7 @@ class MallNavbar(GameUi, RichManAssets):
         :return:
         """
         self._enter_sundry()
-        self.ui_click(self.I_SIDE_SURE_SPECIAL, self.I_SIDE_CHECK_SPECIAL)
+        self.ui_click(self.I_SIDE_SURE_SPECIAL, self.I_SIDE_CHECK_SPECIAL, timeout=15)
 
     def _enter_honor(self):
         """
@@ -58,7 +58,7 @@ class MallNavbar(GameUi, RichManAssets):
         :return:
         """
         self._enter_sundry()
-        self.ui_click(self.I_SIDE_SUER_HONOR, self.I_SIDE_CHECK_HONOR)
+        self.ui_click(self.I_SIDE_SUER_HONOR, self.I_SIDE_CHECK_HONOR, timeout=15)
 
     def _enter_friendship(self):
         """
@@ -66,7 +66,7 @@ class MallNavbar(GameUi, RichManAssets):
         :return:
         """
         self._enter_sundry()
-        self.ui_click(self.I_SIDE_SURE_FRIENDS, self.I_SIDE_CHECK_FRIENDS)
+        self.ui_click(self.I_SIDE_SURE_FRIENDS, self.I_SIDE_CHECK_FRIENDS, timeout=15)
 
     def _enter_medal(self):
         """
@@ -82,7 +82,15 @@ class MallNavbar(GameUi, RichManAssets):
         :return:
         """
         self._enter_sundry()
-        self.ui_click(self.I_SIDE_SURE_CHARISMA, self.I_SIDE_CHECK_CHARISMA)
+        self.ui_click(self.I_SIDE_SURE_CHARISMA, self.I_SIDE_CHECK_CHARISMA, timeout=15)
+
+    def resolve_mall_resource_ocr(self, icon_asset, fallback_ocr=None):
+        """定位商城顶部货币图标构造动态 OCR，失败时回退到固定位置 OCR。"""
+        ocr = icon_asset.build_mall_resource_ocr(self.device.image)
+        if ocr is not None:
+            return ocr
+        logger.warning(f'Dynamic mall resource icon {getattr(icon_asset, "name", icon_asset)} not found, using fallback OCR')
+        return fallback_ocr
 
     def back_mall(self):
         """
