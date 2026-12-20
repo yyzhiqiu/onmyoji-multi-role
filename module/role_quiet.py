@@ -239,6 +239,28 @@ def save_windows(pid: str, windows, db=None) -> list[dict]:
     return normalized
 
 
+def merge_windows(existing, incoming) -> list[dict]:
+    """保留目标角色已有规则，仅追加 (scope, task, start, end) 不重复的新规则。"""
+    base = parse_stored_windows(existing)
+    additions = normalize_windows(incoming)
+    seen = {
+        (w.get('scope') or 'role', w.get('task') or '', w.get('start') or '', w.get('end') or '')
+        for w in base
+    }
+    merged = [dict(w) for w in base]
+    for w in additions:
+        key = (w.get('scope') or 'role', w.get('task') or '', w.get('start') or '', w.get('end') or '')
+        if key in seen:
+            continue
+        if len(merged) >= MAX_WINDOWS_PER_ROLE:
+            break
+        copied = dict(w)
+        copied['id'] = 'qw_' + uuid.uuid4().hex[:8]
+        seen.add(key)
+        merged.append(copied)
+    return merged
+
+
 def effective_windows_by_role(rows: Iterable[dict], stored_map: dict[str, list[dict]] | None = None) -> dict[str, list[dict]]:
     """为每个角色展开生效窗口：包含自身规则 + 同账号其他角色勾选了 same_account 的角色级规则。"""
     row_list = list(rows)

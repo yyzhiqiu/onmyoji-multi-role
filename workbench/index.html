@@ -270,8 +270,9 @@
   .role-inline{font-size:12px;font-weight:600;white-space:nowrap;flex:none}
   .role-inline.run{color:var(--green)}
   .role-inline.warn{color:var(--amber);font-weight:500}
-  .role-inline.quiet{color:var(--ink2);font-weight:600;display:inline-flex;align-items:center;gap:3px}
-  .role-inline.quiet-cfg{color:var(--ink3);font-weight:500;font-size:11.5px;display:inline-flex;align-items:center;gap:3px;min-width:0;overflow:hidden;text-overflow:ellipsis;flex-shrink:1}
+  .role-inline.quiet{color:var(--ink2);font-weight:600;display:inline-flex;align-items:center;gap:3px;cursor:pointer;border-radius:5px;padding:1px 4px;margin:-1px -4px}
+  .role-inline.quiet-cfg{color:var(--ink3);font-weight:500;font-size:11.5px;display:inline-flex;align-items:center;gap:3px;min-width:0;overflow:hidden;text-overflow:ellipsis;flex-shrink:1;cursor:pointer;border-radius:5px;padding:1px 4px;margin:-1px -4px}
+  .role-inline.quiet:active,.role-inline.quiet-cfg:active{background:var(--subrail)}
   .role-inline svg{flex:none;opacity:.85}
   .role-main .sb{font-size:12px;color:var(--ink3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:flex;align-items:center;gap:5px;padding-left:15px}
   .role-main .sb .sb-id{min-width:0;overflow:hidden;text-overflow:ellipsis}
@@ -1839,11 +1840,11 @@ function renderRoles(){
         }else if(r.cooldown){
           inlineBadge='<span class="role-inline warn">冷却至 '+esc(r.cooldown)+'</span>';
         }else if(r.enabled&&r.quiet_until_hm){
-          inlineBadge='<span class="role-inline quiet num" title="当前处于免打扰时段">'+moonSvg(11)+'免打扰至 '+esc(r.quiet_until_hm)+'</span>';
+          inlineBadge='<span class="role-inline quiet num" role="button" data-quiet-open="'+esc(r.id)+'" title="当前处于免打扰时段，点击管理">'+moonSvg(11)+'免打扰至 '+esc(r.quiet_until_hm)+'</span>';
         }else{
           var qHint=roleQuietHomeHint(r);
           if(qHint){
-            inlineBadge='<span class="role-inline quiet-cfg num" title="'+esc(qHint.title)+'">'+moonSvg(11)+esc(qHint.text)+'</span>';
+            inlineBadge='<span class="role-inline quiet-cfg num" role="button" data-quiet-open="'+esc(r.id)+'" title="'+esc(qHint.title)+'（点击管理）">'+moonSvg(11)+esc(qHint.text)+'</span>';
           }
         }
         var nextHint=(r.enabled&&!r.running&&!r.problem&&!r.auth_expired)?roleNextHint(r.id):null;
@@ -2349,11 +2350,22 @@ async function restoreRole(pid){
   }
 }
 
-/* ---------- rename modal ---------- */
+/* ---------- rename modal & shared sheet overlay helpers ---------- */
 var renamePid=null;
+function hasOpenSheet(includeShot){
+  var ids=["checkSheet","reauthSheet","copySheet","quietSheet","renameModal","logSheet"];
+  for(var i=0;i<ids.length;i++){
+    var el=$(ids[i]);
+    if(el&&el.classList.contains("show"))return true;
+  }
+  if(includeShot){
+    var sf=$("shotFull");
+    if(sf&&sf.classList.contains("show"))return true;
+  }
+  return false;
+}
 function updateOverlay(){
-  var show=$("checkSheet").classList.contains("show")||$("reauthSheet").classList.contains("show")||$("copySheet").classList.contains("show")||$("renameModal").classList.contains("show")||$("logSheet").classList.contains("show");
-  $("overlay").classList.toggle("show",show);
+  $("overlay").classList.toggle("show",hasOpenSheet(false));
 }
 function openRename(pid){
   var r=roleById(pid); if(!r)return;
@@ -2947,6 +2959,7 @@ var quietCtx={
   draftEnd:"23:00",
   draftSameAcct:true,
   draftLabel:"",
+  draftDirty:false,
   syncOpen:false,
   syncTargets:{}
 };
@@ -3013,8 +3026,8 @@ function quietAvailableTasks(){
   });
   return out;
 }
-function openQuietSheet(preselectTask){
-  var r=rvState.role||roleById(rvState.pid);
+function openQuietSheet(preselectTask,targetPid){
+  var r=targetPid?roleById(targetPid):(rvState.role||roleById(rvState.pid));
   if(!r){toast("未找到当前角色");return}
   closeRvRoleMenu();
   quietCtx.pid=r.id;
@@ -3027,12 +3040,15 @@ function openQuietSheet(preselectTask){
     quietCtx.draftEnd="07:00";
     quietCtx.draftSameAcct=false;
     quietCtx.draftLabel=preselectTask==="KekkaiUtilize"?"后半夜不寄养":"";
+    var hasTaskRule=quietCtx.windows.some(function(w){return w.scope==="task"&&w.task===preselectTask});
+    quietCtx.draftDirty=!hasTaskRule;
   }else{
     quietCtx.draftScope="role";
     quietCtx.draftStart="20:00";
     quietCtx.draftEnd="23:00";
     quietCtx.draftSameAcct=true;
     quietCtx.draftLabel="";
+    quietCtx.draftDirty=false;
   }
   quietCtx.syncOpen=false;
   quietCtx.syncTargets={};
@@ -3045,7 +3061,7 @@ function closeQuietSheet(){
   var s=$("quietSheet");
   if(!s||!s.classList.contains("show"))return;
   s.classList.remove("show");
-  $("overlay").classList.remove("show");
+  updateOverlay();
   setTimeout(function(){s.hidden=true},280);
 }
 function quietAddRule(rule){
@@ -3122,7 +3138,7 @@ function renderQuietSheet(){
   if(others.length){
     var selCnt=Object.keys(quietCtx.syncTargets).filter(function(k){return quietCtx.syncTargets[k]}).length;
     html+='<div class="quiet-sync-box">'
-      +'<button type="button" class="quiet-sync-tog" id="qtSyncTog">'+(quietCtx.syncOpen?"收起":"保存时同步到其他角色")+(selCnt?("（已选 "+selCnt+"）"):"")+'</button>'
+      +'<button type="button" class="quiet-sync-tog" id="qtSyncTog">'+(quietCtx.syncOpen?"收起":"保存时追加同步到其他角色（不覆盖对方已有规则）")+(selCnt?("（已选 "+selCnt+"）"):"")+'</button>'
       +(quietCtx.syncOpen?('<div class="quiet-sync-list">'+others.map(function(o){
         var ck=!!quietCtx.syncTargets[o.id];
         return '<label class="quiet-sync-chip'+(ck?" checked":"")+'"><input type="checkbox" data-q-sync="'+esc(o.id)+'" '+(ck?"checked":"")+' /><span>'+esc(o.name)+'</span></label>';
@@ -3148,21 +3164,22 @@ function renderQuietSheet(){
   acts.append(saveBtn,cancelBtn);
 
   $("qtPresetFoster").onclick=function(){
-    if(quietAddRule({scope:"task",task:"KekkaiUtilize",start:"01:00",end:"07:00",same_account:false,label:"后半夜不寄养"}))renderQuietSheet();
+    if(quietAddRule({scope:"task",task:"KekkaiUtilize",start:"01:00",end:"07:00",same_account:false,label:"后半夜不寄养"})){quietCtx.draftDirty=false;renderQuietSheet()}
   };
   $("qtPresetEvening").onclick=function(){
-    if(quietAddRule({scope:"role",task:"",start:"20:00",end:"23:00",same_account:true,label:"晚间手动玩"}))renderQuietSheet();
+    if(quietAddRule({scope:"role",task:"",start:"20:00",end:"23:00",same_account:true,label:"晚间手动玩"})){quietCtx.draftDirty=false;renderQuietSheet()}
   };
   $("qtScopeSel").onchange=function(){
     quietCtx.draftScope=this.value;
     quietCtx.draftSameAcct=this.value==="role";
+    quietCtx.draftDirty=true;
     renderQuietSheet();
   };
-  $("qtStart").onchange=function(){quietCtx.draftStart=this.value};
-  $("qtEnd").onchange=function(){quietCtx.draftEnd=this.value};
-  $("qtLabel").oninput=function(){quietCtx.draftLabel=this.value};
+  $("qtStart").onchange=function(){quietCtx.draftStart=this.value;quietCtx.draftDirty=true};
+  $("qtEnd").onchange=function(){quietCtx.draftEnd=this.value;quietCtx.draftDirty=true};
+  $("qtLabel").oninput=function(){quietCtx.draftLabel=this.value;quietCtx.draftDirty=true};
   var sameCb=$("qtSameAcct");
-  if(sameCb)sameCb.onchange=function(){quietCtx.draftSameAcct=this.checked};
+  if(sameCb)sameCb.onchange=function(){quietCtx.draftSameAcct=this.checked;quietCtx.draftDirty=true};
   $("qtAddBtn").onclick=function(){
     var st=($("qtStart").value||"").trim(), ed=($("qtEnd").value||"").trim();
     if(!st||!ed){$("quietError").textContent="请选择完整的开始和结束时间";$("quietError").hidden=false;return}
@@ -3176,7 +3193,7 @@ function renderQuietSheet(){
       same_account:!isTask&&!!quietCtx.draftSameAcct,
       label:($("qtLabel").value||"").trim().slice(0,24)
     });
-    if(ok){quietCtx.draftLabel="";renderQuietSheet()}
+    if(ok){quietCtx.draftLabel="";quietCtx.draftDirty=false;renderQuietSheet()}
   };
   $all("#quietBody [data-q-toggle]").forEach(function(btn){
     btn.onclick=function(){
@@ -3199,6 +3216,30 @@ function renderQuietSheet(){
 }
 async function submitQuietSheet(){
   if(quietCtx.busy)return;
+  if(quietCtx.draftDirty){
+    var st=(($("qtStart")&&$("qtStart").value)||quietCtx.draftStart||"").trim();
+    var ed=(($("qtEnd")&&$("qtEnd").value)||quietCtx.draftEnd||"").trim();
+    var lbl=(($("qtLabel")&&$("qtLabel").value)||quietCtx.draftLabel||"").trim().slice(0,24);
+    if(!st||!ed){$("quietError").textContent="请选择完整的开始和结束时间";$("quietError").hidden=false;return}
+    if(st===ed){$("quietError").textContent="开始时间和结束时间不能相同";$("quietError").hidden=false;return}
+    var isTask=quietCtx.draftScope.indexOf("task:")===0;
+    var draftRule={
+      scope:isTask?"task":"role",
+      task:isTask?quietCtx.draftScope.slice(5):"",
+      start:st,
+      end:ed,
+      same_account:!isTask&&!!quietCtx.draftSameAcct,
+      label:lbl
+    };
+    var dup=quietCtx.windows.some(function(w){
+      return w.scope===draftRule.scope&&w.task===draftRule.task&&w.start===draftRule.start&&w.end===draftRule.end;
+    });
+    if(!dup){
+      if(quietCtx.windows.length>=20){$("quietError").textContent="单个角色最多配置 20 条时段";$("quietError").hidden=false;return}
+      quietCtx.windows.push(Object.assign({id:"qw_"+Math.random().toString(16).slice(2,10),enabled:true},draftRule));
+    }
+    quietCtx.draftDirty=false;
+  }
   var targets=Object.keys(quietCtx.syncTargets).filter(function(k){return quietCtx.syncTargets[k]});
   quietCtx.busy=true;
   renderQuietSheet();
@@ -3209,8 +3250,15 @@ async function submitQuietSheet(){
       copy_to_pids:targets
     });
     closeQuietSheet();
-    toast(targets.length?("已保存并同步免打扰时段给 "+targets.length+" 个角色"):"已保存免打扰时段");
-    await Promise.all([loadCatalog(),loadBoard()]);
+    toast(targets.length?("已保存并追加同步免打扰时段给 "+targets.length+" 个角色"):"已保存免打扰时段");
+    var refreshList=[loadCatalog(),loadBoard()];
+    var rvOpenPid=rvState.pid;
+    if(rvOpenPid){
+      refreshList.push(fetchJSON("/rp/"+encodeURIComponent(rvOpenPid)+"/tasks_summary").then(function(sum){
+        if(rvState.pid===rvOpenPid){rvState.summary=sum;rvState.summaryPid=rvOpenPid}
+      }).catch(function(){}));
+    }
+    await Promise.all(refreshList);
     if(rvState.pid){
       rvState.role=roleById(rvState.pid)||rvState.role;
       renderRvHero();
@@ -3242,7 +3290,7 @@ $("shotFull").addEventListener("click",function(e){if(e.target===$("shotFull"))$
 document.addEventListener("keydown",function(e){
   var tag=(e.target&&e.target.tagName)||"";
   var inEdit=tag==="INPUT"||tag==="TEXTAREA"||tag==="SELECT"||(e.target&&e.target.isContentEditable);
-  var modalOpen=$("shotFull").classList.contains("show")||$("quietSheet").classList.contains("show")||$("copySheet").classList.contains("show")||$("reauthSheet").classList.contains("show")||$("checkSheet").classList.contains("show")||$("logSheet").classList.contains("show")||$("renameModal").classList.contains("show");
+  var modalOpen=hasOpenSheet(true);
   if(e.key==="Escape"){
     if($("shotFull").classList.contains("show"))$("shotFull").classList.remove("show");
     else if($("quietSheet").classList.contains("show"))closeQuietSheet();
@@ -3328,6 +3376,13 @@ document.addEventListener("click",function(e){
   if(ra){
     e.stopPropagation();
     openReauthSheet(roleById(ra.getAttribute("data-reauth")),true);
+    return;
+  }
+
+  var qo=e.target.closest("[data-quiet-open]");
+  if(qo){
+    e.stopPropagation();
+    openQuietSheet(null,qo.getAttribute("data-quiet-open"));
     return;
   }
 
@@ -3567,7 +3622,7 @@ if("IntersectionObserver" in window){
   function canSwipe(e){
     if(e.touches.length!==1||state.managing||drag)return false;
     if($("picker").hidden)return false;
-    if($("checkSheet").classList.contains("show")||$("reauthSheet").classList.contains("show")||$("renameModal").classList.contains("show")||$("shotFull").classList.contains("show"))return false;
+    if(hasOpenSheet(true))return false;
     if($("filterMenu").classList.contains("show"))return false;
     if(e.target.closest("iframe,input,textarea,.handle,.switch,.sheet-tabs"))return false;
     return true;
@@ -3645,7 +3700,7 @@ if("IntersectionObserver" in window){
   function eligible(e){
     if(refreshing||drag||swipeLockX)return false;
     if($("picker").hidden)return false;
-    if($("checkSheet").classList.contains("show")||$("reauthSheet").classList.contains("show")||$("renameModal").classList.contains("show")||$("shotFull").classList.contains("show"))return false;
+    if(hasOpenSheet(true))return false;
     if(window.scrollY>0)return false;
     if(e.target.closest("iframe,.events,.filter-menu,input,textarea,.handle"))return false;
     return true;
@@ -3856,7 +3911,8 @@ function rvSummaryStats(){
         schedTotal++;
         if(info.enable){
           schedOn++;
-          var sec=parseShanghaiSec(info.next_run);
+          var effRun=info.effective_next_run||info.next_run;
+          var sec=parseShanghaiSec(effRun);
           var rankSec=sec===null?Infinity:sec;
           if(rankSec<nextSec||(nextTask===null)){nextSec=rankSec;nextTask=t}
         }
@@ -3953,11 +4009,12 @@ function renderRvHero(){
   var np=$("rvNextPlan");
   if(st.nextTask){
     var info=rvState.summary.tasks[st.nextTask];
-    var due=rvFmtDue(info.next_run,true);
+    var effNext=info.effective_next_run||info.next_run;
+    var due=rvFmtDue(effNext,true);
     np.hidden=false;
     np.setAttribute("data-rv-next-task",st.nextTask);
     $("rvNextTime").textContent=due.cls==="due"?"已到点":fmtPlanTime(st.nextSec||rvServerNowSec(),rvServerNowSec());
-    $("rvNextName").textContent="· "+rvTr(st.nextTask,st.nextTask);
+    $("rvNextName").textContent="· "+rvTr(st.nextTask,st.nextTask)+(info.effective_next_run?" (顺延)":"");
   }else{
     np.hidden=true;
   }
@@ -3966,12 +4023,16 @@ function rvTaskRowHtml(t,info,q,opts){
   opts=opts||{};
   var zh=rvTr(t,t);
   var showCmd=zh!==t&&(q.length>0||!!opts.showCmd);
-  var due=info.has_scheduler?rvFmtDue(info.next_run,info.enable):{text:"通用参数配置",cls:"",sec:null};
+  var effNext=info.effective_next_run||info.next_run;
+  var due=info.has_scheduler?rvFmtDue(effNext,info.enable):{text:"通用参数配置",cls:"",sec:null};
+  var isQuietDef=!!(info.has_scheduler&&info.enable&&info.effective_next_run);
+  if(isQuietDef&&due.cls==="due")due.cls="on";
   var stateCls=info.has_scheduler?(info.enable?(due.cls==="due"?"is-due":"is-on"):"off"):"base";
-  var subAttr=(info.has_scheduler&&info.enable&&due.sec!==null)
+  var subAttr=(info.has_scheduler&&info.enable&&!isQuietDef&&due.sec!==null)
     ?(' data-rv-due="'+due.sec+'" data-rv-cls-on="rv-t-sub on num" data-rv-cls-due="rv-t-sub due num"')
     :"";
-  var subHtml='<span class="rv-t-sub '+due.cls+(info.has_scheduler?" num":"")+'"'+subAttr+'>'+esc(due.text)+'</span>';
+  var subTxt=due.text+(isQuietDef?(" · 禁跑顺延"+(info.quiet_label?("("+info.quiet_label+")"):"")):"");
+  var subHtml='<span class="rv-t-sub '+due.cls+(info.has_scheduler?" num":"")+'"'+subAttr+'>'+esc(subTxt)+'</span>';
   var qOwn=quietTaskOwnText(rvState.role,t);
   var ruleText=[info.summary||"",qOwn?("禁跑 "+qOwn):""].filter(Boolean).join(" · ");
   var ruleHtml=ruleText?('<span class="rv-t-rule">'+esc(ruleText)+'</span>'):"";

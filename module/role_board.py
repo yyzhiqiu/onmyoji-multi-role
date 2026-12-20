@@ -205,6 +205,49 @@ def overview(pid="", errors=False):
         logs=[dict(x) for x in db.execute(sql+" ORDER BY id DESC LIMIT 60",args)]
     enabled_pids = {r["id"] for r in rows if r["enabled"]}
     eff_windows = role_quiet.effective_windows_by_role([dict(r) for r in rows], role_quiet.load_windows_map())
+    # 实时叠加最新免打扰规则，消除后台看板 5s 发布节流导致的短暂延迟。
+    now_dt = datetime.now(TZ)
+    live_quiet = []
+    live_quiet_pids = set()
+    for r in rows:
+        if not r["enabled"] or r["running"] or r["problem"]:
+            continue
+        q_until, q_label = role_quiet.active_quiet_until(now_dt, eff_windows.get(r["id"], []), task=None)
+        if q_until:
+            live_quiet_pids.add(r["id"])
+            live_quiet.append({"pid": r["id"], "reason": q_label or "免打扰时段", "until": int(q_until.timestamp())})
+    plan["quiet"] = live_quiet
+    new_ready = []
+    new_waiting = []
+    for item in plan.get("ready", []):
+        if item["pid"] in live_quiet_pids:
+            continue
+        due_dt = datetime.fromtimestamp(item["due"], TZ)
+        eff_dt, q_def, q_label = role_quiet.project_task_due(due_dt, now_dt, eff_windows.get(item["pid"], []), item["task"])
+        if q_def:
+            updated = {k: v for k, v in item.items() if k != "behind"}
+            updated["due"] = int(eff_dt.timestamp())
+            updated["quiet_until"] = int(eff_dt.timestamp())
+            updated["quiet_label"] = q_label
+            new_waiting.append(updated)
+        else:
+            new_ready.append(item)
+    for item in plan.get("waiting", []):
+        if item["pid"] in live_quiet_pids:
+            continue
+        due_dt = datetime.fromtimestamp(item["due"], TZ)
+        eff_dt, q_def, q_label = role_quiet.project_task_due(due_dt, now_dt, eff_windows.get(item["pid"], []), item["task"])
+        updated = dict(item)
+        if q_def:
+            updated["due"] = int(eff_dt.timestamp())
+            updated["quiet_until"] = int(eff_dt.timestamp())
+            updated["quiet_label"] = q_label
+        else:
+            updated.pop("quiet_until", None)
+            updated.pop("quiet_label", None)
+        new_waiting.append(updated)
+    plan["ready"] = new_ready
+    plan["waiting"] = sorted(new_waiting, key=lambda e: e["due"])
     nxt = next_upcoming(names, enabled_pids, eff_windows)
     for item in [*plan["ready"],*plan["waiting"],*logs]+([live] if live else [])+([nxt] if nxt else []):
         item["task_name"]=dictionary.get(item["task"],item["task"])

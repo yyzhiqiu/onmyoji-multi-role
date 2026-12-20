@@ -206,6 +206,15 @@ def tasks_summary(pid:str):
     menu={cat:list(tasks) for cat,tasks in cfg.gui_menu_list.items() if cat!='Overview' and tasks}
     summary_fn=getattr(profiles,'read_task_summaries',None) or getattr(profiles,'read_kekkai_summaries',None)
     task_sums=summary_fn(pid) if summary_fn else {}
+    role_wins=[]
+    try:
+        from module import role_quiet
+        rows=profiles.available()
+        eff_map=role_quiet.effective_windows_by_role(rows,role_quiet.load_windows_map())
+        role_wins=eff_map.get(pid,[])
+    except Exception:
+        role_wins=[]
+    now_local=datetime.now()
     tasks={}
     for task_list in menu.values():
         for task in task_list:
@@ -225,6 +234,16 @@ def tasks_summary(pid:str):
                     'next_run':next_run_str,
                     'priority':int(priority_val) if priority_val is not None else None,
                 }
+                if entry['enable'] and next_run_str and role_wins:
+                    try:
+                        from module import role_quiet
+                        dt=datetime.fromisoformat(next_run_str)
+                        eff_dt,q_def,q_label=role_quiet.project_task_due(dt,now_local,role_wins,task)
+                        if q_def:
+                            entry['effective_next_run']=eff_dt.strftime('%Y-%m-%d %H:%M:%S')
+                            entry['quiet_label']=q_label
+                    except Exception:
+                        pass
             else:
                 entry={'has_scheduler':False,'enable':None,'next_run':'','priority':None}
             if task in task_sums and task_sums[task][1]:

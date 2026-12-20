@@ -195,11 +195,13 @@ def manage(pid, action, name=None, quiet_windows=None, copy_to_pids=None):
             raise ValueError('角色在回收站，请先恢复')
         if action == 'set_quiet':
             from module import role_quiet
+            stored_map = role_quiet.load_windows_map(db=db) if target_pids else {}
             role_quiet.save_windows(pid, normalized_quiet, db=db)
             for tp in target_pids:
                 trow = db.execute(ROLE_ROWS + " WHERE w.id=?", (tp,)).fetchone()
                 if trow and not trow['archived_at']:
-                    role_quiet.save_windows(tp, normalized_quiet, db=db)
+                    merged = role_quiet.merge_windows(stored_map.get(tp, []), normalized_quiet)
+                    role_quiet.save_windows(tp, merged, db=db)
             return
         if action == 'rename':
             db.execute("""INSERT INTO role_preferences(a,zone,manual_name,ocr_at_edit) VALUES(?,?,?,?)

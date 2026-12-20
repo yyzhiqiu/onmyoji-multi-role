@@ -209,7 +209,7 @@ class GeneralBattle(BattleWait, GeneralBuff):
             if win:
                 # 点击赢了
                 action_click = random.choice([self.C_WIN_1, self.C_WIN_2, self.C_WIN_3])
-                if self.appear_then_click(self.I_WIN, action=action_click, interval=0.5):
+                if self.appear_then_click(self.I_WIN, action=action_click, interval=1.2):
                     continue
                 if not self.appear(self.I_WIN):
                     break

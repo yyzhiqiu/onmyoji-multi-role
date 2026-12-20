@@ -266,6 +266,70 @@ class TestRoleQuietSchedulerIntegration(unittest.TestCase):
                 self.assertEqual(len(plan["quiet"]), 1)
                 self.assertEqual(plan["quiet"][0]["pid"], pid2)
                 self.assertEqual(plan["quiet"][0]["reason"], "夜休")
+
+                # Syncing pid1's new rule to pid2 must MERGE-APPEND and preserve pid2's own "夜休" rule
+                role_profiles.manage(
+                    pid1,
+                    "set_quiet",
+                    quiet_windows=[
+                        {"scope": "task", "task": "KekkaiUtilize", "start": "01:00", "end": "07:00", "label": "后半夜不寄养"},
+                        {"scope": "task", "task": "Delegation", "start": "03:00", "end": "06:00", "label": "夜停委派"},
+                    ],
+                    copy_to_pids=[pid2],
+                )
+                pid2_rules = role_quiet.load_windows_map().get(pid2, [])
+                pid2_keys = {(w["scope"], w["task"], w["start"], w["end"]) for w in pid2_rules}
+                self.assertIn(("role", "", "02:00", "04:00"), pid2_keys)
+                self.assertIn(("task", "KekkaiUtilize", "01:00", "07:00"), pid2_keys)
+                self.assertIn(("task", "Delegation", "03:00", "06:00"), pid2_keys)
+                self.assertEqual(len(pid2_rules), 3)
+
+                # role_board.overview() must live-project quiet roles and deferred ready tasks even from a stale board_plan
+                from module import role_board
+                orig_tr = role_board.translations
+                orig_dt = role_board.datetime
+                role_board.translations = lambda: {"KekkaiUtilize": "结界蹭卡", "AreaBoss": "地域鬼王"}
+
+                class _FixedDT(datetime):
+                    @classmethod
+                    def now(cls, tz=None):
+                        return datetime(2026, 12, 17, 2, 30, tzinfo=tz)
+
+                role_board.datetime = _FixedDT
+                try:
+                    with role_store.database() as db:
+                        db.execute("""CREATE TABLE IF NOT EXISTS schedule_events(
+                            id INTEGER PRIMARY KEY, at INTEGER NOT NULL, pid TEXT NOT NULL,
+                            task TEXT NOT NULL, phase TEXT NOT NULL, level TEXT NOT NULL, detail TEXT NOT NULL)""")
+                        stale_due = int(datetime(2026, 12, 17, 2, 20, tzinfo=role_board.TZ).timestamp())
+                        stale_plan = {
+                            "at": stale_due,
+                            "ready": [
+                                {"pid": pid1, "task": "KekkaiUtilize", "due": stale_due},
+                                {"pid": pid2, "task": "AreaBoss", "due": stale_due},
+                            ],
+                            "waiting": [],
+                            "blocked": [],
+                            "quiet": [],
+                            "idle": [],
+                        }
+                        db.execute("INSERT OR REPLACE INTO meta(k,v) VALUES('board_plan', ?)", (json.dumps(stale_plan),))
+                    ov = role_board.overview()
+                    self.assertEqual(ov["ready"], [])
+                    self.assertEqual(len(ov["quiet"]), 1)
+                    self.assertEqual(ov["quiet"][0]["pid"], pid2)
+                    self.assertEqual(ov["quiet"][0]["reason"], "夜休")
+                    self.assertEqual(len(ov["waiting"]), 1)
+                    self.assertEqual(ov["waiting"][0]["pid"], pid1)
+                    self.assertEqual(ov["waiting"][0]["task"], "KekkaiUtilize")
+                    self.assertEqual(ov["waiting"][0]["quiet_label"], "后半夜不寄养")
+                    self.assertEqual(
+                        ov["waiting"][0]["due"],
+                        int(datetime(2026, 12, 17, 7, 0, tzinfo=role_board.TZ).timestamp()),
+                    )
+                finally:
+                    role_board.translations = orig_tr
+                    role_board.datetime = orig_dt
             finally:
                 role_store.D = orig_d
                 role_profiles.D = orig_pd
@@ -276,9 +340,33 @@ class TestRoleQuietSchedulerIntegration(unittest.TestCase):
                     else:
                         sys.modules[k] = v
 
+    def test_merge_windows_preserves_existing_and_deduplicates(self):
+        existing = [
+            {"scope": "role", "start": "20:00", "end": "22:00", "label": "大号手动玩"},
+        ]
+        incoming = [
+            {"scope": "role", "start": "20:00", "end": "22:00", "label": "重复规则"},
+            {"scope": "task", "task": "KekkaiUtilize", "start": "01:00", "end": "07:00", "label": "后半夜不寄养"},
+        ]
+        merged = role_quiet.merge_windows(existing, incoming)
+        self.assertEqual(len(merged), 2)
+        self.assertEqual(merged[0]["label"], "大号手动玩")
+        self.assertEqual(merged[1]["task"], "KekkaiUtilize")
+
     def test_workbench_html_contains_quiet_sheet_controls(self):
         html = (ROOT / "workbench" / "index.html").read_text(encoding="utf-8")
-        for token in ("quietSheet", "rvQuietBtn", "rvTaskQuietBtn", "set_quiet", "qtPresetFoster", "qtPresetEvening"):
+        for token in (
+            "quietSheet",
+            "rvQuietBtn",
+            "rvTaskQuietBtn",
+            "set_quiet",
+            "qtPresetFoster",
+            "qtPresetEvening",
+            "hasOpenSheet",
+            "data-quiet-open",
+            "draftDirty",
+            "effective_next_run",
+        ):
             self.assertIn(token, html)
 
 
