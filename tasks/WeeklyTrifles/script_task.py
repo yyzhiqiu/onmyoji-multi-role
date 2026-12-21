@@ -145,6 +145,14 @@ class ScriptTask(GameUi, WeeklyTriflesAssets):
         logger.hr('Touch fish finished')
         self.goto_page(page_main)
 
+    def _dismiss_collection_popup(self) -> bool:
+        """关闭图鉴内偶发的「下载插画 / 取消」弹窗。"""
+        cancel_btn = getattr(self, 'I_UI_CANCEL_SAMLL', None)
+        if cancel_btn is not None and self.appear_then_click(cancel_btn, interval=1.5):
+            logger.info('Dismissed collection popup (cancel)')
+            return True
+        return False
+
     def _share_collect(self) -> str:
         """
         图鉴分享
@@ -152,7 +160,7 @@ class ScriptTask(GameUi, WeeklyTriflesAssets):
         """
         logger.hr('Share collect')
         self.goto_page(page_collection)
-        # 一路进去（先判 I_WT_LOGO -> 再判 I_WT_SHARE -> 最后点 I_WT_SHIKIAGMI，避免加载期连点）
+        # 一路进去（先判 I_WT_LOGO -> 关「下载插画」弹窗 -> 再判 I_WT_SHARE -> 最后点 I_WT_SHIKIAGMI）
         enter_timer = Timer(25).start()
         while 1:
             self.screenshot()
@@ -160,8 +168,11 @@ class ScriptTask(GameUi, WeeklyTriflesAssets):
                 break
             if enter_timer.reached():
                 logger.warning('Enter share collect timeout')
+                self._dismiss_collection_popup()
                 self.goto_page(page_main)
                 return '图鉴超时'
+            if self._dismiss_collection_popup():
+                continue
             if self.appear_then_click(self.I_WT_SHARE, interval=3):
                 continue
             if self.appear_then_click(self.I_WT_SHIKIAGMI, interval=3):

@@ -27,7 +27,7 @@ class Honor(Special):
 
         # 向下滑找到购买的物品
         mystery_bought, black_bought = False, False
-        max_swipes = 3
+        max_swipes = 8
         swipe_count = 0
         
         while 1:
@@ -45,17 +45,18 @@ class Honor(Special):
             if (not con.mystery_amulet or mystery_bought) and (not con.black_daruma_scrap or black_bought):
                 logger.info('All honor items processed')
                 break
-            # 如果滑动次数过多，避免无限循环
+            # 如果滑动次数过多，避免无限循环或触发 GameTooManyClickError
             if swipe_count >= max_swipes:
+                logger.info('Honor shop swipe limit reached')
                 break
             # 如果滑动到底了
             if self.appear(self.I_SP_SWIPE_CHECK):
                 break
 
-            # 向下滑动寻找商品
-            if self.swipe(self.S_SP_DOWN, interval=2):
-                swipe_count += 1
-                time.sleep(2)
+            # 向下滑动寻找商品（BaseTask.swipe 返回 None，必须无条件计数和等待）
+            self.swipe(self.S_SP_DOWN, interval=2)
+            swipe_count += 1
+            time.sleep(1.2)
         if notes is not None:
             notes.append(f'荣誉买{bought}项' if bought else '荣誉已巡检')
 

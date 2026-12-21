@@ -58,9 +58,9 @@ class Special(Buy, MallNavbar):
                 logger.info('Swipe to bottom')
                 break
 
-            if self.swipe(self.S_SP_DOWN, interval=2):
-                swipe_count += 1
-                time.sleep(2)
+            self.swipe(self.S_SP_DOWN, interval=2)
+            swipe_count += 1
+            time.sleep(1.2)
         if notes is not None:
             notes.append('特殊买御灵券' if totem_ok else '特殊已巡检')
 

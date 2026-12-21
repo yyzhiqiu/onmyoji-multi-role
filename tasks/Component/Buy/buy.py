@@ -46,6 +46,8 @@ class Buy(BaseTask, BuyAssets):
                 if self.click(start_click, interval=1):
                     continue
         confirm_timer = Timer(15).start()
+        clicked_confirm = False
+        gone_timer = None
         while 1:
             self.screenshot()
 
@@ -79,12 +81,31 @@ class Buy(BaseTask, BuyAssets):
                         continue
                 break
 
+            # 兼容「获得: XXX」白字叠加在「获得奖励」标题上的新版弹窗：
+            # 已点确认购买且确认弹窗已消失时，点击安全区收起奖励弹窗
+            if clicked_confirm and not self.appear(check_image):
+                if gone_timer is None:
+                    gone_timer = Timer(1.2).start()
+                elif gone_timer.reached():
+                    logger.info('Buy_one modal closed after confirm, dismissing reward overlay')
+                    self.click(random_click(), interval=0.5)
+                    time.sleep(0.6)
+                    self.screenshot()
+                    if self.appear(self.I_UI_REWARD, threshold=0.55):
+                        self.ui_reward_appear_click()
+                    logger.info('Get reward success')
+                    break
+                continue
+            else:
+                gone_timer = None
+
             if confirm_timer.reached():
                 logger.warning('Buy_one confirm/reward timeout')
                 self._buy_cancel(check_image)
                 return False
 
             if self.click(self.C_BUY_ONE, interval=2.8):
+                clicked_confirm = True
                 continue
 
         return True
