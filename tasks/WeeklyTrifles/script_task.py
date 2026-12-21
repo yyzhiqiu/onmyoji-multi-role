@@ -45,13 +45,13 @@ class ScriptTask(GameUi, WeeklyTriflesAssets):
         self.set_next_run(task='WeeklyTrifles', success=True, finish=True)
         raise TaskEnd('WeeklyTrifles')
 
-    def click_share(self, wechat) -> bool:
+    def click_share(self, button, check_badge=None) -> bool:
         """
-        点击分享
-        :param wechat:
-        :return:
+        点击分享按钮（优先微博，无微信容器下不跳转外部应用也能完成每周分享）。
+        若传入 check_badge（如 I_WT_AB_JADE），当角标消失时即视为领取成功。
         """
-        wait_qr_timer = Timer(20).start()
+        wait_timer = Timer(12).start()
+        clicked = False
         while 1:
             self.screenshot()
             if self.ui_reward_appear_click():
@@ -59,10 +59,17 @@ class ScriptTask(GameUi, WeeklyTriflesAssets):
                 return True
             if self.appear(self.I_WT_QR_CODE):
                 break
-            if wait_qr_timer.reached():
-                logger.warning('Wait share QR code timeout')
+            if clicked and check_badge is not None and not self.appear(check_badge):
+                logger.info('Share weekly badge cleared after click')
+                return True
+            if wait_timer.reached():
+                if clicked and check_badge is None:
+                    logger.info('Share button clicked without QR popup (may already be obtained)')
+                    return False
+                logger.warning('Wait share reward/QR timeout')
                 return False
-            if self.appear_then_click(wechat, interval=2.5):
+            if self.appear_then_click(button, interval=3.5):
+                clicked = True
                 continue
         logger.info('Click share')
         get_timer = Timer(8).start()
@@ -70,6 +77,9 @@ class ScriptTask(GameUi, WeeklyTriflesAssets):
             self.screenshot()
             if self.ui_reward_appear_click():
                 logger.info('Get reward')
+                return True
+            if check_badge is not None and not self.appear(check_badge):
+                logger.info('Share weekly badge cleared')
                 return True
             if self.appear_then_click(
                 self.I_WT_QR_CODE, self.C_WT_WECHAT, interval=3.5
@@ -142,7 +152,7 @@ class ScriptTask(GameUi, WeeklyTriflesAssets):
         """
         logger.hr('Share collect')
         self.goto_page(page_collection)
-        # 一路进去
+        # 一路进去（先判 I_WT_LOGO -> 再判 I_WT_SHARE -> 最后点 I_WT_SHIKIAGMI，避免加载期连点）
         enter_timer = Timer(25).start()
         while 1:
             self.screenshot()
@@ -152,12 +162,14 @@ class ScriptTask(GameUi, WeeklyTriflesAssets):
                 logger.warning('Enter share collect timeout')
                 self.goto_page(page_main)
                 return '图鉴超时'
-            if self.appear_then_click(self.I_WT_SHIKIAGMI, interval=1):
+            if self.appear_then_click(self.I_WT_SHARE, interval=3):
                 continue
-            if self.appear_then_click(self.I_WT_SHARE, interval=1):
+            if self.appear_then_click(self.I_WT_SHIKIAGMI, interval=3):
                 continue
-        # 点击分享
-        got = self.click_share(self.I_WT_COLLECT_WECHAT)
+        # 点击分享（优先微博，无微信容器不触发「未安装相关应用」提示）
+        self.screenshot()
+        share_btn = self.I_WT_COLLECT_WEIBO if self.appear(self.I_WT_COLLECT_WEIBO) else self.I_WT_COLLECT_WECHAT
+        got = self.click_share(share_btn)
         # 返回
         back_timer = Timer(20).start()
         while 1:
@@ -172,7 +184,7 @@ class ScriptTask(GameUi, WeeklyTriflesAssets):
                 continue
             if self.appear_then_click(self.I_UI_BACK_YELLOW, interval=1):
                 continue
-        return '图鉴已领' if got else '图鉴已领过或未弹奖'
+        return '图鉴已领' if got else '图鉴已分享(无弹窗)'
 
     def _share_area_boss(self) -> str:
         """
@@ -209,7 +221,7 @@ class ScriptTask(GameUi, WeeklyTriflesAssets):
         enter_timer = Timer(25).start()
         while 1:
             self.screenshot()
-            if self.appear(self.I_WT_AB_WECHAT):
+            if self.appear(self.I_WT_AB_WEIBO) or self.appear(self.I_WT_AB_WECHAT):
                 break
             if self.appear(self.I_WT_NO_DAY):
                 not_battled = True
@@ -239,7 +251,8 @@ class ScriptTask(GameUi, WeeklyTriflesAssets):
             logger.warning('This week has been obtained')
             back_boss()
             return '地鬼本周已领'
-        got = self.click_share(self.I_WT_AB_WECHAT)
+        share_btn = self.I_WT_AB_WEIBO if self.appear(self.I_WT_AB_WEIBO) else self.I_WT_AB_WECHAT
+        got = self.click_share(share_btn, check_badge=self.I_WT_AB_JADE)
         back_boss()
         return '地鬼已领' if got else '地鬼未弹奖'
 
@@ -252,7 +265,7 @@ class ScriptTask(GameUi, WeeklyTriflesAssets):
         self.goto_page(page_secret_zones)
         # 一路进去
         valid = False
-        entered_se = False
+        enter_clicks = 0
         inside_no_share_timer = None
         enter_timer = Timer(25).start()
         while 1:
@@ -264,9 +277,10 @@ class ScriptTask(GameUi, WeeklyTriflesAssets):
                 logger.warning('Enter share secret timeout')
                 self.goto_page(page_main)
                 return '秘闻超时'
-            if not entered_se and not self.appear(self.I_UI_BACK_RED):
+            # 最多点 2 次「进入」（周一首次会弹「秘闻挑战开启」横幅，第 1 下关闭横幅），避免误点「挑战」开战
+            if enter_clicks < 2 and not self.appear(self.I_UI_BACK_RED):
                 if self.appear_then_click(self.I_WT_ENTER_SE, interval=3):
-                    entered_se = True
+                    enter_clicks += 1
                     continue
             if self.appear_then_click(self.I_WT_SE_SHARE, interval=5):
                 valid = True
@@ -280,8 +294,8 @@ class ScriptTask(GameUi, WeeklyTriflesAssets):
                 logger.warning('This week has not been obtained')
                 self.goto_page(page_main)
                 return '秘闻未打'
-            if entered_se and self.appear(self.I_UI_BACK_RED) and not valid:
-                # 已进入秘闻详情页（避免再误点「进入/挑战」开战），若新版 UI 无分享按钮则安全退回
+            if enter_clicks > 0 and (self.appear(self.I_UI_BACK_RED) or enter_clicks >= 2) and not valid:
+                # 已进入秘闻详情页或无分享按钮（避免再误点「进入/挑战」开战），安全退回
                 if inside_no_share_timer is None:
                     inside_no_share_timer = Timer(8).start()
                 elif inside_no_share_timer.reached():

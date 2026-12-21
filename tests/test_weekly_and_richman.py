@@ -188,10 +188,10 @@ class TestWeeklyTriflesHardening(unittest.TestCase):
     def _make_task(self, mod):
         t = mod.ScriptTask.__new__(mod.ScriptTask)
         for name in (
-            "I_WT_LOGO", "I_WT_SHIKIAGMI", "I_WT_SHARE", "I_WT_COLLECT_WECHAT",
+            "I_WT_LOGO", "I_WT_SHIKIAGMI", "I_WT_SHARE", "I_WT_COLLECT_WECHAT", "I_WT_COLLECT_WEIBO",
             "I_WT_QR_CODE", "C_WT_WECHAT", "I_UI_BACK_RED", "I_UI_BACK_YELLOW",
             "I_UI_BACK_BLUE", "I_CHECK_EXPLORATION", "I_WT_DAY_BATTLE", "I_WT_NO_DAY",
-            "C_WT_AB_CLICK", "I_WT_SHARE_AB", "I_WT_AB_WECHAT", "I_WT_AB_JADE",
+            "C_WT_AB_CLICK", "I_WT_SHARE_AB", "I_WT_AB_WECHAT", "I_WT_AB_WEIBO", "I_WT_AB_JADE",
             "I_WT_ENTER_SE", "I_WT_SE_SHARE", "I_WT_SE_WECHAT", "I_WT_SE_JADE",
             "I_WT_SE_RANK", "I_WT_OPEN_FOLD_WINDOW", "I_WT_FOLD_WINDOW",
         ):
@@ -284,7 +284,20 @@ class TestWeeklyTriflesHardening(unittest.TestCase):
     def test_click_share_times_out_cleanly(self):
         mod = self._load_wt()
         t = self._make_task(mod)
-        self.assertFalse(t.click_share("I_WT_COLLECT_WECHAT"))
+        self.assertFalse(t.click_share("I_WT_COLLECT_WEIBO"))
+
+    def test_click_share_returns_true_when_weekly_badge_clears(self):
+        mod = self._load_wt()
+        t = self._make_task(mod)
+        state = {"badge": True}
+        t.appear = lambda a: state["badge"] if a == "I_WT_AB_JADE" else False
+
+        def click_btn(btn, interval=0):
+            state["badge"] = False
+            return True
+
+        t.appear_then_click = click_btn
+        self.assertTrue(t.click_share("I_WT_AB_WEIBO", check_badge="I_WT_AB_JADE"))
 
 
 class TestRichManHardening(unittest.TestCase):
