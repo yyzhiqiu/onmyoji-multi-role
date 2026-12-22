@@ -7,10 +7,11 @@ import cv2
 from tasks.GameUi.assets import GameUiAssets
 
 # 取按钮内部，避开玩家头像、昵称、红点和动态背景。
-MARKERS = {"flower": (1068, 14), "activity": (1186, 150), "buff": (364, 38)}
+# 右上角使用固定的聊天按钮核心区（避开红点），避免花合战/活动头像换季变图。
+MARKERS = {"chat": (1203, 22), "activity": (1186, 150), "buff": (364, 38)}
 
 # 夜庭院（默认皮肤夜里样子：深蓝底、大月亮、灯笼）下顶部按钮的夜版模板，
-# 与白天模板同尺寸、同坐标裁出。文件名如 flower-night.png。
+# 与白天模板同尺寸、同坐标裁出。文件名如 chat-night.png。
 NIGHT_SUFFIX = "-night"
 # 平方差阈值：白天模板与夜版模板共用。平方差保留亮度差异，
 # 弹窗遮罩后的背景不应命中，夜版模板不放宽这一条。

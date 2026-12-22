@@ -5,7 +5,7 @@
 role_vision.kind() 认不出，判成 other。白天模板用平方差比对，
 夜里亮度一变就超阈值。
 
-修法：给三个顶部按钮各加一张夜版模板（flower-night.png 等，
+修法：给三个顶部按钮各加一张夜版模板（chat-night.png 等，
 与白天模板同尺寸、同坐标裁出），白天或夜版命中其一即算庭院。
 
 刻意不用的方案：改成 TM_CCOEFF_NORMED（亮度不敏感）虽然夜里能认，
@@ -105,6 +105,23 @@ class TestCourtyardHudNight(unittest.TestCase):
     def test_untouched_helpers(self):
         for name in ("town_landmarks", "courtyard_actions"):
             _func(self.tree, name)
+
+    def test_markers_avoid_volatile_flower_and_files_exist(self):
+        markers = None
+        for node in self.tree.body:
+            if isinstance(node, ast.Assign):
+                for target in node.targets:
+                    if isinstance(target, ast.Name) and target.id == "MARKERS":
+                        markers = ast.literal_eval(node.value)
+        self.assertIsInstance(markers, dict, "MARKERS dict must be defined")
+        self.assertNotIn("flower", markers, "MARKERS must not depend on seasonal flower icon")
+        for required in ("chat", "activity", "buff"):
+            self.assertIn(required, markers, f"MARKERS must include {required}")
+        tpl_dir = os.path.join(os.path.dirname(self.path), "page", "courtyard_hud")
+        for name in markers:
+            for suffix in ("", "-night"):
+                tpl_path = os.path.join(tpl_dir, f"{name}{suffix}.png")
+                self.assertTrue(os.path.isfile(tpl_path), f"missing template {tpl_path}")
 
 
 if __name__ == "__main__":
