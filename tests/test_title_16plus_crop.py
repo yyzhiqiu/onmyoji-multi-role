@@ -268,7 +268,18 @@ class Title16PlusCropTests(unittest.TestCase):
             self.rv.boxes = fake_boxes_ok
             self.assertEqual(self.rv.kind(im), "title")
 
-            # 2) 缺少「进入游戏」时即使有右侧文字也必须判为 other
+            # 2) OCR 将「进入游戏」拆成「进入」+「游戏」两词时同样兜底识别为 title
+            def fake_boxes_split(img, rect):
+                if rect == (480, 540, 780, 645):
+                    return [("进入", 588, 594, 544, 0.99), ("游戏", 669, 594, 606, 0.98)]
+                if rect == (1175, 100, 1278, 660):
+                    return [("账号", 1224, 342, 1206, 0.99)]
+                return []
+
+            self.rv.boxes = fake_boxes_split
+            self.assertEqual(self.rv.kind(im), "title")
+
+            # 3) 缺少「进入游戏」时即使有右侧文字也必须判为 other
             def fake_boxes_no_entry(img, rect):
                 if rect == (1175, 100, 1278, 660):
                     return [("账号", 1224, 342, 1206, 0.99)]

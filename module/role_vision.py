@@ -121,8 +121,8 @@ def _title_ocr_fallback(im):
     """右侧图标因高亮/深色联动壁纸透底得分略低时，用底部「进入游戏」+ 右侧栏文字兜底。"""
     if get_ocr_model() is None:
         return False
-    center = [t for t, *_ in boxes(im, (480, 540, 780, 645))]
-    if not any('进入游戏' in t for t in center):
+    center = ''.join(t for t, *_ in boxes(im, (480, 540, 780, 645)))
+    if '进入游戏' not in center:
         return False
     sidebar = [t for t, *_ in boxes(im, (1175, 100, 1278, 660))]
     return any(t in ('账号', '修复', '公告', '扫码', '用户中心') for t in sidebar)
