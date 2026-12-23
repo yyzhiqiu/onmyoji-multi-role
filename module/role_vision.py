@@ -117,6 +117,17 @@ def confirm_entry(im, name, zone, corrected_name=None, ocr_at_edit=None):
             tap(x,y);time.sleep(1.8);im=frame()
     raise RotationError('二次选角后未能核实勾选标记，已停止')
 
+def _title_ocr_fallback(im):
+    """右侧图标因高亮/深色联动壁纸透底得分略低时，用底部「进入游戏」+ 右侧栏文字兜底。"""
+    if get_ocr_model() is None:
+        return False
+    center = [t for t, *_ in boxes(im, (480, 540, 780, 645))]
+    if not any('进入游戏' in t for t in center):
+        return False
+    sidebar = [t for t, *_ in boxes(im, (1175, 100, 1278, 660))]
+    return any(t in ('账号', '修复', '公告', '扫码', '用户中心') for t in sidebar)
+
+
 def kind(im):
     from module.sdk_accounts import is_saved_list
     if is_saved_list(im): return 'list'
@@ -132,9 +143,11 @@ def kind(im):
             or find(im,'qq-title',(164,565,209,606),(0,530,455,675),tol=.032)):
         # 资源更新会更换登录背景。底部适龄标仍要求亮度精确匹配；
         # 右侧头像为透明图标，只比对它的纹理，避免背景颜色挡住识别。
+        # 2026-12-23 魔卡少女樱联动壁纸右侧窗光过亮，透底将 CCOEFF 拉低至 0.7704；
+        # 放宽快速通道至 0.70，并在更极端壁纸下通过 _title_ocr_fallback 兜底。
         marker=ref('qq-title')[291:336,1202:1248]
         score=cv2.matchTemplate(im[286:341,1197:1253],marker,cv2.TM_CCOEFF_NORMED).max()
-        if score>=.80:return 'title'
+        if score>=.70 or _title_ocr_fallback(im):return 'title'
     if is_role_confirmation(im):return 'role_confirm'
     from tasks.GameUi.courtyard_hud import courtyard_controls, town_landmarks
     from types import SimpleNamespace

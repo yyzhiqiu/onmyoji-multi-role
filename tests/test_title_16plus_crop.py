@@ -227,6 +227,60 @@ class Title16PlusCropTests(unittest.TestCase):
         _paint_rect(im, 167, 565, 167 + 48, 565 + 68, _badge_pixel)
         self.assertEqual(self.rv.kind(im), "other")
 
+    def test_bright_background_attenuated_right_marker_is_title(self):
+        # 模拟 12-23 魔卡联动高亮壁纸：叠加高光遮罩使右侧图标 CCOEFF 落在 [0.70, 0.80)
+        im = _blank_img(bg=(20, 95, 160))
+        _paint_rect(im, 167, 565, 167 + 48, 565 + 68, _badge_pixel)
+
+        def _bright_blend(dx, dy):
+            base = _marker_pixel(dx, dy)
+            # 交替引入明亮背景干扰，把相关系数压到 [0.70, 0.80) 区间（实测 0.7704）
+            if (dx + dy) % 4 == 0:
+                return [min(255, base[0] + 95), min(255, base[1] + 95), 255]
+            return base
+
+        _paint_rect(im, 1202, 291, 1248, 336, _bright_blend)
+        marker = self.rv.ref("qq-title")[291:336, 1202:1248]
+        score = sys.modules["cv2"].matchTemplate(im[286:341, 1197:1253], marker, sys.modules["cv2"].TM_CCOEFF_NORMED).max()
+        self.assertGreaterEqual(score, 0.70)
+        self.assertLess(score, 0.80)
+        self.assertEqual(self.rv.kind(im), "title")
+
+    def test_extreme_background_uses_ocr_fallback_to_recognize_title(self):
+        im = _blank_img(bg=(20, 95, 160))
+        _paint_rect(im, 167, 565, 167 + 48, 565 + 68, _badge_pixel)
+
+        orig_get_ocr = self.rv.get_ocr_model
+        orig_boxes = self.rv.boxes
+        orig_mod_get_ocr = sys.modules["module.ocr.models"].get_ocr_model
+        try:
+            self.rv.get_ocr_model = lambda: object()
+            sys.modules["module.ocr.models"].get_ocr_model = self.rv.get_ocr_model
+
+            # 1) OCR 同时识别到底部「进入游戏」与右侧栏「账号」 -> 识别为 title
+            def fake_boxes_ok(img, rect):
+                if rect == (480, 540, 780, 645):
+                    return [("进入游戏", 637, 595, 551, 0.99)]
+                if rect == (1175, 100, 1278, 660):
+                    return [("账号", 1224, 342, 1206, 0.99)]
+                return []
+
+            self.rv.boxes = fake_boxes_ok
+            self.assertEqual(self.rv.kind(im), "title")
+
+            # 2) 缺少「进入游戏」时即使有右侧文字也必须判为 other
+            def fake_boxes_no_entry(img, rect):
+                if rect == (1175, 100, 1278, 660):
+                    return [("账号", 1224, 342, 1206, 0.99)]
+                return []
+
+            self.rv.boxes = fake_boxes_no_entry
+            self.assertEqual(self.rv.kind(im), "other")
+        finally:
+            self.rv.get_ocr_model = orig_get_ocr
+            self.rv.boxes = orig_boxes
+            sys.modules["module.ocr.models"].get_ocr_model = orig_mod_get_ocr
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
