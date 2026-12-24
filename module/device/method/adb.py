@@ -1,4 +1,5 @@
 import re
+import struct
 from functools import wraps
 
 import cv2
@@ -87,17 +88,27 @@ def load_screencap(data):
     Returns:
         np.ndarray:
     """
-    # Load data
-    header = np.frombuffer(data[0:12], dtype=np.uint32)
+    if not data or len(data) < 12:
+        raise ImageTruncated(f'Raw screencap header too short: {len(data) if data else 0} bytes')
+    width, height, pixel_format = struct.unpack_from('<III', data, 0)
     channel = 4  # screencap sends an RGBA image
-    width, height, _ = header  # Usually to be 1280, 720, 1
+    if width == 0 or height == 0 or width > 8192 or height > 8192:
+        raise ImageTruncated(f'Invalid screencap dimensions: {width}x{height}')
+    if pixel_format not in (1, 2):
+        raise ImageTruncated(f'Unsupported screencap pixel format: {pixel_format}')
+    expected_pixels = int(width) * int(height) * channel
+    header_size = len(data) - expected_pixels
+    if header_size not in (12, 16):
+        raise ImageTruncated(
+            f'Screencap length mismatch: total={len(data)}, expected={expected_pixels}+12/16 ({width}x{height})'
+        )
 
-    image = np.frombuffer(data, dtype=np.uint8)
-    if image is None:
+    image = np.frombuffer(data, dtype=np.uint8, offset=header_size, count=expected_pixels)
+    if image is None or image.size != expected_pixels:
         raise ImageTruncated('Empty image after reading from buffer')
 
     try:
-        image = image[-int(width * height * channel):].reshape(height, width, channel)
+        image = image.reshape(height, width, channel)
     except ValueError as e:
         # ValueError: cannot reshape array of size 0 into shape (720,1280,4)
         raise ImageTruncated(str(e))
@@ -165,6 +176,8 @@ class Adb(Connection):
             if len(data) >= 500:
                 return load_screencap(data)
             logger.warning(f'Unexpected raw screenshot: {data[:100]}')
+        except (AdbError, ConnectionResetError, EmulatorNotRunningError):
+            raise
         except Exception as e:
             logger.warning(f'Raw screencap failed, falling back to PNG: {e}')
 

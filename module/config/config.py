@@ -4,6 +4,7 @@
 import copy
 import datetime
 import operator
+import re
 import threading
 import random
 
@@ -21,35 +22,73 @@ from module.config.config_state import ConfigState
 from module.config.scheduler import TaskScheduler
 from module.config.utils import *
 from module.notify.notify import Notifier
+from module.role_clock import now_naive_shanghai
 
 from module.exception import RequestHumanTakeover, ScriptError
 from module.logger import logger
 
 
+def _parse_interval(interval) -> timedelta:
+    """Safely convert timedelta, numeric seconds, or OAS 'DD HH:MM:SS' / 'HH:MM:SS' strings to timedelta."""
+    if isinstance(interval, timedelta):
+        return interval
+    if isinstance(interval, (int, float)) and not isinstance(interval, bool):
+        return timedelta(seconds=interval)
+    if isinstance(interval, str):
+        text = interval.strip()
+        m = re.fullmatch(r'(\d{1,3})\s+(\d{1,2}):(\d{1,2}):(\d{1,2})', text)
+        if m:
+            return timedelta(
+                days=int(m.group(1)),
+                hours=int(m.group(2)),
+                minutes=int(m.group(3)),
+                seconds=int(m.group(4)),
+            )
+        m = re.fullmatch(r'(\d{1,2}):(\d{1,2}):(\d{1,2})', text)
+        if m:
+            return timedelta(
+                hours=int(m.group(1)),
+                minutes=int(m.group(2)),
+                seconds=int(m.group(3)),
+            )
+        try:
+            return timedelta(seconds=float(text))
+        except ValueError as exc:
+            raise ValueError(f"Invalid interval string: {interval!r}") from exc
+    raise TypeError(f"Unsupported interval type: {type(interval).__name__}")
+
+
 class Function:
-    def __init__(self, key: str, data: dict):
+    def __init__(self, key: str, data=None):
         """
-        输入的是每一个ConfigModel的一个字段对象
+        输入的是每一个ConfigModel的一个字段对象（支持字典或 Pydantic 任务模型）
         :param data:
         """
-        if isinstance(data, dict) is False:
-            self.enable = False
-            self.command = "Unknown"
-            self.next_run = DEFAULT_TIME
-            return
-        if data.get("scheduler") is None:
+        sched = None
+        if isinstance(data, dict):
+            sched = data.get("scheduler")
+        elif data is not None:
+            sched = getattr(data, "scheduler", None)
+        if sched is None:
             self.enable = False
             self.command = "Unknown"
             self.next_run = DEFAULT_TIME
             return
 
-        self.enable: bool = data['scheduler']['enable']
+        if isinstance(sched, dict):
+            enable = sched['enable']
+            next_run = sched['next_run']
+            priority = sched['priority']
+        else:
+            enable = sched.enable
+            next_run = sched.next_run
+            priority = sched.priority
+
+        self.enable: bool = bool(enable)
         self.command: str = ConfigModel.type(key)
-        next_run = data['scheduler']['next_run']
         if isinstance(next_run, str):
             next_run = datetime.strptime(next_run, "%Y-%m-%d %H:%M:%S")
         self.next_run: datetime = next_run
-        priority = data['scheduler']['priority']
         if isinstance(priority, str):
             priority = int(priority)
         self.priority: int = priority
@@ -182,8 +221,20 @@ class Config(ConfigState, ConfigManual, ConfigWatcher, ConfigMenu):
         pending_task = []
         waiting_task = []
         error = []
-        self.scheduler_update_dt = datetime.now()
-        for key, value in self.model.dict().items():
+        self.scheduler_update_dt = now_naive_shanghai()
+        model_fields = getattr(type(self.model), 'model_fields', None) or getattr(type(self.model), '__fields__', None)
+        if model_fields is not None:
+            items = ((key, getattr(self.model, key, None)) for key in model_fields.keys())
+        elif hasattr(self.model, '__dict__'):
+            items = ((key, val) for key, val in vars(self.model).items() if not key.startswith('_'))
+        else:
+            items = self.model.dict().items()
+        for key, value in items:
+            if value is None:
+                continue
+            sched = value.get("scheduler") if isinstance(value, dict) else getattr(value, "scheduler", None)
+            if sched is None:
+                continue
             func = Function(key, value)
             if not func.enable:
                 continue
@@ -247,7 +298,7 @@ class Config(ConfigState, ConfigManual, ConfigWatcher, ConfigMenu):
         :return:
         """
         # 根据调度器更新时间来判断是否有可运行的任务,保证逻辑一致性
-        scheduler_update_dt = getattr(self, 'scheduler_update_dt', datetime.now())
+        scheduler_update_dt = getattr(self, 'scheduler_update_dt', None) or now_naive_shanghai()
         running = {}
         if self.task is not None and self.task.next_run < scheduler_update_dt:
             running = {"name": self.task.command, "next_run": str(self.task.next_run)}
@@ -279,7 +330,7 @@ class Config(ConfigState, ConfigManual, ConfigWatcher, ConfigMenu):
         task_enable = self.model.deep_get(self.model, keys=f'{task}.scheduler.enable')
         if force_call or task_enable:
             logger.info(f"Task call: {task}")
-            next_run = datetime.now().replace(
+            next_run = now_naive_shanghai().replace(
                 microsecond=0
             )
             self.model.deep_set(self.model, keys=f'{task}.scheduler.next_run', value=next_run)
@@ -317,7 +368,7 @@ class Config(ConfigState, ConfigManual, ConfigWatcher, ConfigMenu):
 
         # 任务开始时间
         if not start_time:
-            start_time = datetime.now().replace(microsecond=0)
+            start_time = now_naive_shanghai().replace(microsecond=0)
 
         # 依次判断是否有自定义的下次运行时间
         run = []
@@ -327,8 +378,7 @@ class Config(ConfigState, ConfigManual, ConfigWatcher, ConfigMenu):
                 if success
                 else scheduler.failure_interval
             )
-            if isinstance(interval, str):
-                interval = timedelta(interval)
+            interval = _parse_interval(interval)
             run.append(start_time + interval)
         # if server is not None:
         #     if server:

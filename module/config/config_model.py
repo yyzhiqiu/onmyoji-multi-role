@@ -4,6 +4,7 @@
 from tasks.GuildActivityMonitor.config import GuildActivityMonitor
 from typing import Dict, Any
 
+import copy
 import re
 import inflection
 
@@ -12,6 +13,9 @@ from pydantic import BaseModel, ValidationError, Field
 
 from module.config.utils import *
 from module.logger import logger
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+CONFIG_DIR = PROJECT_ROOT / "config"
 
 # 导入配置的Python文件
 from tasks.Component.config_base import ConfigBase, TimeDelta
@@ -164,11 +168,14 @@ class ConfigModel(ConfigBase):
             super().__init__()
             return
         data = self.read_json(config_name)
+        if not isinstance(data, dict):
+            data = {}
         data["config_name"] = config_name
+        raw_baseline = copy.deepcopy(data)
         super().__init__(**data)
-        from module.role_profiles import PATTERN, serialized
+        from module.role_profiles import PATTERN
         if PATTERN.fullmatch(config_name):
-            object.__setattr__(self, '_workspace_baseline', serialized(self))
+            object.__setattr__(self, '_workspace_baseline', raw_baseline)
 
     def __setattr__(self, key, value):
         """
@@ -182,13 +189,23 @@ class ConfigModel(ConfigBase):
         self.save()
 
     @staticmethod
+    def _config_path(config_name: str, *, for_write: bool = False) -> Path:
+        primary = CONFIG_DIR / f"{config_name}.json"
+        if for_write or primary.is_file():
+            return primary
+        cwd_fallback = Path.cwd() / "config" / f"{config_name}.json"
+        if cwd_fallback.is_file():
+            return cwd_fallback
+        return primary
+
+    @staticmethod
     def read_json(config_name: str) -> dict:
         """
         读文件 没有额外操作
         :param config_name:  不带后缀
         :return:
         """
-        filepath = Path.cwd() / "config" / f"{config_name}.json"
+        filepath = ConfigModel._config_path(config_name, for_write=False)
         return read_file(filepath)
 
     @staticmethod
@@ -199,7 +216,7 @@ class ConfigModel(ConfigBase):
         :param data:  字典而不是字符串
         :return:
         """
-        filepath = Path.cwd() / "config" / f"{config_name}.json"
+        filepath = ConfigModel._config_path(config_name, for_write=True)
         write_file(filepath, data)
 
     def gui_args(self, task: str) -> str:
@@ -247,7 +264,11 @@ class ConfigModel(ConfigBase):
         if getattr(self, '_workspace_baseline', None) is not None:
             from module.role_profiles import save_model
             return save_model(self)
-        self.write_json(self.config_name, self.model_dump())
+        from filelock import FileLock
+        filepath = self._config_path(self.config_name, for_write=True)
+        with FileLock(str(filepath) + '.merge.lock'):
+            dumped = self.model_dump(mode='json') if hasattr(self, 'model_dump') else self.dict()
+            self.write_json(self.config_name, dumped)
 
     @staticmethod
     def type(key: str) -> str:
@@ -477,18 +498,15 @@ class ConfigModel(ConfigBase):
                     d[k] = dt.strftime("%Y-%m-%d %H:%M:%S")
 
     def reset_datetime_for_all_enabled_tasks(self, task_datetime: datetime):
-        logger.warn(f"trying to reset datetime of all tasks to: {task_datetime}")
-        # logger.info(f"current config: {self.dict()}")
-        data = self.dict()
-        self.replace_next_run(data, task_datetime)
-        # logger.info(f"new config: {data}")
-
-        # write to json config  file
-        self.write_json(self.config_name, data)
-
-        # reload from the newly modified json config file
-        data = self.read_json(self.config_name)
-        super().__init__(**data)
+        logger.warning(f"trying to reset datetime of all tasks to: {task_datetime}")
+        model_fields = getattr(type(self), 'model_fields', None) or getattr(type(self), '__fields__', None)
+        field_names = model_fields.keys() if model_fields is not None else vars(self).keys()
+        for key in field_names:
+            task_obj = getattr(self, key, None)
+            sched = getattr(task_obj, 'scheduler', None) if task_obj is not None else None
+            if sched is not None and hasattr(sched, 'next_run'):
+                sched.next_run = task_datetime
+        self.save()
 
 
 if __name__ == "__main__":

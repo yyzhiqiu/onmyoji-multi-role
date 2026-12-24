@@ -1,35 +1,94 @@
 """角色配置与运行状态。角色目录来自游戏「已有角色」，每个角色独立持久化。"""
 import hashlib
+import inspect
 import json
 import os
+from pathlib import Path
+import re
+import threading
 import time
 import unicodedata
-import re
-from datetime import datetime
-from pathlib import Path
+
 from filelock import FileLock
-from module.role_store import database, D
+
 from module.config.utils import read_file, write_file
+from module.role_clock import (
+    from_timestamp_shanghai,
+    now_naive_shanghai,
+    now_shanghai,
+    shanghai_timestamp,
+    to_shanghai,
+)
+from module.role_store import D, database
 
 CONFIG = D.parent
 PATTERN = re.compile(r'r[0-9a-f]{24}\Z')
+IDEMPOTENT_TASKS = frozenset({'KekkaiActivation', 'KekkaiUtilize', 'Delegation'})
+
+_PROFILE_INIT_LOCK = threading.Lock()
+_INITIALIZED_PROFILE_DBS: dict[str, tuple[int, int]] = {}
+_INITIALIZED_NOTICES_DBS: dict[str, tuple[int, int]] = {}
+
+
+def _conn_file_identity(db) -> tuple[str, tuple[int, int]] | None:
+    try:
+        rows = db.execute("PRAGMA database_list").fetchall()
+        for row in rows:
+            if row[1] == 'main' and row[2]:
+                path = os.path.realpath(row[2])
+                st = os.stat(path)
+                if st.st_size > 0:
+                    return path, (st.st_dev, st.st_ino)
+    except Exception:
+        pass
+    return None
+
+
+def _reset_profile_caches(resolved_path: str | None) -> None:
+    with _PROFILE_INIT_LOCK:
+        if resolved_path is None:
+            _INITIALIZED_PROFILE_DBS.clear()
+            _INITIALIZED_NOTICES_DBS.clear()
+        else:
+            _INITIALIZED_PROFILE_DBS.pop(resolved_path, None)
+            _INITIALIZED_NOTICES_DBS.pop(resolved_path, None)
+
+
+try:
+    from module.role_store import register_schema_reset_hook as _reg_reset
+    _reg_reset(_reset_profile_caches)
+except Exception:
+    pass
+
 
 def profile_id(account, zone):
     return 'r' + hashlib.sha256((account + '\0' + zone).encode()).hexdigest()[:24]
 
+
 def ensure_notices_table(db):
-    db.execute("""CREATE TABLE IF NOT EXISTS role_notices (
-      id INTEGER PRIMARY KEY,
-      pid TEXT NOT NULL,
-      task TEXT NOT NULL,
-      at INTEGER NOT NULL,
-      kind TEXT NOT NULL DEFAULT 'skipped',
-      reason TEXT NOT NULL,
-      next_run TEXT NOT NULL DEFAULT '',
-      has_screenshot INTEGER NOT NULL DEFAULT 0,
-      acked INTEGER NOT NULL DEFAULT 0
-    )""")
-    db.execute("CREATE INDEX IF NOT EXISTS role_notices_pid_acked ON role_notices(pid, acked, id)")
+    ident = _conn_file_identity(db)
+    if ident is not None and _INITIALIZED_NOTICES_DBS.get(ident[0]) == ident[1]:
+        return
+    with _PROFILE_INIT_LOCK:
+        ident = _conn_file_identity(db)
+        if ident is not None and _INITIALIZED_NOTICES_DBS.get(ident[0]) == ident[1]:
+            return
+        db.execute("""CREATE TABLE IF NOT EXISTS role_notices (
+          id INTEGER PRIMARY KEY,
+          pid TEXT NOT NULL,
+          task TEXT NOT NULL,
+          at INTEGER NOT NULL,
+          kind TEXT NOT NULL DEFAULT 'skipped',
+          reason TEXT NOT NULL,
+          next_run TEXT NOT NULL DEFAULT '',
+          has_screenshot INTEGER NOT NULL DEFAULT 0,
+          acked INTEGER NOT NULL DEFAULT 0
+        )""")
+        db.execute("CREATE INDEX IF NOT EXISTS role_notices_pid_acked ON role_notices(pid, acked, id)")
+        if not getattr(db, 'in_transaction', False):
+            new_ident = _conn_file_identity(db)
+            if new_ident is not None:
+                _INITIALIZED_NOTICES_DBS[new_ident[0]] = new_ident[1]
 
 
 def diagnostic_frame_path(pid, task):
@@ -42,6 +101,24 @@ def _task_translations():
         return translations()
     except Exception:
         return {}
+
+
+def _format_notice_row(pid, r, names):
+    task = r['task']
+    try:
+        shot = bool(r['has_screenshot']) or diagnostic_frame_path(pid, task).is_file()
+    except OSError:
+        shot = bool(r['has_screenshot'])
+    return {
+        'id': r['id'],
+        'task': task,
+        'task_name': names.get(task, task),
+        'at': r['at'],
+        'kind': r['kind'],
+        'reason': r['reason'],
+        'next_run': r['next_run'],
+        'has_screenshot': shot,
+    }
 
 
 def add_notice(pid, task, reason, kind='skipped', next_run='', has_screenshot=None, db=None):
@@ -82,24 +159,7 @@ def active_notices(pid, db=None):
             (pid,),
         ).fetchall()
         names = _task_translations()
-        items = []
-        for r in rows:
-            task = r['task']
-            try:
-                shot = bool(r['has_screenshot']) or diagnostic_frame_path(pid, task).is_file()
-            except OSError:
-                shot = bool(r['has_screenshot'])
-            items.append({
-                'id': r['id'],
-                'task': task,
-                'task_name': names.get(task, task),
-                'at': r['at'],
-                'kind': r['kind'],
-                'reason': r['reason'],
-                'next_run': r['next_run'],
-                'has_screenshot': shot,
-            })
-        return items
+        return [_format_notice_row(pid, r, names) for r in rows]
 
     if db is not None:
         return _read(db)
@@ -107,45 +167,101 @@ def active_notices(pid, db=None):
         return _read(conn)
 
 
+def _batch_active_notices(db, pids: list[str]) -> dict[str, list[dict]]:
+    if not pids:
+        return {}
+    ensure_notices_table(db)
+    marks = ','.join('?' for _ in pids)
+    rows = db.execute(
+        f"""SELECT id, pid, task, at, kind, reason, next_run, has_screenshot
+            FROM role_notices WHERE acked=0 AND pid IN ({marks}) ORDER BY id DESC""",
+        pids,
+    ).fetchall()
+    names = _task_translations()
+    out: dict[str, list[dict]] = {pid: [] for pid in pids}
+    for r in rows:
+        bucket = out.setdefault(r['pid'], [])
+        if len(bucket) < 10:
+            bucket.append(_format_notice_row(r['pid'], r, names))
+    return out
+
+
 def initialize():
     with database() as db:
-        db.execute("""CREATE TABLE IF NOT EXISTS workspace (
-          id TEXT PRIMARY KEY, account TEXT NOT NULL, zone TEXT NOT NULL,
-          enabled INTEGER NOT NULL, problem TEXT NOT NULL DEFAULT '',
-          running TEXT NOT NULL DEFAULT '', due TEXT NOT NULL DEFAULT '',
-          UNIQUE(account,zone))""")
-        ensure_notices_table(db)
-        try:
-            from module.role_reauth import ensure_auth_table
-            ensure_auth_table(db)
-        except Exception:
-            pass
+        ident = _conn_file_identity(db)
+        need_ddl = ident is None or _INITIALIZED_PROFILE_DBS.get(ident[0]) != ident[1]
+        if need_ddl:
+            with _PROFILE_INIT_LOCK:
+                ident = _conn_file_identity(db)
+                if ident is None or _INITIALIZED_PROFILE_DBS.get(ident[0]) != ident[1]:
+                    db.execute("""CREATE TABLE IF NOT EXISTS workspace (
+                      id TEXT PRIMARY KEY, account TEXT NOT NULL, zone TEXT NOT NULL,
+                      enabled INTEGER NOT NULL, problem TEXT NOT NULL DEFAULT '',
+                      running TEXT NOT NULL DEFAULT '', due TEXT NOT NULL DEFAULT '',
+                      UNIQUE(account,zone))""")
+                    ensure_notices_table(db)
+                    try:
+                        from module.role_reauth import ensure_auth_table
+                        ensure_auth_table(db)
+                    except Exception:
+                        pass
+                    try:
+                        from module.role_quiet import ensure_quiet_table
+                        ensure_quiet_table(db)
+                    except Exception:
+                        pass
+                    try:
+                        from module.role_displacement import ensure_displacement_table
+                        ensure_displacement_table(db)
+                    except Exception:
+                        pass
+                    new_ident = _conn_file_identity(db)
+                    if new_ident is not None:
+                        _INITIALIZED_PROFILE_DBS[new_ident[0]] = new_ident[1]
     from module.role_board import initialize as init_board
     init_board()
     refresh()
 
+
+def _load_template_config() -> dict:
+    base_path = CONFIG / 'oas1.json'
+    if not base_path.is_file():
+        base_path = CONFIG / 'template.json'
+    data = read_file(base_path)
+    return dict(data) if isinstance(data, dict) else {}
+
+
 def refresh():
     # 禁止扫描未完成时生成半套角色。一次性迁移仅继承两个原有参与者。
-    with FileLock(str(D/'profiles.init.lock')), database() as db:
+    Path(D).mkdir(mode=0o700, parents=True, exist_ok=True)
+    with FileLock(str(D / 'profiles.init.lock')), database() as db:
         migrated = db.execute("SELECT 1 FROM meta WHERE k='profiles_initialized'").fetchone()
         rows = list(db.execute("""SELECT a.id,a.selected,a.active,r.zone FROM acct a
           JOIN role r ON r.a=a.id WHERE a.present AND r.present"""))
         for row in rows:
-            pid = profile_id(row['id'],row['zone'])
-            if db.execute('SELECT 1 FROM workspace WHERE id=?',(pid,)).fetchone():
+            pid = profile_id(row['id'], row['zone'])
+            if db.execute('SELECT 1 FROM workspace WHERE id=?', (pid,)).fetchone():
                 continue
-            inherit = not migrated and row['active'] and row['selected']==row['zone']
-            data = read_file(CONFIG/'oas1.json')
-            data.update(config_name=pid,running_task='')
-            data['restart']['login_character_config']['character']=''
+            inherit = not migrated and row['active'] and row['selected'] == row['zone']
+            data = _load_template_config()
+            data.update(config_name=pid, running_task='')
+            restart_sec = data.get('restart')
+            if isinstance(restart_sec, dict):
+                lcc = restart_sec.get('login_character_config')
+                if isinstance(lcc, dict):
+                    lcc['character'] = ''
             for value in data.values():
-                if isinstance(value,dict) and 'scheduler' in value:
+                if isinstance(value, dict) and 'scheduler' in value and isinstance(value['scheduler'], dict):
                     if not inherit:
-                        value['scheduler']['enable']=False
-            write_file(CONFIG/(pid+'.json'),data)
-            db.execute('INSERT INTO workspace(id,account,zone,enabled) VALUES(?,?,?,?)',
-                       (pid,row['id'],row['zone'],int(bool(inherit))))
-        if rows: db.execute("INSERT OR IGNORE INTO meta VALUES('profiles_initialized','1')")
+                        value['scheduler']['enable'] = False
+            write_file(CONFIG / (pid + '.json'), data)
+            db.execute(
+                'INSERT INTO workspace(id,account,zone,enabled) VALUES(?,?,?,?)',
+                (pid, row['id'], row['zone'], int(bool(inherit))),
+            )
+        if rows:
+            db.execute("INSERT OR IGNORE INTO meta VALUES('profiles_initialized','1')")
+
 
 ROLE_ROWS = """SELECT w.*,a.label,a.login,r.uid,r.name AS recognized_name,
     p.manual_name,p.ocr_at_edit,COALESCE(p.manual_name,r.name) AS name,COALESCE(p.archived_at,0) AS archived_at
@@ -153,9 +269,11 @@ ROLE_ROWS = """SELECT w.*,a.label,a.login,r.uid,r.name AS recognized_name,
     LEFT JOIN role_preferences p ON p.a=w.account AND p.zone=w.zone"""
 LOOKUP = ROLE_ROWS + " WHERE a.present AND r.present AND COALESCE(p.archived_at,0)=0"
 
+
 def recycled():
     with database() as db:
         return [dict(row) for row in db.execute(ROLE_ROWS + " WHERE p.archived_at>0 ORDER BY p.archived_at DESC,w.rowid")]
+
 
 def manage(pid, action, name=None, quiet_windows=None, copy_to_pids=None):
     if not PATTERN.fullmatch(pid):
@@ -180,6 +298,11 @@ def manage(pid, action, name=None, quiet_windows=None, copy_to_pids=None):
                 if tp != pid and tp not in target_pids:
                     target_pids.append(tp)
     with database() as db:
+        if action == 'set_quiet':
+            from module import role_quiet
+            role_quiet.ensure_quiet_table(db)
+            if getattr(db, 'in_transaction', False):
+                db.commit()
         # 和任务领取竞争时，只允许先获得写锁的一方成功，避免藏起一个仍在执行的角色。
         db.execute('BEGIN IMMEDIATE')
         row = db.execute(ROLE_ROWS + " WHERE w.id=?", (pid,)).fetchone()
@@ -208,25 +331,30 @@ def manage(pid, action, name=None, quiet_windows=None, copy_to_pids=None):
                 ON CONFLICT(a,zone) DO UPDATE SET manual_name=excluded.manual_name,
                 ocr_at_edit=CASE WHEN excluded.manual_name IS NULL THEN NULL
                                 ELSE COALESCE(role_preferences.ocr_at_edit, excluded.ocr_at_edit) END""",
-                       (*k,name,row['recognized_name'] if name else None))
+                       (*k, name, row['recognized_name'] if name else None))
             return
         if row['running']:
             raise ValueError('该角色正在执行任务，请等本轮结束后再移入回收站')
         db.execute('UPDATE workspace SET enabled=0 WHERE id=?', (pid,))
         db.execute('UPDATE acct SET active=0,selected=NULL WHERE id=? AND selected=?', k)
         db.execute("""INSERT INTO role_preferences(a,zone,archived_at) VALUES(?,?,?)
-            ON CONFLICT(a,zone) DO UPDATE SET archived_at=excluded.archived_at""", (*k,int(time.time())))
+            ON CONFLICT(a,zone) DO UPDATE SET archived_at=excluded.archived_at""", (*k, int(time.time())))
+
 
 def available():
     with database() as db:
-        return [dict(row) for row in db.execute(LOOKUP+' ORDER BY w.rowid')]
+        return [dict(row) for row in db.execute(LOOKUP + ' ORDER BY w.rowid')]
+
 
 def get(pid):
-    if not PATTERN.fullmatch(pid):raise KeyError('未知角色')
+    if not PATTERN.fullmatch(pid):
+        raise KeyError('未知角色')
     with database() as db:
-        row=db.execute(LOOKUP+' AND w.id=?',(pid,)).fetchone()
-    if not row:raise KeyError('角色不存在或已不在游戏列表')
+        row = db.execute(LOOKUP + ' AND w.id=?', (pid,)).fetchone()
+    if not row:
+        raise KeyError('角色不存在或已不在游戏列表')
     return dict(row)
+
 
 _RULE_TAG_CACHE = {}
 
@@ -435,134 +563,282 @@ def copy_task_groups(target_pid, task_key, groups_patch):
     return True
 
 
-def public(row, notices=None, effective_quiet=None):
+def public(
+    row,
+    notices=None,
+    effective_quiet=None,
+    *,
+    cooling_map=None,
+    expired_map=None,
+    notices_map=None,
+    own_quiet_map=None,
+    now_dt=None,
+):
     from module.role_displacement import cooling
     from module import role_quiet
-    result = {k:row[k] for k in ('id','label','zone','name','recognized_name','manual_name','archived_at','enabled','problem','running','account')}
-    until = cooling().get(row['account'])
-    result['cooldown'] = datetime.fromtimestamp(until).strftime('%H:%M') if until else ''
-    items = notices if notices is not None else active_notices(row['id'])
+
+    result = {
+        k: row[k]
+        for k in ('id', 'label', 'zone', 'name', 'recognized_name', 'manual_name', 'archived_at', 'enabled', 'problem', 'running', 'account')
+    }
+    cooled = cooling_map if cooling_map is not None else cooling()
+    until = cooled.get(row['account'])
+    result['cooldown'] = from_timestamp_shanghai(until).strftime('%H:%M') if until else ''
+
+    if notices is not None:
+        items = notices
+    elif notices_map is not None:
+        items = notices_map.get(row['id'], [])
+    else:
+        items = active_notices(row['id'])
     result['notices'] = items
     result['notice_count'] = len(items)
+
     auth_info = None
-    try:
-        from module.role_reauth import expired_accounts
-        auth_info = expired_accounts().get(row['account'])
-    except Exception:
-        pass
+    if expired_map is not None:
+        auth_info = expired_map.get(row['account'])
+    else:
+        try:
+            from module.role_reauth import expired_accounts
+            auth_info = expired_accounts().get(row['account'])
+        except Exception:
+            pass
     result['auth_expired'] = bool(auth_info)
     result['auth_provider'] = auth_info['provider'] if auth_info else ''
     result['auth_reason'] = auth_info['reason'] if auth_info else ''
     result['auth_expired_at'] = int(auth_info['at']) if auth_info else 0
     result['rule_tags'] = read_rule_tags(row['id'])
-    own_quiet = role_quiet.load_windows_map().get(row['id'], []) if effective_quiet is None else [w for w in effective_quiet if not w.get('inherited_from')]
-    eff_quiet = effective_quiet if effective_quiet is not None else own_quiet
-    q_until, q_label = role_quiet.active_quiet_until(datetime.now(), eff_quiet, task=None)
+
+    if effective_quiet is None:
+        qmap = own_quiet_map if own_quiet_map is not None else role_quiet.load_windows_map()
+        own_quiet = qmap.get(row['id'], [])
+        eff_quiet = own_quiet
+    else:
+        own_quiet = [w for w in effective_quiet if not w.get('inherited_from')]
+        eff_quiet = effective_quiet
+
+    cur_dt = now_dt if now_dt is not None else now_shanghai()
+    q_until, q_label = role_quiet.active_quiet_until(cur_dt, eff_quiet, task=None)
     result['quiet_windows'] = own_quiet
     result['quiet_inherited'] = [w for w in eff_quiet if w.get('inherited_from')]
-    result['quiet_until'] = int(q_until.timestamp()) if q_until else 0
-    result['quiet_until_hm'] = q_until.strftime('%H:%M') if q_until else ''
+    result['quiet_until'] = int(shanghai_timestamp(q_until)) if q_until else 0
+    result['quiet_until_hm'] = to_shanghai(q_until).strftime('%H:%M') if q_until else ''
     result['quiet_label'] = q_label if q_until else ''
     return result
 
-def set_enabled(pid,enabled):
+
+def catalog_public(include_archived: bool = False) -> list[dict]:
+    """单次 SQLite 连接批量读取目录与附带状态，彻底消除 GET /role-catalog 的 N+1 查询。"""
+    from module import role_displacement, role_quiet
+
+    with database() as db:
+        ensure_notices_table(db)
+        role_quiet.ensure_quiet_table(db)
+        sql = (
+            ROLE_ROWS + " WHERE a.present AND r.present ORDER BY w.rowid"
+            if include_archived
+            else LOOKUP + " ORDER BY w.rowid"
+        )
+        rows = [dict(r) for r in db.execute(sql).fetchall()]
+        try:
+            cooling_map = role_displacement.cooling(db=db) or {}
+        except TypeError:
+            cooling_map = role_displacement.cooling() or {}
+        expired_map = {}
+        try:
+            from module.role_reauth import expired_accounts
+            expired_map = expired_accounts(db=db) or {}
+        except Exception:
+            expired_map = {}
+        stored_quiet = role_quiet.load_windows_map(db=db)
+        notices_map = _batch_active_notices(db, [r['id'] for r in rows])
+
+    eff_map = role_quiet.effective_windows_by_role(rows, stored_quiet)
+    cur_dt = now_shanghai()
+    return [
+        public(
+            r,
+            effective_quiet=eff_map.get(r['id'], []),
+            cooling_map=cooling_map,
+            expired_map=expired_map,
+            notices_map=notices_map,
+            own_quiet_map=stored_quiet,
+            now_dt=cur_dt,
+        )
+        for r in rows
+    ]
+
+
+def set_enabled(pid, enabled):
     with database() as db:
         db.execute('BEGIN IMMEDIATE')
-        row=db.execute(LOOKUP+' AND w.id=?',(pid,)).fetchone()
+        row = db.execute(LOOKUP + ' AND w.id=?', (pid,)).fetchone()
         if not row:
             raise ValueError('角色不在当前列表，无法启用调度')
         if enabled and row['problem']:
             raise ValueError('请先在角色首页核对上次运行结果')
-        db.execute('UPDATE workspace SET enabled=? WHERE id=?',(int(enabled),pid))
+        db.execute('UPDATE workspace SET enabled=? WHERE id=?', (int(enabled), pid))
+
+
+def _apply_immediate_retry_delay(pid: str, task: str) -> None:
+    from module.config.config import Config
+    cfg = Config(pid)
+    target_dt = now_naive_shanghai()
+    sig = inspect.signature(cfg.task_delay)
+    params = sig.parameters
+    has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+    if has_var_kw or 'server' in params:
+        cfg.task_delay(task=task, success=None, server=False, target=target_dt)
+    else:
+        cfg.task_delay(task=task, success=True, target=target_dt)
+
 
 def acknowledge(pid, action='ack', resume=False, task=None, notice_id=None):
     if action not in {'ack', 'retry'}:
         raise ValueError('未知核对操作')
-    row=get(pid)
+    if not PATTERN.fullmatch(pid):
+        raise KeyError('未知角色')
     if action == 'retry':
         if not re.fullmatch(r'[A-Za-z0-9_]+', str(task or '')):
             raise ValueError('无效任务名称')
-        if row['problem'] and row['running']:
-            raise ValueError('此角色还有任务执行中')
-        with database() as db:
-            ensure_notices_table(db)
+
+    with database() as db:
+        ensure_notices_table(db)
+        if getattr(db, 'in_transaction', False):
+            db.commit()
+        db.execute('BEGIN IMMEDIATE')
+        row = db.execute(LOOKUP + ' AND w.id=?', (pid,)).fetchone()
+        if not row:
+            raise KeyError('角色不存在或已不在游戏列表')
+        if action == 'retry':
+            if row['running']:
+                raise ValueError('此角色还有任务执行中')
             if notice_id is not None:
-                db.execute("UPDATE role_notices SET acked=1 WHERE pid=? AND (id=? OR task=?) AND acked=0",
-                           (pid, int(notice_id), task))
+                db.execute(
+                    "UPDATE role_notices SET acked=1 WHERE pid=? AND (id=? OR task=?) AND acked=0",
+                    (pid, int(notice_id), task),
+                )
             else:
                 db.execute("UPDATE role_notices SET acked=1 WHERE pid=? AND task=? AND acked=0", (pid, task))
             db.execute("DELETE FROM meta WHERE k=?", (f'task_soft_fail:{pid}:{task}',))
-            db.execute("UPDATE history SET status='允许重试' WHERE a=? AND zone=? AND task=? AND status='待核对'",
-                       (row['account'], row['zone'], task))
+            db.execute(
+                "UPDATE history SET status='允许重试' WHERE a=? AND zone=? AND task=? AND status='待核对'",
+                (row['account'], row['zone'], task),
+            )
             if row['problem'] and resume:
-                changed = db.execute("UPDATE workspace SET problem='', enabled=1 WHERE id=? AND running='' AND problem<>''",
-                                     (pid,)).rowcount
+                changed = db.execute(
+                    "UPDATE workspace SET problem='', enabled=1 WHERE id=? AND running='' AND problem<>''",
+                    (pid,),
+                ).rowcount
                 if changed:
-                    db.execute("UPDATE history SET status='允许重试' WHERE a=? AND zone=? AND status='待核对'",
-                               (row['account'], row['zone']))
-        from module.config.config import Config
-        Config(pid).task_delay(task=task, success=True, target=datetime.now())
-        return
-    with database() as db:
-        ensure_notices_table(db)
-        if notice_id is not None:
-            db.execute("UPDATE role_notices SET acked=1 WHERE pid=? AND id=? AND acked=0", (pid, int(notice_id)))
+                    db.execute(
+                        "UPDATE history SET status='允许重试' WHERE a=? AND zone=? AND status='待核对'",
+                        (row['account'], row['zone']),
+                    )
         else:
-            db.execute("UPDATE role_notices SET acked=1 WHERE pid=? AND acked=0", (pid,))
-        if row['problem']:
-            if row['running']:
+            if row['problem'] and row['running']:
                 raise ValueError('此角色还有任务执行中')
-            changed=db.execute(
-                "UPDATE workspace SET problem='', enabled=CASE WHEN ? THEN 1 ELSE enabled END WHERE id=? AND running='' AND problem<>''",
-                (int(bool(resume)), pid),
-            ).rowcount
-            if changed:
-                db.execute("""UPDATE history SET status='允许重试' WHERE a=? AND zone=? AND status='待核对'""",(row['account'],row['zone']))
+            if notice_id is not None:
+                db.execute("UPDATE role_notices SET acked=1 WHERE pid=? AND id=? AND acked=0", (pid, int(notice_id)))
+            else:
+                db.execute("UPDATE role_notices SET acked=1 WHERE pid=? AND acked=0", (pid,))
+            if row['problem']:
+                changed = db.execute(
+                    "UPDATE workspace SET problem='', enabled=CASE WHEN ? THEN 1 ELSE enabled END WHERE id=? AND running='' AND problem<>''",
+                    (int(bool(resume)), pid),
+                ).rowcount
+                if changed:
+                    db.execute(
+                        "UPDATE history SET status='允许重试' WHERE a=? AND zone=? AND status='待核对'",
+                        (row['account'], row['zone']),
+                    )
+
+    if action == 'retry':
+        _apply_immediate_retry_delay(pid, task)
+
 
 def recover():
     with database() as db:
         ensure_notices_table(db)
         from module import role_board as board
-        for row in db.execute("SELECT id,account,zone,running FROM workspace WHERE running<>''").fetchall():
-            board.add(db,row['id'],row['running'],board.recent_phase(db,row['id']),"提醒","调度服务重启，上次运行已平滑释放，稍后按计划继续")
-            db.execute("UPDATE history SET status='允许重试' WHERE a=? AND zone=? AND task=? AND status='待核对'",
-                       (row['account'], row['zone'], row['running']))
-        db.execute("""UPDATE workspace SET running='',due='' WHERE running<>''""")
+        rows = db.execute("SELECT id,account,zone,running,due FROM workspace WHERE running<>''").fetchall()
+        for row in rows:
+            task = row['running']
+            due = row['due'] or ''
+            is_idempotent = task in IDEMPOTENT_TASKS
+            new_status = '允许重试' if is_idempotent else '服务重启中断，待确认'
+            if due:
+                updated = db.execute(
+                    "UPDATE history SET status=? WHERE a=? AND zone=? AND task=? AND due=? AND status='待核对'",
+                    (new_status, row['account'], row['zone'], task, due),
+                ).rowcount
+            else:
+                updated = db.execute(
+                    "UPDATE history SET status=? WHERE a=? AND zone=? AND task=? AND status='待核对'",
+                    (new_status, row['account'], row['zone'], task),
+                ).rowcount
+            if not is_idempotent and updated:
+                detail = "调度服务重启，上次非幂等任务执行中断，已标记待确认（未自动重放）"
+            else:
+                detail = "调度服务重启，上次运行已平滑释放，稍后按计划继续"
+            board.add(db, row['id'], task, board.recent_phase(db, row['id']), "提醒", detail)
+        if rows:
+            db.execute("UPDATE workspace SET running='',due='' WHERE running<>''")
+            db.execute("INSERT OR REPLACE INTO meta(k,v) VALUES('verified_yard_role','')")
 
-def select_job(pid,command,due):
+
+def select_job(pid, command, due):
     with database() as db:
-        selected=db.execute("""UPDATE workspace SET running=?,due=? WHERE id=? AND enabled AND problem='' AND running='' AND NOT EXISTS (SELECT 1 FROM role_preferences p WHERE p.a=workspace.account AND p.zone=workspace.zone AND p.archived_at>0)""",
-                               (command,due,pid)).rowcount
+        selected = db.execute(
+            """UPDATE workspace SET running=?,due=? WHERE id=? AND enabled AND problem='' AND running='' AND NOT EXISTS (SELECT 1 FROM role_preferences p WHERE p.a=workspace.account AND p.zone=workspace.zone AND p.archived_at>0)""",
+            (command, due, pid),
+        ).rowcount
         if selected:
             from module.role_board import add
-            add(db,pid,command,"准备","信息","已领取任务，等待使用模拟器")
+            add(db, pid, command, "准备", "信息", "已领取任务，等待使用模拟器")
         return bool(selected)
 
-def release(pid,problem=''):
+
+def release(pid, problem=''):
     with database() as db:
-        db.execute("""UPDATE workspace SET running='',due='',problem=?,enabled=CASE WHEN ?<>'' THEN 0 ELSE enabled END WHERE id=?""",
-                   (problem,problem,pid))
+        db.execute(
+            """UPDATE workspace SET running='',due='',problem=?,enabled=CASE WHEN ?<>'' THEN 0 ELSE enabled END WHERE id=?""",
+            (problem, problem, pid),
+        )
+
 
 def serialized(model):
-    return json.loads(json.dumps(model.dict(),default=str))
+    if hasattr(model, 'model_dump'):
+        try:
+            return model.model_dump(mode='json')
+        except TypeError:
+            pass
+    return json.loads(json.dumps(model.dict(), default=str))
 
-def merge_changes(previous,updated,disk):
+
+def merge_changes(previous, updated, disk):
     # 只覆盖当前调用实际改过的字段，保留另一个标签页或调度器刚写入的参数。
-    if all(isinstance(v,dict) for v in (previous,updated,disk)):
-        result=dict(disk)
-        for k in previous.keys()-updated.keys(): result.pop(k,None)
-        for k,v in updated.items():
-            if k not in previous:result[k]=v
-            elif v!=previous[k]:result[k]=merge_changes(previous[k],v,result.get(k))
+    if all(isinstance(v, dict) for v in (previous, updated, disk)):
+        result = dict(disk)
+        for k in previous.keys() - updated.keys():
+            result.pop(k, None)
+        for k, v in updated.items():
+            if k not in previous:
+                result[k] = v
+            elif v != previous[k]:
+                result[k] = merge_changes(previous[k], v, result.get(k))
         return result
     return updated
 
+
 def save_model(model):
-    current=serialized(model)
-    previous=getattr(model,'_workspace_baseline',None)
-    if previous is None:raise RuntimeError('角色配置缺少原始版本')
-    if previous==current:return
-    path=CONFIG/(model.config_name+'.json')
-    with FileLock(str(path)+'.merge.lock'):
-        write_file(path,merge_changes(previous,current,read_file(path)))
-    object.__setattr__(model,'_workspace_baseline',current)
+    current = serialized(model)
+    previous = getattr(model, '_workspace_baseline', None)
+    if previous is None:
+        raise RuntimeError('角色配置缺少原始版本')
+    if previous == current:
+        return
+    path = CONFIG / (model.config_name + '.json')
+    with FileLock(str(path) + '.merge.lock'):
+        write_file(path, merge_changes(previous, current, read_file(path)))
+    object.__setattr__(model, '_workspace_baseline', current)

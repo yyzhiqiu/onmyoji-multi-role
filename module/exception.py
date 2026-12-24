@@ -62,5 +62,38 @@ class RequestHumanTakeover(Exception):
     # Alas is unable to handle such error, probably because of wrong settings.
     pass
 
+
 class TaskEnd(Exception):
     pass
+
+
+class OrchestratorSignalError(RuntimeError):
+    """Base class for orchestrator runtime signals (displacement, offline, entry block)."""
+
+
+class RotationError(RuntimeError):
+    """Error raised while switching accounts or verifying role identity."""
+
+
+class HardStopError(RotationError):
+    """Unrecoverable identity or account ambiguity error that must hard-stop the role."""
+
+
+class IdentityMismatchError(HardStopError):
+    """Observed in-game role UID conflicts with the persisted role identity."""
+
+
+class AmbiguousAccountError(HardStopError):
+    """Duplicate account display names prevent safe account selection."""
+
+
+# Exceptions that task recovery / cleanup blocks MUST NEVER swallow.
+CRITICAL_TASK_EXCEPTIONS = (
+    TaskEnd,
+    RequestHumanTakeover,
+    GameNotRunningError,
+    EmulatorNotRunningError,
+    OrchestratorSignalError,
+    HardStopError,
+)
+

@@ -1,22 +1,57 @@
 """账号授权过期状态持久化与网页端扫码重新授权工作进程。"""
+from contextlib import contextmanager
 import fcntl
 import json
 import os
+from pathlib import Path
 import signal
 import subprocess
 import sys
+import threading
 import time
 import uuid
-from pathlib import Path
 
 from module.role_store import D, Issue, database
 
 REAUTH_DIR = D / 'reauth'
 ACTIVE_STATUSES = {'starting', 'navigating', 'waiting_qr', 'qr_ready', 'verifying'}
+TERMINAL_STATUSES = {'success', 'failed', 'cancelled', 'expired'}
 REAUTH_TIMEOUT = 300
 QR_WAIT_TIMEOUT = 180
 ENTRY_PAGES = {'title', 'yard', 'login', 'center', 'list', 'role_confirm', 'profile'}
 SUCCESS_PAGES = {'title', 'roles', 'role_confirm', 'yard'}
+
+_AUTH_INIT_LOCK = threading.Lock()
+_INITIALIZED_AUTH_DBS: dict[str, tuple[int, int]] = {}
+
+
+def _conn_file_identity(db) -> tuple[str, tuple[int, int]] | None:
+    try:
+        rows = db.execute("PRAGMA database_list").fetchall()
+        for row in rows:
+            if row[1] == 'main' and row[2]:
+                path = os.path.realpath(row[2])
+                st = os.stat(path)
+                if st.st_size > 0:
+                    return path, (st.st_dev, st.st_ino)
+    except Exception:
+        pass
+    return None
+
+
+def _reset_auth_cache(resolved_path: str | None) -> None:
+    with _AUTH_INIT_LOCK:
+        if resolved_path is None:
+            _INITIALIZED_AUTH_DBS.clear()
+        else:
+            _INITIALIZED_AUTH_DBS.pop(resolved_path, None)
+
+
+try:
+    from module.role_store import register_schema_reset_hook as _reg_reset
+    _reg_reset(_reset_auth_cache)
+except Exception:
+    pass
 
 
 def _state_dir() -> Path:
@@ -36,15 +71,50 @@ def _flag_path(name: str) -> Path:
     return REAUTH_DIR / name
 
 
+@contextmanager
+def _state_lock():
+    folder = _state_dir()
+    lock_file = open(folder / 'state.lock', 'a')
+    try:
+        fcntl.flock(lock_file, fcntl.LOCK_EX)
+        yield
+    finally:
+        try:
+            fcntl.flock(lock_file, fcntl.LOCK_UN)
+        finally:
+            lock_file.close()
+
+
+def _cleanup_qr_files() -> None:
+    for full in (False, True):
+        p = _qr_path(full=full)
+        try:
+            if p.exists():
+                p.unlink()
+        except OSError:
+            pass
+
+
 def ensure_auth_table(db):
     """确保 account_auth 表存在。"""
-    db.execute("""CREATE TABLE IF NOT EXISTS account_auth (
-        account TEXT PRIMARY KEY,
-        status TEXT NOT NULL DEFAULT 'ok',
-        provider TEXT NOT NULL DEFAULT '',
-        reason TEXT NOT NULL DEFAULT '',
-        at INTEGER NOT NULL DEFAULT 0
-    )""")
+    ident = _conn_file_identity(db)
+    if ident is not None and _INITIALIZED_AUTH_DBS.get(ident[0]) == ident[1]:
+        return
+    with _AUTH_INIT_LOCK:
+        ident = _conn_file_identity(db)
+        if ident is not None and _INITIALIZED_AUTH_DBS.get(ident[0]) == ident[1]:
+            return
+        db.execute("""CREATE TABLE IF NOT EXISTS account_auth (
+            account TEXT PRIMARY KEY,
+            status TEXT NOT NULL DEFAULT 'ok',
+            provider TEXT NOT NULL DEFAULT '',
+            reason TEXT NOT NULL DEFAULT '',
+            at INTEGER NOT NULL DEFAULT 0
+        )""")
+        if not getattr(db, 'in_transaction', False):
+            new_ident = _conn_file_identity(db)
+            if new_ident is not None:
+                _INITIALIZED_AUTH_DBS[new_ident[0]] = new_ident[1]
 
 
 def expired_accounts(db=None) -> dict:
@@ -137,6 +207,10 @@ def clear_account_auth_expired(account: str, pid: str = None, detail: str = '', 
             _write(conn)
 
 
+def _proc_stat_path(wpid: int) -> Path:
+    return Path(f'/proc/{wpid}/stat')
+
+
 def _pid_alive(worker_pid) -> bool:
     try:
         wpid = int(worker_pid)
@@ -144,6 +218,19 @@ def _pid_alive(worker_pid) -> bool:
         return False
     if wpid <= 0:
         return False
+    stat_path = _proc_stat_path(wpid)
+    try:
+        if stat_path.is_file():
+            stat_text = stat_path.read_text(encoding='utf-8', errors='replace')
+            rparen = stat_text.rfind(')')
+            if rparen != -1:
+                rest = stat_text[rparen + 1:].lstrip()
+                if rest and rest[0] in ('Z', 'X', 'x'):
+                    return False
+    except FileNotFoundError:
+        return False
+    except OSError:
+        pass
     try:
         os.kill(wpid, 0)
         return True
@@ -155,19 +242,25 @@ def _pid_alive(worker_pid) -> bool:
         return False
 
 
-def write_state(data: dict):
-    """原子写入 reauth/state.json（0600 权限）。"""
+def _write_state_unlocked(data: dict) -> None:
     folder = _state_dir()
-    tmp = folder / f'state.{os.getpid()}.tmp'
+    tmp = folder / f'state.{os.getpid()}.{threading.get_ident()}.{uuid.uuid4().hex[:8]}.tmp'
     payload = json.dumps(data, ensure_ascii=False, separators=(',', ':'))
-    with open(tmp, 'w', encoding='utf-8') as f:
-        os.fchmod(f.fileno(), 0o600)
-        f.write(payload)
-    os.replace(tmp, _state_path())
+    try:
+        with open(tmp, 'w', encoding='utf-8') as f:
+            os.fchmod(f.fileno(), 0o600)
+            f.write(payload)
+        os.replace(tmp, _state_path())
+    except BaseException:
+        try:
+            if tmp.exists():
+                tmp.unlink()
+        except OSError:
+            pass
+        raise
 
 
-def read_state() -> dict | None:
-    """读取当前 reauth 会话状态，若工作进程已退出或超时则自动收敛终态。"""
+def _read_state_unlocked() -> dict | None:
     path = _state_path()
     if not path.is_file():
         return None
@@ -175,24 +268,39 @@ def read_state() -> dict | None:
         st = json.loads(path.read_text(encoding='utf-8'))
     except (OSError, ValueError):
         return None
-    if not isinstance(st, dict):
-        return None
-    status = st.get('status')
-    if status in ACTIVE_STATUSES:
-        now = time.time()
-        expires_at = float(st.get('expires_at') or 0)
-        worker_pid = st.get('worker_pid')
-        if expires_at and now > expires_at + 15:
-            st['status'] = 'expired'
-            st['error'] = st.get('error') or '等待扫码超时，请重新发起授权'
-            st['stage_text'] = st['error']
-            write_state(st)
-        elif worker_pid and not _pid_alive(worker_pid):
-            st['status'] = 'failed'
-            st['error'] = st.get('error') or '授权进程已意外退出，请重试'
-            st['stage_text'] = st['error']
-            write_state(st)
-    return st
+    return st if isinstance(st, dict) else None
+
+
+def write_state(data: dict):
+    """加锁原子写入 reauth/state.json（0600 权限）。"""
+    with _state_lock():
+        _write_state_unlocked(data)
+
+
+def read_state() -> dict | None:
+    """加锁读取当前 reauth 会话状态，若工作进程已退出或超时则自动收敛终态。"""
+    with _state_lock():
+        st = _read_state_unlocked()
+        if st is None:
+            return None
+        status = st.get('status')
+        if status in ACTIVE_STATUSES:
+            now = time.time()
+            expires_at = float(st.get('expires_at') or 0)
+            worker_pid = st.get('worker_pid')
+            if expires_at and now > expires_at + 15:
+                st['status'] = 'expired'
+                st['error'] = st.get('error') or '等待扫码超时，请重新发起授权'
+                st['stage_text'] = st['error']
+                _write_state_unlocked(st)
+                _cleanup_qr_files()
+            elif worker_pid and not _pid_alive(worker_pid):
+                st['status'] = 'failed'
+                st['error'] = st.get('error') or '授权进程已意外退出，请重试'
+                st['stage_text'] = st['error']
+                _write_state_unlocked(st)
+                _cleanup_qr_files()
+        return st
 
 
 def active_reauth() -> dict | None:
@@ -237,45 +345,67 @@ def get_status(pid: str) -> dict:
     return _public_state(st, exp)
 
 
+def _reap_reauth_worker(proc, session_id: str) -> None:
+    try:
+        code = proc.wait()
+    except Exception:
+        return
+    try:
+        with _state_lock():
+            st = _read_state_unlocked()
+            if st and st.get('session_id') == session_id and st.get('status') in ACTIVE_STATUSES:
+                st['status'] = 'failed'
+                st['error'] = st.get('error') or f'授权进程已意外退出（code={code}），请重试'
+                st['stage_text'] = st['error']
+                _write_state_unlocked(st)
+                _cleanup_qr_files()
+    except Exception:
+        pass
+
+
 def start_reauth(pid: str) -> dict:
-    """抢占 device.lock 并启动独立子进程引导登录到授权二维码页面。"""
+    """先抢占 device.lock 再校验状态并启动独立子进程引导登录到授权二维码页面。"""
     from module import role_profiles as profiles
     row = profiles.get(pid)
-    active = active_reauth()
-    if active:
-        if active.get('account') == row['account']:
-            return get_status(pid)
-        raise Issue(f"正在为 {active.get('label', '其他账号')} 重新授权，请稍候")
-    with database() as db:
-        busy_row = db.execute("SELECT running FROM workspace WHERE running<>'' LIMIT 1").fetchone()
-        if busy_row:
-            raise Issue('模拟器当前正在执行调度任务，请等本轮结束后再重新授权')
 
+    Path(D).mkdir(mode=0o700, parents=True, exist_ok=True)
     f = open(D / 'device.lock', 'a')
     try:
         try:
             fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
+            active = active_reauth()
+            if active:
+                if active.get('account') == row['account']:
+                    return get_status(pid)
+                raise Issue(f"正在为 {active.get('label', '其他账号')} 重新授权，请稍候")
             raise Issue('模拟器正忙（识别账号或执行任务中），请稍后再试')
+
+        active = active_reauth()
+        if active:
+            if active.get('account') == row['account']:
+                return get_status(pid)
+            raise Issue(f"正在为 {active.get('label', '其他账号')} 重新授权，请稍候")
+
+        with database() as db:
+            busy_row = db.execute("SELECT running FROM workspace WHERE running<>'' LIMIT 1").fetchone()
+            if busy_row:
+                raise Issue('模拟器当前正在执行调度任务，请等本轮结束后再重新授权')
 
         folder = _state_dir()
         for name in ('cancel.flag', 'refresh.flag', 'qr.png', 'screen.png'):
             p = folder / name
-            if p.exists():
-                p.unlink()
+            try:
+                if p.exists():
+                    p.unlink()
+            except OSError:
+                pass
 
         session_id = uuid.uuid4().hex[:16]
         now = int(time.time())
-        proc = subprocess.Popen(
-            [sys.executable, '-m', 'module.role_reauth', session_id, pid, str(f.fileno())],
-            pass_fds=(f.fileno(),),
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            start_new_session=True,
-        )
         initial = {
             'session_id': session_id,
-            'worker_pid': proc.pid,
+            'worker_pid': 0,
             'pid': pid,
             'account': row['account'],
             'label': row.get('label', ''),
@@ -292,7 +422,41 @@ def start_reauth(pid: str) -> dict:
             'scanned': False,
             'qr_expired': False,
         }
+        # 先落盘初始状态再启动子进程，避免父子进程并发写 state.json 相互覆盖。
         write_state(initial)
+        try:
+            proc = subprocess.Popen(
+                [sys.executable, '-m', 'module.role_reauth', session_id, pid, str(f.fileno())],
+                pass_fds=(f.fileno(),),
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+        except Exception as exc:
+            with _state_lock():
+                cur = _read_state_unlocked()
+                if cur and cur.get('session_id') == session_id:
+                    cur['status'] = 'failed'
+                    cur['error'] = f'启动授权进程失败：{exc}'
+                    cur['stage_text'] = cur['error']
+                    _write_state_unlocked(cur)
+            raise
+
+        with _state_lock():
+            cur = _read_state_unlocked()
+            if cur and cur.get('session_id') == session_id:
+                cur['worker_pid'] = proc.pid
+                _write_state_unlocked(cur)
+                initial = cur
+            else:
+                initial['worker_pid'] = proc.pid
+
+        threading.Thread(
+            target=_reap_reauth_worker,
+            args=(proc, session_id),
+            name=f'reap-reauth-{proc.pid}',
+            daemon=True,
+        ).start()
         return _public_state(initial, expired_accounts())
     finally:
         f.close()
@@ -352,12 +516,20 @@ def _atomic_write_png(path: Path, image_bgr) -> bool:
     ok, data = cv2.imencode('.png', image_bgr)
     if not ok:
         return False
-    tmp = path.parent / f'{path.name}.{os.getpid()}.tmp'
-    with open(tmp, 'wb') as f:
-        os.fchmod(f.fileno(), 0o600)
-        f.write(data.tobytes())
-    os.replace(tmp, path)
-    return True
+    tmp = path.parent / f'{path.name}.{os.getpid()}.{threading.get_ident()}.{uuid.uuid4().hex[:8]}.tmp'
+    try:
+        with open(tmp, 'wb') as f:
+            os.fchmod(f.fileno(), 0o600)
+            f.write(data.tobytes())
+        os.replace(tmp, path)
+        return True
+    except BaseException:
+        try:
+            if tmp.exists():
+                tmp.unlink()
+        except OSError:
+            pass
+        raise
 
 
 def _has_qr_code(im_bgr) -> bool:
@@ -377,6 +549,18 @@ def _is_mpay_activity(dev) -> bool:
         return False
 
 
+def _update_emulator_owner(account: str | None) -> None:
+    try:
+        with database() as db:
+            if account:
+                db.execute("INSERT OR REPLACE INTO meta(k,v) VALUES('emulator_login_account',?)", (account,))
+            else:
+                db.execute("DELETE FROM meta WHERE k='emulator_login_account'")
+            db.execute("INSERT OR REPLACE INTO meta(k,v) VALUES('verified_yard_role','')")
+    except Exception:
+        pass
+
+
 def run_worker(session_id: str, pid: str, lock_fd: int):
     """持有 device.lock 执行切号->展示二维码->轮询扫码成功->恢复调度。"""
     lock_file = os.fdopen(int(lock_fd), 'a')
@@ -392,6 +576,7 @@ def run_worker(session_id: str, pid: str, lock_fd: int):
         return cancelled or _flag_path('cancel.flag').exists()
 
     import cv2
+    from module import role_displacement as disp
     from module import role_profiles as profiles
     from module import role_vision as rv
     from module import sdk_accounts
@@ -401,36 +586,42 @@ def run_worker(session_id: str, pid: str, lock_fd: int):
 
     set_file_logger(pid)
     row = profiles.get(pid)
-    st = read_state() or {}
-    if st.get('session_id') != session_id:
-        now = int(time.time())
-        st = {
-            'session_id': session_id,
-            'worker_pid': os.getpid(),
-            'pid': pid,
-            'account': row['account'],
-            'label': row.get('label', ''),
-            'role_name': row.get('name', ''),
-            'zone': row.get('zone', ''),
-            'status': 'starting',
-            'stage_text': '正在准备模拟器与游戏登录页…',
-            'provider': '',
-            'qr_seq': 0,
-            'qr_updated_at': 0,
-            'started_at': now,
-            'expires_at': now + REAUTH_TIMEOUT,
-            'error': '',
-            'scanned': False,
-            'qr_expired': False,
-        }
-        write_state(st)
+    with _state_lock():
+        st = _read_state_unlocked() or {}
+        if st.get('session_id') != session_id:
+            now = int(time.time())
+            st = {
+                'session_id': session_id,
+                'worker_pid': os.getpid(),
+                'pid': pid,
+                'account': row['account'],
+                'label': row.get('label', ''),
+                'role_name': row.get('name', ''),
+                'zone': row.get('zone', ''),
+                'status': 'starting',
+                'stage_text': '正在准备模拟器与游戏登录页…',
+                'provider': '',
+                'qr_seq': 0,
+                'qr_updated_at': 0,
+                'started_at': now,
+                'expires_at': now + REAUTH_TIMEOUT,
+                'error': '',
+                'scanned': False,
+                'qr_expired': False,
+            }
+            _write_state_unlocked(st)
+        elif not st.get('worker_pid'):
+            st['worker_pid'] = os.getpid()
+            _write_state_unlocked(st)
 
     last_thumb = None
     auth_was_seen = False
 
     def update(**kw):
-        st.update(kw)
-        write_state(st)
+        with _state_lock():
+            st.update(kw)
+            st['worker_pid'] = os.getpid()
+            _write_state_unlocked(st)
 
     def save_qr(im_bgr, auth_info=None, *, force_bump=False):
         nonlocal last_thumb
@@ -448,6 +639,9 @@ def run_worker(session_id: str, pid: str, lock_fd: int):
 
     dev = None
     try:
+        if row['account'] in (disp.cooling() or {}):
+            raise RuntimeError('该网易账号正处于异地登录冷却期，请待冷却结束后再重新授权')
+
         owner = Script(config_name=pid)
         dev = owner.device
 
@@ -462,6 +656,7 @@ def run_worker(session_id: str, pid: str, lock_fd: int):
         if need_relaunch:
             update(status='starting', stage_text='正在启动游戏并等待登录入口…')
             dev.app_stop()
+            _update_emulator_owner(None)
             time.sleep(2)
             dev.app_start()
             boot_deadline = time.monotonic() + 210
@@ -483,6 +678,7 @@ def run_worker(session_id: str, pid: str, lock_fd: int):
 
         # 2. 切到目标网易账号并点击登录。
         update(status='navigating', stage_text=f"正在切换到账号「{row.get('label', '')}」…")
+        _update_emulator_owner(None)
         im_list = rv.enter_list()
         if is_cancelled():
             update(status='cancelled', stage_text='已取消重新授权')
@@ -496,6 +692,9 @@ def run_worker(session_id: str, pid: str, lock_fd: int):
         acct = sdk_accounts.read_account_name(im_login, 333)
         if acct is None or sdk_accounts.normalize_login(row['login']) != acct[0]:
             raise RuntimeError('登录确认页显示的账号与目标账号不一致')
+
+        if row['account'] in (disp.cooling() or {}):
+            raise RuntimeError('该网易账号正处于异地登录冷却期，未点击登录')
 
         def trigger_login(im_cur=None):
             frame_cur = im_cur if im_cur is not None else rv.frame()
@@ -562,6 +761,7 @@ def run_worker(session_id: str, pid: str, lock_fd: int):
             update(status='cancelled', stage_text='已取消重新授权')
             return
         if outcome == 'title':
+            _update_emulator_owner(row['account'])
             clear_account_auth_expired(row['account'], pid=pid, detail='账号授权校验通过，已自动恢复调度')
             update(status='success', stage_text='账号授权当前有效，已登录并恢复调度')
             logger.info(f"重新授权 | {row['label']} | 授权校验通过，已恢复调度")
@@ -572,6 +772,7 @@ def run_worker(session_id: str, pid: str, lock_fd: int):
         im_qr, auth_info = payload
         provider = auth_info.get('provider') or 'QQ'
         save_qr(im_qr, auth_info, force_bump=True)
+        max_deadline = float(st['started_at'] + REAUTH_TIMEOUT + QR_WAIT_TIMEOUT)
         qr_deadline = min(float(st['started_at'] + REAUTH_TIMEOUT), time.time() + QR_WAIT_TIMEOUT)
         update(
             status='qr_ready',
@@ -613,6 +814,7 @@ def run_worker(session_id: str, pid: str, lock_fd: int):
                             trigger_login()
                             o2, p2 = wait_for_qr_or_title(25)
                             if o2 == 'title':
+                                _update_emulator_owner(row['account'])
                                 clear_account_auth_expired(row['account'], pid=pid, detail='重新授权成功，已自动恢复该账号调度')
                                 update(status='success', stage_text='重新授权成功，该账号调度已自动恢复')
                                 return
@@ -622,7 +824,10 @@ def run_worker(session_id: str, pid: str, lock_fd: int):
                                 save_qr(im_qr2, auth2, force_bump=True)
                     except rv.RotationError:
                         pass
+                # 刷新二维码后延长本轮扫码截止时间（受会话总上限约束）
+                qr_deadline = min(max_deadline, time.time() + QR_WAIT_TIMEOUT)
                 update(
+                    expires_at=int(qr_deadline),
                     scanned=False,
                     qr_expired=False,
                     stage_text=f'二维码已刷新，请使用手机 {provider} 扫码确认',
@@ -641,6 +846,7 @@ def run_worker(session_id: str, pid: str, lock_fd: int):
                     time.sleep(1.0)
                     k_chk = rv.kind(rv.frame())
                 if k_chk in SUCCESS_PAGES:
+                    _update_emulator_owner(row['account'])
                     clear_account_auth_expired(row['account'], pid=pid, detail='扫码重新授权成功，已自动恢复该账号调度')
                     update(status='success', stage_text='重新授权成功，该账号调度已自动恢复')
                     logger.info(f"重新授权 | {row['label']} | 扫码授权成功，已恢复调度")
@@ -688,6 +894,9 @@ def run_worker(session_id: str, pid: str, lock_fd: int):
                     )
                 if dev is not None:
                     dev.app_stop()
+                _update_emulator_owner(None)
+            if st.get('status') in TERMINAL_STATUSES:
+                _cleanup_qr_files()
         except Exception:
             pass
         try:

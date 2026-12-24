@@ -18,6 +18,15 @@ STATE_KEY = "idle_logout_state"
 PACKAGE_NAME = "com.netease.onmyoji"
 OFFLINE_PAGES = {"title", "roles", "login", "list", "role_confirm"}
 
+_UNSAFE_ABORT_MARKERS = (
+    "当前角色编号与上次任务不一致",
+    "未尝试点击未知画面",
+)
+
+
+class UnsafeIdleAbort(RuntimeError):
+    """人工正在操作或角色编号不一致，安全中止空闲退出且绝不强杀游戏进程。"""
+
 
 def next_due(plan):
     """计入其他角色、维护恢复和账号冷却，不只看当前角色的下一项。"""
@@ -27,6 +36,7 @@ def next_due(plan):
         max(float(item["due"]), resume)
         for group in ("ready", "waiting")
         for item in plan.get(group, [])
+        if item.get("due") is not None
     ]
     times.extend(
         max(float(item["until"]), resume)
@@ -43,28 +53,41 @@ def due_soon(plan, now):
 
 
 def next_task(plan, current_account=None):
-    """最早的下一项，返回 (生效时间, 账号)；没有返回 None。
+    """最早的下一项实际任务，返回 (生效时间, 账号)；没有返回 None。
 
-    ready/waiting 用 due，blocked 用 until；维护恢复时间按 next_due 的
-    做法计入。查不到账号的项按当前账号处理（宁可留在游戏里等，也不误删
-    登录状态）。
+    仅统计 ready / waiting 的实际任务，以及 blocked 中确有到期任务的项
+    （生效时间夹取到 max(due, until, service.until)）。不再把其他账号
+    裸露的 quiet.until 或无任务的 blocked.until 误判成“下一单任务”。
+    查不到账号的项按当前账号处理（宁可留在游戏里等，也不误删登录状态）。
     """
     from module import role_profiles as profiles
 
     service = plan.get("service") or {}
     resume = float(service.get("until", 0))
     best = None
-    for group, key in (("ready", "due"), ("waiting", "due"), ("blocked", "until"), ("quiet", "until")):
+
+    def _consider(when, pid):
+        nonlocal best
+        try:
+            account = profiles.get(pid)["account"] if pid else current_account
+        except Exception:
+            account = current_account
+        if best is None or when < best[0]:
+            best = (when, account)
+
+    for group in ("ready", "waiting"):
         for item in plan.get(group, []) or []:
-            if item.get(key) is None:
+            if item.get("due") is None:
                 continue
-            when = max(float(item[key]), resume)
-            try:
-                account = profiles.get(item["pid"])["account"]
-            except Exception:
-                account = current_account
-            if best is None or when < best[0]:
-                best = (when, account)
+            _consider(max(float(item["due"]), resume), item.get("pid"))
+
+    for item in plan.get("blocked", []) or []:
+        task_due = item.get("due")
+        if task_due is None:
+            continue
+        until = float(item.get("until") or 0)
+        _consider(max(float(task_due), until, resume), item.get("pid"))
+
     return best
 
 
@@ -148,10 +171,10 @@ def save_state(item, status, detail="", *, reserve=False):
 
 
 def fresh_plan():
-    from datetime import datetime
+    from module.role_clock import now_naive_shanghai
     from module.role_dispatcher import schedule_plan
 
-    return schedule_plan(datetime.now(), {}, {})[1]
+    return schedule_plan(now_naive_shanghai(), {}, {})[1]
 
 
 def exit_current_role(row, still_idle, vision, recover=None, reason=None):
@@ -164,12 +187,12 @@ def exit_current_role(row, still_idle, vision, recover=None, reason=None):
     if page == "yard":
         vision.open_profile()
     elif page != "profile":
-        raise RuntimeError("当前不是庭院或角色设置页，未尝试点击未知画面")
+        raise UnsafeIdleAbort("当前不是庭院或角色设置页，未尝试点击未知画面")
     _, uid = vision.wait_profile_identity(
         row["recognized_name"], row.get("manual_name"), row.get("ocr_at_edit")
     )
     if not row.get("uid") or str(uid) != str(row["uid"]):
-        raise RuntimeError("当前角色编号与上次任务不一致，保留当前登录状态")
+        raise UnsafeIdleAbort("当前角色编号与上次任务不一致，保留当前登录状态")
     if not still_idle():
         return None
     # 复用现有已验证的切号入口，只走到账号列表，不调用 select_account。
@@ -190,11 +213,25 @@ def stop_game_if_long_idle(plan, now, vision):
         return False
     try:
         vision.adb("shell", "am", "force-stop", PACKAGE_NAME)
-        return True
     except Exception as exc:
         from module.logger import logger
         logger.warning("空闲退出 | 关闭游戏进程失败（不影响已退出角色）: %s", exc)
         return False
+    try:
+        from module.role_store import database
+        with database() as db:
+            db.execute("DELETE FROM meta WHERE k IN ('emulator_login_account', 'verified_yard_role')")
+    except Exception as exc:
+        from module.logger import logger
+        logger.warning("空闲退出 | 清理登录归属状态失败: %s", exc)
+    return True
+
+
+def _is_unsafe_abort(exc: Exception) -> bool:
+    if isinstance(exc, UnsafeIdleAbort):
+        return True
+    text = str(exc)
+    return any(marker in text for marker in _UNSAFE_ABORT_MARKERS)
 
 
 def perform(event_id, pid):
@@ -232,6 +269,7 @@ def perform(event_id, pid):
             with database() as db:
                 db.execute("DELETE FROM meta WHERE k='emulator_login_account' AND v=?",
                            (item["row"]["account"],))
+                db.execute("DELETE FROM meta WHERE k='verified_yard_role'")
             if stop_game_if_long_idle(fresh_plan(), time.time(), vision):
                 detail = f"{detail}（已关闭游戏进程以节省资源）"
             save_state(item, "done", detail)
@@ -242,9 +280,14 @@ def perform(event_id, pid):
     except Exception as exc:
         if item:
             detail = "退出未完成，保留正常调度：" + board.reason(exc)
+            # 安全中止（UID 不一致或未知人工操作画面）绝不强杀游戏进程，防止踢掉正在手玩的玩家。
+            if _is_unsafe_abort(exc):
+                save_state(item, "retry", detail)
+                board.record(pid, TASK, "空闲退出", "提醒", detail)
+                logger.warning("空闲退出 | " + detail)
+                return
             # 优雅退出失败时也别让游戏一直占着 CPU：下一单在 5 分钟开外就
             # 直接关掉游戏进程（调度器下次有任务会重拉游戏并重新登录）。
-            # 之前这里只记 retry、不关进程，夜间庭院识别不到时就会一直空转。
             stopped = False
             try:
                 stopped = stop_game_if_long_idle(fresh_plan(), time.time(), vision)

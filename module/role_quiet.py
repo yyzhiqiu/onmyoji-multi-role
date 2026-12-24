@@ -5,15 +5,22 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import threading
 import uuid
 from datetime import datetime, time as dtime, timedelta
 from typing import Iterable
+
+from module.role_clock import TZ, to_shanghai
 
 MAX_WINDOWS_PER_ROLE = 20
 MAX_LABEL_LEN = 24
 _HHMM_RE = re.compile(r'^([01]\d|2[0-3]):([0-5]\d)\Z')
 _TASK_RE = re.compile(r'^[A-Za-z][A-Za-z0-9_]{0,63}\Z')
+
+_QUIET_INIT_LOCK = threading.Lock()
+_INITIALIZED_QUIET_DBS: dict[str, tuple[int, int]] = {}
 
 
 def parse_hhmm(value: str) -> dtime:
@@ -105,17 +112,18 @@ def window_end_if_active(dt: datetime, win: dict) -> datetime | None:
         return None
     if start == end:
         return None
-    cur = dt.time()
+    local_dt = to_shanghai(dt) if dt.tzinfo is not None else dt
+    cur = local_dt.time()
     if start < end:
         if start <= cur < end:
-            return dt.replace(hour=end.hour, minute=end.minute, second=0, microsecond=0)
+            return local_dt.replace(hour=end.hour, minute=end.minute, second=0, microsecond=0)
         return None
     # 跨午夜区间，例如 23:00 - 07:00
     if cur >= start:
-        nxt = dt + timedelta(days=1)
+        nxt = local_dt + timedelta(days=1)
         return nxt.replace(hour=end.hour, minute=end.minute, second=0, microsecond=0)
     if cur < end:
-        return dt.replace(hour=end.hour, minute=end.minute, second=0, microsecond=0)
+        return local_dt.replace(hour=end.hour, minute=end.minute, second=0, microsecond=0)
     return None
 
 
@@ -149,9 +157,10 @@ def active_quiet_until(
     matched = [w for w in (windows or []) if w.get('enabled', True) and _matches_scope(w, task)]
     if not matched:
         return None, ''
-    cursor = dt
+    base_dt = to_shanghai(dt) if dt.tzinfo is not None else dt
+    cursor = base_dt
     first_label = ''
-    limit = dt + timedelta(hours=24)
+    limit = base_dt + timedelta(hours=24)
     for _ in range(len(matched) + 2):
         best_end = None
         best_win = None
@@ -168,7 +177,7 @@ def active_quiet_until(
         if cursor >= limit:
             cursor = limit
             break
-    if cursor > dt:
+    if cursor > base_dt:
         return cursor, first_label
     return None, ''
 
@@ -187,6 +196,13 @@ def project_task_due(
       deferred_by_quiet=True，便于看板提前展示真实执行时间；
     - 否则保持原 due，deferred_by_quiet=False。
     """
+    if isinstance(due, str):
+        due = datetime.fromisoformat(due)
+    if isinstance(now, str):
+        now = datetime.fromisoformat(now)
+    if due.tzinfo is not None or now.tzinfo is not None:
+        due = to_shanghai(due)
+        now = to_shanghai(now)
     probe = now if due <= now else due
     until, label = active_quiet_until(probe, windows, task=task)
     if until is not None and until > probe:
@@ -194,11 +210,50 @@ def project_task_due(
     return due, False, ''
 
 
+def _conn_file_identity(db) -> tuple[str, tuple[int, int]] | None:
+    try:
+        rows = db.execute("PRAGMA database_list").fetchall()
+        for row in rows:
+            if row[1] == 'main' and row[2]:
+                path = os.path.realpath(row[2])
+                st = os.stat(path)
+                if st.st_size > 0:
+                    return path, (st.st_dev, st.st_ino)
+    except Exception:
+        pass
+    return None
+
+
+def _reset_quiet_cache(resolved_path: str | None) -> None:
+    with _QUIET_INIT_LOCK:
+        if resolved_path is None:
+            _INITIALIZED_QUIET_DBS.clear()
+        else:
+            _INITIALIZED_QUIET_DBS.pop(resolved_path, None)
+
+
+try:
+    from module.role_store import register_schema_reset_hook as _reg_reset
+    _reg_reset(_reset_quiet_cache)
+except Exception:
+    pass
+
+
 def ensure_quiet_table(db) -> None:
-    db.execute("""CREATE TABLE IF NOT EXISTS role_quiet_windows (
-        pid TEXT PRIMARY KEY,
-        windows TEXT NOT NULL DEFAULT '[]'
-    )""")
+    ident = _conn_file_identity(db)
+    if ident is not None and _INITIALIZED_QUIET_DBS.get(ident[0]) == ident[1]:
+        return
+    with _QUIET_INIT_LOCK:
+        ident = _conn_file_identity(db)
+        if ident is not None and _INITIALIZED_QUIET_DBS.get(ident[0]) == ident[1]:
+            return
+        db.execute("""CREATE TABLE IF NOT EXISTS role_quiet_windows (
+            pid TEXT PRIMARY KEY,
+            windows TEXT NOT NULL DEFAULT '[]'
+        )""")
+        new_ident = _conn_file_identity(db)
+        if new_ident is not None:
+            _INITIALIZED_QUIET_DBS[new_ident[0]] = new_ident[1]
 
 
 def load_windows_map(db=None) -> dict[str, list[dict]]:

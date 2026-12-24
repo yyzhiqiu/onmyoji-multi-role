@@ -4,6 +4,30 @@ import re
 import cv2
 import numpy as np
 
+
+def _ambiguous_account_error_cls():
+    """Return an error class subclassing both AmbiguousAccountError (HardStopError) and role_vision.RotationError."""
+    try:
+        from module.exception import AmbiguousAccountError as _BaseAmbiguous
+    except ImportError:
+        class _BaseAmbiguous(RuntimeError):
+            pass
+    try:
+        from module.role_vision import RotationError as _RVRotationError
+    except ImportError:
+        _RVRotationError = None
+    if _RVRotationError is None or issubclass(_BaseAmbiguous, _RVRotationError):
+        return _BaseAmbiguous
+    cached = getattr(_ambiguous_account_error_cls, '_cache', None)
+    if cached is not None and cached[0] is _BaseAmbiguous and cached[1] is _RVRotationError:
+        return cached[2]
+
+    class AmbiguousAccountError(_BaseAmbiguous, _RVRotationError):
+        """Duplicate account display names prevent safe account selection."""
+
+    _ambiguous_account_error_cls._cache = (_BaseAmbiguous, _RVRotationError, AmbiguousAccountError)
+    return AmbiguousAccountError
+
 @lru_cache(maxsize=1)
 def _sdk_logo():
     return cv2.imread(str(Path(__file__).resolve().parents[1]/'rotation_reference'/'account-list-logo.png'))
@@ -67,7 +91,7 @@ def visible_accounts(image):
             raise RotationError('有一行账号名称未读清，请等列表停稳后重新识别')
         name, x, y = row
         if name in result:
-            raise RotationError('网易列表有重复的账号显示名称，无法安全区分')
+            raise _ambiguous_account_error_cls()('网易列表有重复的账号显示名称，无法安全区分')
         result[name] = (x, y)
     if not result:
         raise RotationError('当前屏没有可完整读取的账号行')
@@ -134,7 +158,7 @@ def walk_accounts(image, target=None):
             raise RotationError('翻页后账号行不连续，本次没有使用不完整的账号名单')
         extra=page[overlap:]
         if set(extra).intersection(ordered):
-            raise RotationError('网易列表有同名账号，无法安全区分')
+            raise _ambiguous_account_error_cls()('网易列表有同名账号，无法安全区分')
         ordered.extend(extra)
         if _same(previous,current) and not _footer(image):
             raise RotationError('未能确认网易账号列表底部，请重新识别')

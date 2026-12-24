@@ -19,6 +19,7 @@ from module.device.method.scrcpy import Scrcpy
 from module.device.method.nemu_ipc import NemuIpc
 from module.exception import RequestHumanTakeover, ScriptError
 from module.logger import logger
+from module.role_clock import now_naive_shanghai
 
 
 class Screenshot(Adb, DroidCast, Scrcpy, Window, NemuIpc):
@@ -59,9 +60,9 @@ class Screenshot(Adb, DroidCast, Scrcpy, Window, NemuIpc):
         self._screenshot_interval.reset()
 
         for _ in range(2):
-            method = self.screenshot_methods.get(
-                self.config.script.device.screenshot_method,
-                self.screenshot_adb  # 第二个参数默认的是screenshot_adb
+            method = (
+                self.screenshot_methods.get(self.config.script.device.screenshot_method)
+                or self.screenshot_adb
             )
             self.image = method()
 
@@ -72,7 +73,7 @@ class Screenshot(Adb, DroidCast, Scrcpy, Window, NemuIpc):
 
             # if self.config.Error_SaveError:
             if self.config.script.error.save_error:
-                self.screenshot_deque.append({'time': datetime.now(), 'image': self.image})
+                self.screenshot_deque.append({'time': now_naive_shanghai(), 'image': self.image})
 
             if self.check_screen_size() and self.check_screen_black():
                 break

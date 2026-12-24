@@ -1,20 +1,30 @@
 """同一台模拟器，一次执行一个已核验身份的角色任务。"""
 import copy
-from module import role_board as board
+from datetime import datetime, timedelta, timezone
 import functools
+import inspect
 import json
 import os
+from pathlib import Path
 import signal
 import subprocess
 import sys
 import time
-from datetime import datetime, timedelta, timezone
-from pathlib import Path
-from filelock import FileLock,Timeout
+
+from filelock import FileLock, Timeout
+
+from module import role_board as board
 from module import role_profiles as profiles
-from module.role_store import database,device_lock
-from module.config.config import Config
 from module.config.anti_ban import AntiBanGuard
+from module.config.config import Config
+from module.role_clock import (
+    TZ,
+    from_timestamp_shanghai,
+    now_naive_shanghai,
+    parse_naive_shanghai_iso,
+    shanghai_timestamp,
+)
+from module.role_store import database, device_lock
 
 ROTATION_RETRY_LIMIT = 2
 ROTATION_HARD_STOP_MARKERS = (
@@ -24,6 +34,7 @@ ROTATION_HARD_STOP_MARKERS = (
     '有重复的账号显示名称',
     '没有可用于核验的角色名',
     '角色勾选标记缺失',
+    '角色编号改变',
 )
 SOFT_DEFER_MINUTES = {
     'KekkaiUtilize': 15,
@@ -37,14 +48,94 @@ SOFT_DEFER_MINUTES = {
 }
 TASK_SOFT_FAIL_LIMIT = 2
 
+ENTRY_PAGES = {'title', 'yard', 'login', 'center', 'list', 'role_confirm', 'profile'}
+LAUNCH_ENTRY_TIMEOUT = 240
+HARD_STOP_EXIT_CODE = 78
+
+KEKKAI_TASK_TIMEOUT_SECONDS = 25 * 60
+DEFAULT_TASK_TIMEOUT_SECONDS = 45 * 60
+SAME_ROLE_FAST_RELAY_SECONDS = 10 * 60
+VERIFIED_YARD_META_KEY = 'verified_yard_role'
+NOOP_BACKOFF_STEPS = (30, 60, 120, 300)
+
+_DEFAULT_IDEMPOTENT_TASKS = frozenset({'KekkaiActivation', 'KekkaiUtilize', 'Delegation'})
+
 
 class RotationRetryPending(RuntimeError):
     """切号/核验阶段（任务尚未执行）可安全重启游戏并延迟重试。"""
 
 
+def _idempotent_tasks():
+    return getattr(profiles, 'IDEMPOTENT_TASKS', _DEFAULT_IDEMPOTENT_TASKS)
+
+
+def task_timeout_seconds(command: str) -> int:
+    if command in ('KekkaiActivation', 'KekkaiUtilize'):
+        return KEKKAI_TASK_TIMEOUT_SECONDS
+    return DEFAULT_TASK_TIMEOUT_SECONDS
+
+
+def _hard_stop_error_cls():
+    try:
+        from module.exception import HardStopError
+        if isinstance(HardStopError, type) and issubclass(HardStopError, BaseException):
+            return HardStopError
+    except ImportError:
+        pass
+    return None
+
+
 def is_recoverable_rotation_error(exc) -> bool:
+    hard_cls = _hard_stop_error_cls()
+    if hard_cls is not None and isinstance(exc, hard_cls):
+        return False
     text = str(exc)
     return not any(marker in text for marker in ROTATION_HARD_STOP_MARKERS)
+
+
+def is_hard_stop_error(exc) -> bool:
+    hard_cls = _hard_stop_error_cls()
+    if hard_cls is not None and isinstance(exc, hard_cls):
+        return True
+    from module.role_vision import RotationError
+    return isinstance(exc, RotationError) and not is_recoverable_rotation_error(exc)
+
+
+def _mark_emulator_dirty(reason: str, db=None) -> None:
+    try:
+        from module import role_handoff as handoff
+        fn = getattr(handoff, 'mark_emulator_dirty', None)
+        if callable(fn):
+            fn(reason, db=db)
+            return
+    except Exception:
+        pass
+    clear_verified_yard_role(db=db)
+
+
+def set_verified_yard_role(db, pid: str, account: str, uid: str, *, at: float | None = None) -> None:
+    payload = json.dumps(
+        {
+            'pid': str(pid),
+            'account': str(account),
+            'uid': str(uid),
+            'at': int(time.time() if at is None else at),
+        },
+        ensure_ascii=False,
+        separators=(',', ':'),
+    )
+    db.execute("INSERT OR REPLACE INTO meta(k,v) VALUES(?,?)", (VERIFIED_YARD_META_KEY, payload))
+
+
+def clear_verified_yard_role(db=None) -> None:
+    if db is not None:
+        db.execute("INSERT OR REPLACE INTO meta(k,v) VALUES(?, '')", (VERIFIED_YARD_META_KEY,))
+        return
+    try:
+        with database() as conn:
+            conn.execute("INSERT OR REPLACE INTO meta(k,v) VALUES(?, '')", (VERIFIED_YARD_META_KEY,))
+    except Exception:
+        pass
 
 
 def consume_rotation_retry(db, pid: str, command: str, due: str):
@@ -82,18 +173,32 @@ def reset_task_soft_fail(db, pid: str, command: str):
     db.execute('DELETE FROM meta WHERE k=?', (f'task_soft_fail:{pid}:{command}',))
 
 
-ENTRY_PAGES = {'title', 'yard', 'login', 'center', 'list', 'role_confirm', 'profile'}
-LAUNCH_ENTRY_TIMEOUT = 240
-HARD_STOP_EXIT_CODE = 78
+def _call_task_delay_target(cfg, task: str, target_dt: datetime) -> None:
+    sig = inspect.signature(cfg.task_delay)
+    params = sig.parameters
+    has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+    if has_var_kw or 'server' in params:
+        cfg.task_delay(task=task, success=None, server=False, target=target_dt)
+    else:
+        cfg.task_delay(task=task, success=True, target=target_dt)
 
 
-def is_hard_stop_error(exc) -> bool:
-    from module.role_vision import RotationError
-    return isinstance(exc, RotationError) and not is_recoverable_rotation_error(exc)
+def _call_prepare(interrupt, row, app_running: bool | None) -> None:
+    prepare_fn = interrupt.prepare
+    try:
+        sig = inspect.signature(prepare_fn)
+        params = sig.parameters
+        has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+        if has_var_kw or 'app_running' in params:
+            prepare_fn(row, app_running=app_running)
+            return
+    except (TypeError, ValueError):
+        pass
+    prepare_fn(row)
 
 
 def _advance_skipped_task(pid: str, command: str, due: str = '') -> str:
-    now = datetime.now()
+    now = now_naive_shanghai()
     cfg = Config(pid)
     cfg.update_scheduler()
     before_next = next((t.next_run for t in cfg.pending_task + cfg.waiting_task if t.command == command), None)
@@ -107,35 +212,48 @@ def _advance_skipped_task(pid: str, command: str, due: str = '') -> str:
     if after_next is None or after_next <= now or (due and str(after_next) == due):
         fallback_dt = now + timedelta(hours=1)
         try:
-            updated.task_delay(task=command, success=True, target=fallback_dt)
+            _call_task_delay_target(updated, command, fallback_dt)
             after_next = fallback_dt
         except Exception:
             after_next = before_next or fallback_dt
     return after_next.strftime('%m-%d %H:%M') if hasattr(after_next, 'strftime') else str(after_next)
 
 
+def _capture_diagnostic_frame(pid: str, command: str, exc, device=None) -> None:
+    shot = getattr(exc, 'screenshot', None)
+    if shot is not None:
+        save_task_frame(shot[:, :, ::-1], pid, command)
+        return
+    if device is not None and getattr(device, 'image', None) is not None:
+        save_task_frame(device.image, pid, command)
+        return
+    try:
+        from module.role_vision import frame
+        im = frame()
+        if im is not None:
+            save_task_frame(im[:, :, ::-1], pid, command)
+    except Exception:
+        pass
+
+
 def _skip_task_with_notice(pid, row, command, due, job, config, device, exc):
     from module.logger import logger
     from module.role_handoff import return_from_known_page
     from module.role_vision import frame, kind, wait as wait_login_pages
+
     reason_text = board.reason(exc)
-    shot = getattr(exc, 'screenshot', None)
-    if shot is not None:
-        save_task_frame(shot[:, :, ::-1], pid, command)
-    elif device is not None and getattr(device, 'image', None) is not None:
-        save_task_frame(device.image, pid, command)
-    elif device is not None:
-        try:
-            save_task_frame(frame()[:, :, ::-1], pid, command)
-        except Exception:
-            pass
+    if device is not None or getattr(exc, 'screenshot', None) is not None:
+        _capture_diagnostic_frame(pid, command, exc, device)
     next_str = _advance_skipped_task(pid, command, due)
     status_text = f'已跳过：{reason_text}'
     with database() as db:
         reset_task_soft_fail(db, pid, command)
         clear_rotation_retry(db, pid)
-        db.execute("INSERT OR REPLACE INTO history(task,due,a,zone,status) VALUES(?,?,?,?,?)",
-                   (*job, status_text))
+        clear_verified_yard_role(db=db)
+        db.execute(
+            "INSERT OR REPLACE INTO history(task,due,a,zone,status) VALUES(?,?,?,?,?)",
+            (*job, status_text),
+        )
         profiles.add_notice(pid, command, reason_text, kind='skipped', next_run=next_str, db=db)
     summary = f'已跳过本轮（{reason_text}），下次计划 {next_str}'
     display_name = row.get('manual_name') or row.get('name')
@@ -143,15 +261,18 @@ def _skip_task_with_notice(pid, row, command, due, job, config, device, exc):
     if device is not None:
         try:
             if kind(frame()) == 'other' and not return_from_known_page(config, device):
-                relaunch_to_entry(device, wait_login_pages, LAUNCH_ENTRY_TIMEOUT)
+                if not relaunch_to_entry(device, wait_login_pages, LAUNCH_ENTRY_TIMEOUT):
+                    _mark_emulator_dirty(f'跳过 {command} 后重启回登录入口未完成')
         except Exception as cleanup_exc:
             logger.warning(f'跳过任务后恢复模拟器画面未完成：{cleanup_exc}')
+            _mark_emulator_dirty(f'跳过 {command} 后恢复画面异常：{cleanup_exc}')
     return '提醒', summary
 
 
 def relaunch_to_entry(device, wait_fn, limit: int = LAUNCH_ENTRY_TIMEOUT) -> bool:
     """在持有设备锁期间重启游戏并等待回到可识别登录入口，避免把启动黑屏留给下一角色。"""
     from module.logger import logger
+    clear_verified_yard_role()
     try:
         device.app_stop()
         time.sleep(2)
@@ -162,10 +283,42 @@ def relaunch_to_entry(device, wait_fn, limit: int = LAUNCH_ENTRY_TIMEOUT) -> boo
         logger.warning(f'重启游戏等待登录入口未完成：{exc}')
         return False
 
+
 def due_tasks(pid):
-    config=Config(pid)
+    config = Config(pid)
     config.update_scheduler()
-    return config,config.pending_task,config.waiting_task
+    return config, config.pending_task, config.waiting_task
+
+
+def _record_noop_backoff(noop_backoff: dict, key: tuple[str, str, str], now_mono: float | None = None) -> float:
+    now_m = time.monotonic() if now_mono is None else now_mono
+    prev_streak, _ = noop_backoff.get(key, (0, 0.0))
+    streak = prev_streak + 1
+    wait_sec = NOOP_BACKOFF_STEPS[min(streak - 1, len(NOOP_BACKOFF_STEPS) - 1)]
+    noop_backoff[key] = (streak, now_m + wait_sec)
+    return float(wait_sec)
+
+
+def _is_noop_backed_off(noop_backoff: dict | None, key: tuple[str, str, str], now_mono: float | None = None) -> float:
+    if not noop_backoff:
+        return 0.0
+    entry = noop_backoff.get(key)
+    if not entry:
+        return 0.0
+    now_m = time.monotonic() if now_mono is None else now_mono
+    remaining = entry[1] - now_m
+    if remaining <= 0:
+        noop_backoff.pop(key, None)
+        return 0.0
+    return remaining
+
+
+def _prune_noop_backoff(noop_backoff: dict, now_mono: float | None = None) -> None:
+    now_m = time.monotonic() if now_mono is None else now_mono
+    for k, (_, until_m) in list(noop_backoff.items()):
+        if until_m <= now_m:
+            noop_backoff.pop(k, None)
+
 
 # 同账号粘性：切一次号要走登录、选区、双帧 UID 核验、回庭院，耗时
 # 几分钟且多一次顶号/风控风险。用“虚拟到期时间”实现软粘性：刚跑完
@@ -175,14 +328,11 @@ def due_tasks(pid):
 STICKY_BONUS_SECONDS = 2 * 60 * 60
 STICKY_DEMON_ENCOUNTER_BONUS_SECONDS = 30 * 60
 
-def schedule_plan(now, guards, cache, deferred=None, last_account=None):
-    # 同账号粘性：单模拟器切一次号要走登录、选区、双帧 UID 核验、回庭院，
-    # 耗时几分钟且多一次顶号/风控风险。刚跑完某账号后，若该账号还有已到点
-    # 的任务，优先把它跑完再切号，避免 A -> B -> A 来回切。实现为排序时
-    # 的虚拟到期时间加成（见下方），而非硬性置顶：其他账号逾期远超加成
-    # 幅度时仍会赢，不会饿死；逢魔之时窗口短，另给小幅加成防错过。
+
+def schedule_plan(now, guards, cache, deferred=None, last_account=None, noop_backoff=None):
     from module.role_displacement import cooling, service_pause
     from module import role_quiet
+
     blocked = cooling()
     service = service_pause()
     reauth_active = None
@@ -198,65 +348,113 @@ def schedule_plan(now, guards, cache, deferred=None, last_account=None):
             int(reauth_active.get('expires_at') or (time.time() + 180)),
             f"正在为 {reauth_active.get('label', '账号')} 重新授权，等待扫码完成",
         )
-    choices=[]; ready=[]; waiting=[]; paused=[]; quiet_roles=[]; idle=[]
+
+    choices = []
+    ready = []
+    waiting = []
+    paused = []
+    quiet_roles = []
+    idle = []
     rows = profiles.available()
+    active_pids = {r['id'] for r in rows}
+    # 清理已下线/回收站角色在内存中的配置缓存，避免长期驻留泄漏。
+    for stale_pid in list(cache.keys()):
+        if stale_pid not in active_pids:
+            cache.pop(stale_pid, None)
+    for stale_pid in list(guards.keys()):
+        if stale_pid not in active_pids:
+            guards.pop(stale_pid, None)
+
     eff_windows = role_quiet.effective_windows_by_role(rows, role_quiet.load_windows_map())
+    now_mono = time.monotonic()
+    now_epoch = time.time()
+
     for row in rows:
-        pid=row['id']
+        pid = row['id']
         if row['problem']:
-            paused.append(dict(pid=pid,reason=row['problem']))
+            paused.append(dict(pid=pid, reason=row['problem']))
             continue
         if not row['enabled']:
             continue
         if row['account'] in blocked:
-            paused.append(dict(pid=pid,reason='该账号其他设备登录，冷却中',until=int(blocked[row['account']])))
+            paused.append(dict(pid=pid, reason='该账号其他设备登录，冷却中', until=int(blocked[row['account']])))
             continue
         if row['account'] in auth_expired:
             info = auth_expired[row['account']]
-            paused.append(dict(pid=pid,reason=info.get('reason') or '授权已过期，请重新扫码授权'))
+            paused.append(dict(pid=pid, reason=info.get('reason') or '授权已过期，请重新扫码授权'))
             continue
-        delay=(deferred or {}).get(pid,0)-time.monotonic()
-        if delay>0:
-            paused.append(dict(pid=pid,reason='等待登录页面恢复后重试',until=int(time.time()+delay)))
+        delay = (deferred or {}).get(pid, 0) - now_mono
+        if delay > 0:
+            paused.append(dict(pid=pid, reason='等待登录页面恢复后重试', until=int(now_epoch + delay)))
             continue
         role_wins = eff_windows.get(pid, [])
         if not row['running']:
             q_until, q_label = role_quiet.active_quiet_until(now, role_wins, task=None)
             if q_until:
-                quiet_roles.append(dict(pid=pid, reason=q_label or '免打扰时段', until=int(q_until.timestamp())))
+                quiet_roles.append(dict(pid=pid, reason=q_label or '免打扰时段', until=int(shanghai_timestamp(q_until))))
                 continue
-        stamp=(profiles.CONFIG/(pid+'.json')).stat().st_mtime_ns
-        if pid not in cache or cache[pid][0]!=stamp:cache[pid]=(stamp,Config(pid))
-        cfg=cache[pid][1]
-        if not row['running']:
-            wake=guards.setdefault(pid,AntiBanGuard()).wake_time(now,cfg.script.anti_ban)
-            if wake:
-                paused.append(dict(pid=pid,reason='处于角色配置的休息时段',until=int(wake.timestamp())))
-                continue
-        cfg.update_scheduler()
+        try:
+            stamp = (profiles.CONFIG / (pid + '.json')).stat().st_mtime_ns
+            if pid not in cache or cache[pid][0] != stamp:
+                cache[pid] = (stamp, Config(pid))
+            cfg = cache[pid][1]
+            if not row['running']:
+                wake = guards.setdefault(pid, AntiBanGuard()).wake_time(now, cfg.script.anti_ban)
+                if wake:
+                    paused.append(dict(pid=pid, reason='处于角色配置的休息时段', until=int(shanghai_timestamp(wake))))
+                    continue
+            cfg.update_scheduler()
+        except Exception as exc:
+            from module.logger import logger
+            logger.warning(f'角色配置加载异常，已隔离该角色 ({pid}): {exc}')
+            cache.pop(pid, None)
+            paused.append(dict(pid=pid, reason=f'角色配置文件异常：{board.reason(exc)}'))
+            continue
+
         picked_for_role = False
-        for pending,tasks in [(True,cfg.pending_task),(False,cfg.waiting_task)]:
+        for pending, tasks in [(True, cfg.pending_task), (False, cfg.waiting_task)]:
             for task in tasks:
-                if task.command==row['running'] and str(task.next_run)==row['due']:continue
+                task_due_str = str(task.next_run)
+                if task.command == row['running'] and task_due_str == row['due']:
+                    continue
+                raw_ts = int(shanghai_timestamp(task.next_run))
                 eff_due, q_deferred, q_label = role_quiet.project_task_due(task.next_run, now, role_wins, task.command)
+                eff_ts = int(shanghai_timestamp(eff_due))
                 if pending and q_deferred:
                     waiting.append(dict(
-                        pid=pid, task=task.command, due=int(eff_due.timestamp()),
-                        quiet_until=int(eff_due.timestamp()), quiet_label=q_label,
+                        pid=pid,
+                        task=task.command,
+                        due=eff_ts,
+                        raw_due=raw_ts,
+                        quiet_until=eff_ts,
+                        quiet_label=q_label,
                     ))
                     continue
-                entry=dict(pid=pid,task=task.command,due=int(eff_due.timestamp()))
+                if pending:
+                    rem = _is_noop_backed_off(noop_backoff, (pid, task.command, task_due_str), now_mono)
+                    if rem > 0:
+                        waiting.append(dict(
+                            pid=pid,
+                            task=task.command,
+                            due=max(eff_ts, int(now_epoch + rem)),
+                            raw_due=raw_ts,
+                        ))
+                        continue
+                entry = dict(pid=pid, task=task.command, due=eff_ts, raw_due=raw_ts)
                 if q_deferred:
-                    entry['quiet_until'] = int(eff_due.timestamp())
+                    entry['quiet_until'] = eff_ts
                     entry['quiet_label'] = q_label
                 if pending and not picked_for_role and not row['running']:
-                    key=(task.next_run,task.priority,row['account'],row['zone'],pid,task.command)
-                    choices.append((key,entry))
+                    key = (task.next_run, task.priority, row['account'], row['zone'], pid, task.command)
+                    choices.append((key, entry))
                     picked_for_role = True
                 elif pending:
-                    ready.append(dict(**entry,behind=True))
-                else:waiting.append(entry)
-        if not row['running'] and not cfg.pending_task and not cfg.waiting_task:idle.append(pid)
+                    ready.append(dict(**entry, behind=True))
+                else:
+                    waiting.append(entry)
+        if not row['running'] and not cfg.pending_task and not cfg.waiting_task:
+            idle.append(pid)
+
     if last_account:
         def sticky_key(pair):
             key, _ = pair
@@ -271,31 +469,52 @@ def schedule_plan(now, guards, cache, deferred=None, last_account=None):
         # 按虚拟到期时间排序；返回的 choice 元组本身保持原 6 元形状不变。
         choices.sort(key=sticky_key)
     else:
-        choices.sort(key=lambda pair:pair[0])
+        choices.sort(key=lambda pair: pair[0])
+
     # 保留原到期时间和排序，只暂缓领取；开服后仍由唯一调度器逐个执行。
-    service_info=dict(until=service[0],reason=service[1]) if service else None
-    return (choices[0][0] if choices and not service else None),dict(service=service_info,ready=[e for _,e in choices]+ready,
-             waiting=sorted(waiting,key=lambda e:e['due']),blocked=paused,quiet=quiet_roles,idle=idle)
+    service_info = dict(until=service[0], reason=service[1]) if service else None
+    return (
+        choices[0][0] if choices and not service else None,
+        dict(
+            service=service_info,
+            ready=[e for _, e in choices] + ready,
+            waiting=sorted(waiting, key=lambda e: e['due']),
+            blocked=paused,
+            quiet=quiet_roles,
+            idle=idle,
+        ),
+    )
+
 
 def save_task_frame(image, pid, command):
     """按角色和任务保留最近一次异常画面，后续切号不会覆盖其他角色的现场。"""
     import cv2
     from tempfile import NamedTemporaryFile
     from module.role_store import D
+
     if image is None:
         return
+    tmp_name = None
     try:
         ok, data = cv2.imencode('.png', image[:, :, ::-1])
         if ok:
-            folder = D/'diagnostics'
+            folder = D / 'diagnostics'
             folder.mkdir(mode=0o700, exist_ok=True)
             with NamedTemporaryFile(dir=folder, delete=False) as tmp:
+                tmp_name = tmp.name
+                os.fchmod(tmp.fileno(), 0o600)
                 tmp.write(data.tobytes())
-            target = folder/f'{pid}-{command}.png'
-            os.replace(tmp.name, target)
+            target = folder / f'{pid}-{command}.png'
+            os.replace(tmp_name, target)
+            tmp_name = None
             from module.logger import logger
             logger.info(f'任务异常现场已保存：{target}')
     except (OSError, cv2.error) as exc:
+        if tmp_name:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
         from module.logger import logger
         logger.warning(f'任务排障截图未保存：{exc}')
 
@@ -312,9 +531,6 @@ def foster_recheck_minutes(db, job):
             break
         consecutive += 1
     return (5, 15, 30)[consecutive]
-
-
-SAME_ROLE_FAST_RELAY_SECONDS = 10 * 60
 
 
 def _same_role_in_yard(pid, row):
@@ -336,8 +552,8 @@ def _same_role_in_yard(pid, row):
     return None
 
 
-def _can_fast_relay_in_yard(pid, row, page, *, now=None) -> bool:
-    """同角色 10 分钟内连续任务且已在庭院、已有绑定 UID、无任何其他角色或空闲退出事件穿插时，可免开设置页直接接力。"""
+def _can_fast_relay_in_yard(pid, row, page, *, now=None, require_marker: bool = False) -> bool:
+    """同角色 10 分钟内连续任务且已在庭院、已有绑定 UID、无穿插事件且庭院核验标记有效时，可免开设置页直接接力。"""
     if page != 'yard':
         return False
     stored_uid = str(row.get('uid') or '').strip()
@@ -345,16 +561,42 @@ def _can_fast_relay_in_yard(pid, row, page, *, now=None) -> bool:
     if not stored_uid or not expected_name:
         return False
     from module.role_displacement import cooling
-    if row['account'] in cooling():
+    if row['account'] in (cooling() or {}):
         return False
     cur_ts = float(time.time() if now is None else now)
     with database() as db:
         owner = db.execute("SELECT v FROM meta WHERE k='emulator_login_account'").fetchone()
         if not owner or owner[0] != row['account']:
             return False
-        last_end = db.execute(
-            "SELECT id, at, pid, level FROM schedule_events WHERE phase='结束' ORDER BY id DESC LIMIT 1"
-        ).fetchone()
+        marker_row = db.execute("SELECT v FROM meta WHERE k=?", (VERIFIED_YARD_META_KEY,)).fetchone()
+        if marker_row is not None:
+            raw_marker = marker_row[0] or ''
+            if not raw_marker:
+                return False
+            try:
+                marker = json.loads(raw_marker)
+                if not isinstance(marker, dict):
+                    return False
+                if (
+                    marker.get('pid') != pid
+                    or marker.get('account') != row['account']
+                    or str(marker.get('uid') or '') != stored_uid
+                ):
+                    return False
+                marker_age = cur_ts - float(marker.get('at'))
+                if marker_age < 0 or marker_age > SAME_ROLE_FAST_RELAY_SECONDS:
+                    return False
+            except (ValueError, TypeError):
+                return False
+        elif require_marker:
+            return False
+
+        try:
+            last_end = db.execute(
+                "SELECT id, at, pid, level FROM schedule_events WHERE phase='结束' ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+        except Exception:
+            return False
         if not last_end or last_end['pid'] != pid or last_end['level'] == '异常':
             return False
         try:
@@ -416,60 +658,122 @@ def _verify_current_role_in_yard(row, page, *, before_verify=None):
     raise RotationError('已核实角色，但设置页未能返回庭院')
 
 
-def run_job(pid,command,due):
-    from module.logger import logger,set_file_logger
-    from script import Script,load_module
+def _effective_quiet_windows_for_pid(pid: str, row: dict) -> list[dict]:
+    try:
+        from module import role_quiet
+        rows = profiles.available()
+        stored = role_quiet.load_windows_map()
+        return role_quiet.effective_windows_by_role(rows, stored).get(pid, [])
+    except Exception:
+        return []
+
+
+def run_job(pid, command, due):
+    from module.logger import logger, set_file_logger
+    from script import Script, load_module
     from tasks.GameUi.game_ui import GameUi
     from tasks.GameUi.page import page_main
-    from module.exception import FosterPreflightUnclear, GamePageUnknownError, GameStuckError, GameTooManyClickError, TaskEnd
+    from module.exception import (
+        FosterPreflightUnclear,
+        GamePageUnknownError,
+        GameStuckError,
+        GameTooManyClickError,
+        TaskEnd,
+    )
     import module.role_vision as _rv_mod
-    from module.role_vision import activate, frame, kind, FrameUnavailable, RotationError
+    from module.role_vision import FrameUnavailable, RotationError, activate, frame, kind
+
     AuthExpiredError = getattr(_rv_mod, 'AuthExpiredError', None)
     if not (isinstance(AuthExpiredError, type) and issubclass(AuthExpiredError, BaseException)):
         class _DummyAuthExpiredError(Exception):
             pass
         AuthExpiredError = _DummyAuthExpiredError
+
     from module.role_handoff import HandoffUnavailable, prepare_switch_surface, return_from_known_page
     from module.role_store import verified
+
     set_file_logger(pid)
     with device_lock(wait=True):
         from module import role_displacement as interrupt
-        row=profiles.get(pid)
-        board.record(pid,command,"切号","信息","检查登录状态，准备切换角色")
+        from module import role_quiet
+
+        row = profiles.get(pid)
+        board.record(pid, command, "切号", "信息", "检查登录状态，准备切换角色")
+        config = None
+        device = None
+        job = (command, due, row['account'], row['zone'])
         try:
-            interrupt.prepare(row)
-            interrupt.arm(row)
-            config,pending,_=due_tasks(pid)
-            if not row['enabled'] or not pending or pending[0].command!=command or str(pending[0].next_run)!=due:
-                return '信息','任务设置或到期时间已变，本轮跳过'
-            job=(command,due,row['account'],row['zone'])
+            config, pending, _ = due_tasks(pid)
+            now_dt = now_naive_shanghai()
+            role_wins = _effective_quiet_windows_for_pid(pid, row)
+            q_until, q_label = role_quiet.active_quiet_until(now_dt, role_wins, task=None)
+            if q_until:
+                return '信息', f'角色已进入免打扰时段（{q_label or "免打扰"}），本轮跳过'
+
+            runnable_pending = []
+            for task_obj in pending or []:
+                _, q_def, _ = role_quiet.project_task_due(task_obj.next_run, now_dt, role_wins, task_obj.command)
+                if not q_def:
+                    runnable_pending.append(task_obj)
+
+            try:
+                due_dt = parse_naive_shanghai_iso(due)
+                _, cmd_q_def, cmd_q_label = role_quiet.project_task_due(due_dt, now_dt, role_wins, command)
+                if cmd_q_def:
+                    return '信息', f'任务已进入免打扰时段（{cmd_q_label or "免打扰"}），本轮跳过'
+            except ValueError:
+                pass
+
+            matched_task = next(
+                (t for t in runnable_pending if t.command == command and str(t.next_run) == due),
+                None,
+            )
+            if not row['enabled'] or matched_task is None:
+                return '信息', '任务设置或到期时间已变，本轮跳过'
+
             with database() as db:
-                previous=db.execute('SELECT status FROM history WHERE task=? AND due=? AND a=? AND zone=?',job).fetchone()
+                previous = db.execute(
+                    'SELECT status FROM history WHERE task=? AND due=? AND a=? AND zone=?',
+                    job,
+                ).fetchone()
             if previous and previous[0] not in ('允许重试', interrupt.INTERRUPTED, interrupt.OFFLINE_INTERRUPTED):
                 raise ValueError('这个执行时间已有运行记录，请核对记录并调整下次时间')
-            owner=Script(config_name=pid)
-            config.task=pending[0]
-            owner.__dict__['config']=config
-            device=owner.device
+
+            owner = Script(config_name=pid)
+            config.task = matched_task
+            owner.__dict__['config'] = config
+            device = owner.device
+            app_running = bool(device.app_is_running())
+
+            # 先探测游戏是否存活再做异地弹窗准备，避免进程已死时 pending=1 导致 DialogInWay 死锁。
+            _call_prepare(interrupt, row, app_running)
+            interrupt.arm(row)
+
             def home():
-                device.stuck_record_clear();device.click_record_clear()
-                GameUi(config,device).goto_page(page_main)
+                device.stuck_record_clear()
+                device.click_record_clear()
+                GameUi(config, device).goto_page(page_main)
+
             display_name = row.get('manual_name') or row['name']
             logger.info(f"角色任务 | {row['zone']} · {display_name} | {command} | 核对角色")
             if not device.app_is_running():
                 from module.role_vision import wait as wait_login_pages
+                clear_verified_yard_role()
                 device.app_start()
                 try:
                     wait_login_pages(ENTRY_PAGES, LAUNCH_ENTRY_TIMEOUT)
                 except RotationError as exc:
                     raise HandoffUnavailable('模拟器交接等待：启动游戏后尚未回到登录入口，本轮任务尚未开始') from exc
+
             prepare_switch_surface(pid, command, config, device)
+
             def verify_stage():
-                board.record(pid,command,"核对身份","信息","已进入庭院，核对游戏内角色身份")
+                board.record(pid, command, "核对身份", "信息", "已进入庭院，核对游戏内角色身份")
+
             verified_identity = None
             reuse_page = _same_role_in_yard(pid, row)
             if reuse_page:
-                if _can_fast_relay_in_yard(pid, row, reuse_page):
+                if _can_fast_relay_in_yard(pid, row, reuse_page, require_marker=True):
                     verify_stage()
                     verified_identity = (row.get('recognized_name') or row['name'], str(row['uid']))
                     logger.info(
@@ -486,7 +790,7 @@ def run_job(pid,command,due):
             if verified_identity is not None:
                 name, uid = verified_identity
             else:
-                name,uid=activate(row['login'],row['zone'],row['uid'],before_verify=verify_stage)
+                name, uid = activate(row['login'], row['zone'], row['uid'], before_verify=verify_stage)
         except FrameUnavailable as exc:
             # 还在切号或核对身份，尚未执行角色任务，可以保留原到期时间排队重试。
             raise HandoffUnavailable(f'模拟器交接等待：{exc}，本轮任务尚未开始') from exc
@@ -497,6 +801,7 @@ def run_job(pid,command,due):
             reason_text = board.reason(exc) or '账号登录授权已过期，请重新扫码授权'
             with database() as db:
                 clear_rotation_retry(db, pid)
+                clear_verified_yard_role(db=db)
                 try:
                     from module import role_reauth
                     role_reauth.mark_account_auth_expired(
@@ -510,87 +815,130 @@ def run_job(pid,command,due):
                 profiles.add_notice(pid, command, reason_text, kind='auth_expired', next_run='', db=db)
                 board.add(db, pid, command, '授权过期', '异常', reason_text)
                 db.execute("DELETE FROM meta WHERE k='emulator_login_account' AND v=?", (row['account'],))
-            if 'device' in locals() and device is not None:
+            if device is not None:
                 try:
                     device.app_stop()
                 except Exception as stop_exc:
                     logger.warning(f'授权过期后停止游戏未完成：{stop_exc}')
             logger.warning(f"角色任务 | {row['zone']} · {row['name']} | {command} | {reason_text}")
             return '提醒', reason_text
-        except RotationError as exc:
-            if is_recoverable_rotation_error(exc):
+        except Exception as exc:
+            if is_hard_stop_error(exc):
+                _capture_diagnostic_frame(pid, command, exc, device)
+                clear_verified_yard_role()
+                raise
+            if isinstance(exc, RotationError):
                 with database() as db:
                     attempt = consume_rotation_retry(db, pid, command, due)
                 if attempt is not None:
                     # 尚未执行角色任务，在设备锁内重启游戏并等到登录入口后再释放锁重试。
-                    if 'device' in locals() and device is not None:
+                    if device is not None:
                         from module.role_vision import wait as wait_login_pages
                         relaunch_to_entry(device, wait_login_pages, LAUNCH_ENTRY_TIMEOUT)
                     raise RotationRetryPending(
                         f'切号核验异常（{exc}），已重启游戏，稍后自动重试（第 {attempt}/{ROTATION_RETRY_LIMIT} 次）'
                     ) from exc
-                if 'job' not in locals():
-                    job = (command, due, row['account'], row['zone'])
-                return _skip_task_with_notice(
-                    pid, row, command, due, job,
-                    locals().get('config'), locals().get('device'), exc,
-                )
+                return _skip_task_with_notice(pid, row, command, due, job, config, device, exc)
             raise
+
         with database() as db:
             clear_rotation_retry(db, pid)
-        verified(row['account'],row['zone'],name,uid)
+        try:
+            verified(row['account'], row['zone'], name, uid)
+        except Exception as exc:
+            if is_hard_stop_error(exc):
+                _capture_diagnostic_frame(pid, command, exc, device)
+                clear_verified_yard_role()
+            raise
         interrupt.set_owner(row['account'])
+
         if previous and previous[0] in (interrupt.INTERRUPTED, interrupt.OFFLINE_INTERRUPTED):
-            if command not in {'KekkaiActivation','KekkaiUtilize','Delegation'}:
+            if command not in _idempotent_tasks():
                 # 不可查询单次成败的任务不能在掉线后盲目重放，保留后续正常计划。
-                config.task_delay(command,success=False)
+                config.task_delay(command, success=False)
                 with database() as db:
-                    db.execute("UPDATE history SET status='进度不可确认，已安排下轮' WHERE task=? AND due=? AND a=? AND zone=?", job)
+                    db.execute(
+                        "UPDATE history SET status='进度不可确认，已安排下轮' WHERE task=? AND due=? AND a=? AND zone=?",
+                        job,
+                    )
                 logger.warning('中断前的游戏进度不可安全核实，跳过本轮，已安排下次调度')
-                return '提醒','中断前的进度无法确认，已安排下轮'
+                return '提醒', '中断前的进度无法确认，已安排下轮'
             logger.info('重新登录且角色已核对，先检查在用卡、寄养倒计时或可委派列表，再处理未完成项')
-        if not profiles.get(pid)['enabled']:return '信息','该角色已暂停，本轮结束'
-        module_path=Path.cwd()/'tasks'/command/'script_task.py'
-        task_class=load_module('script_task',str(module_path)).ScriptTask
+
+        if not profiles.get(pid)['enabled']:
+            return '信息', '该角色已暂停，本轮结束'
+
+        module_path = Path(__file__).resolve().parents[1] / 'tasks' / command / 'script_task.py'
+        if not module_path.is_file():
+            module_path = Path.cwd() / 'tasks' / command / 'script_task.py'
+        task_class = load_module('script_task', str(module_path)).ScriptTask
         with database() as db:
-            db.execute("INSERT OR REPLACE INTO history(task,due,a,zone,status) VALUES(?,?,?,?,'待核对')",job)
-        board.record(pid,command,"执行任务","信息","身份已核对，开始执行")
+            db.execute("INSERT OR REPLACE INTO history(task,due,a,zone,status) VALUES(?,?,?,?,'待核对')", job)
+        board.record(pid, command, "执行任务", "信息", "身份已核对，开始执行")
         logger.info(f"角色任务 | 身份核对成功，开始 {command}")
-        scheduled_failure=False
-        original_delay=config.task_delay
+
+        scheduled_failure = False
+        original_delay = config.task_delay
         script_task = None
         recorded_result = None
         preflight_recheck = False
         soft_deferred = False
         cleanup_errors = []
         navigation_errors = (GamePageUnknownError, GameStuckError, GameTooManyClickError, FrameUnavailable)
-        def delay(*args,**kw):
+
+        def delay(*args, **kw):
             nonlocal scheduled_failure, recorded_result
-            this_task = (args[0] if args else kw.get('task')) == command
+            raw_task = args[0] if args else kw.get('task')
+            effective_task = command if not raw_task else raw_task
+            this_task = effective_task == command
             if this_task and kw.get('success') is False:
-                scheduled_failure=True
-            value = original_delay(*args,**kw)
+                scheduled_failure = True
+            value = original_delay(*args, **kw)
             # 任务核验游戏内结果后会先安排下轮，再整理奖励或回庭院。
-            # 在这个边界即刻保存业务结果，收尾失败不能再把它显示成“待核对”。
-            result = getattr(script_task,'result_message',None)
-            if this_task and command in ('KekkaiUtilize','KekkaiActivation','Delegation','DemonEncounter','AreaBoss','DailyTrifles','WeeklyTrifles','RichMan') and result and result != recorded_result:
+            # 在这个边界即刻保存业务结果（覆盖全部任务），收尾失败不能再把它显示成“待核对”。
+            result = getattr(script_task, 'result_message', None)
+            if this_task and result and result != recorded_result:
                 with database() as db:
-                    db.execute("UPDATE history SET status=?,stamp=CURRENT_TIMESTAMP WHERE task=? AND due=? AND a=? AND zone=?",(result,*job))
+                    db.execute(
+                        "UPDATE history SET status=?,stamp=CURRENT_TIMESTAMP WHERE task=? AND due=? AND a=? AND zone=?",
+                        (result, *job),
+                    )
                     phase = '等待复查' if (preflight_recheck or soft_deferred) else '收尾'
-                    board.add(db,pid,command,phase,'提醒' if (preflight_recheck or soft_deferred or scheduled_failure) else '信息',result)
+                    board.add(
+                        db,
+                        pid,
+                        command,
+                        phase,
+                        '提醒' if (preflight_recheck or soft_deferred or scheduled_failure) else '信息',
+                        result,
+                    )
                 recorded_result = result
             return value
-        config.task_delay=delay
-        device.stuck_record_clear();device.click_record_clear()
-        script_task = task_class(config=config,device=device)
+
+        config.task_delay = delay
+        device.stuck_record_clear()
+        device.click_record_clear()
+        script_task = task_class(config=config, device=device)
         if command == 'DemonEncounter':
-            # 当天补跑仅继承同一账号、区服最近一次明确完成的探索（跳过软延后记录）；次日从头执行。
+            # 当天补跑仅继承同一账号、区服最近一次明确完成的探索（跳过软延后、已跳过与中断记录）；次日从头执行。
             with database() as db:
-                prior = db.execute("""SELECT status FROM history WHERE task=? AND a=? AND zone=?
-                    AND due>=? AND due<? AND status NOT LIKE '%已延后%分钟重试%' ORDER BY due DESC LIMIT 1""",
-                    (command, row['account'], row['zone'], due[:10]+' 00:00:00', due)).fetchone()
+                prior = db.execute(
+                    """SELECT status FROM history WHERE task=? AND a=? AND zone=?
+                    AND due>=? AND due<?
+                    AND status NOT LIKE '%已延后%分钟重试%'
+                    AND status NOT LIKE '已跳过%'
+                    AND status NOT IN (
+                        '待核对', '允许重试',
+                        '其他设备登录，等待核对', '普通断线，等待核对',
+                        '服务重启中断，待确认', '手动暂停中断，待确认',
+                        '进度不可确认，已安排下轮'
+                    )
+                    ORDER BY due DESC LIMIT 1""",
+                    (command, row['account'], row['zone'], due[:10] + ' 00:00:00', due),
+                ).fetchone()
             if prior:
                 script_task.resume_unstarted_boss(prior[0])
+
         passthrough_errors = tuple(
             err for err in (
                 getattr(interrupt, 'SessionDisplaced', None),
@@ -613,9 +961,14 @@ def run_job(pid,command,due):
                 minutes = foster_recheck_minutes(db, job)
             script_task.result_message = f'寄养位待复查：{exc}。尚未提交，{minutes} 分钟后重查'
             logger.warning(script_task.result_message)
-            script_task.set_next_run(task=command, target=datetime.now()+timedelta(minutes=minutes), server=False)
+            script_task.set_next_run(task=command, target=now_naive_shanghai() + timedelta(minutes=minutes), server=False)
         except Exception as exc:
             if passthrough_errors and isinstance(exc, passthrough_errors):
+                clear_verified_yard_role()
+                raise
+            if is_hard_stop_error(exc):
+                _capture_diagnostic_frame(pid, command, exc, device)
+                clear_verified_yard_role()
                 raise
             save_task_frame(device.image, pid, command)
             # 只有游戏结果和下一轮时间都已保存，才把此处归为收尾异常。
@@ -629,50 +982,96 @@ def run_job(pid,command,due):
                             soft_deferred = True
                             script_task.result_message = f'{board.reason(exc)}，已延后 {minutes} 分钟重试（第 {attempt}/{TASK_SOFT_FAIL_LIMIT} 次）'
                             logger.warning(script_task.result_message)
-                            script_task.set_next_run(task=command, target=datetime.now()+timedelta(minutes=minutes), server=False)
+                            script_task.set_next_run(
+                                task=command,
+                                target=now_naive_shanghai() + timedelta(minutes=minutes),
+                                server=False,
+                            )
                 if not soft_deferred:
                     skipped_exc = exc
             else:
                 cleanup_errors.append(board.reason(exc))
         finally:
             config.task_delay = original_delay
+
         if skipped_exc is not None:
             return _skip_task_with_notice(pid, row, command, due, job, config, device, skipped_exc)
-        updated=Config(pid)
+
+        updated = Config(pid)
         updated.update_scheduler()
-        if any(t.command==command and str(t.next_run)==due for t in updated.pending_task+updated.waiting_task):
+        if any(t.command == command and str(t.next_run) == due for t in updated.pending_task + updated.waiting_task):
             return _skip_task_with_notice(
                 pid, row, command, due, job, config, device,
                 ValueError('任务返回后执行时间未推进，已跳过本轮'),
             )
+
         result = getattr(script_task, 'result_message', '') or ('失败，按配置重试' if scheduled_failure else '完成')
+        passthrough_exc = None
+        final_in_yard = False
         try:
-            if kind(frame()) == 'other':
+            cur_page = kind(frame())
+            if cur_page == 'other':
                 if preflight_recheck or soft_deferred:
                     # 延后重试时也要安全释放模拟器；未知页面不盲点，软延后时直接在锁内重开回登录页。
                     if not return_from_known_page(config, device):
                         if soft_deferred:
                             from module.role_vision import wait as wait_login_pages
-                            relaunch_to_entry(device, wait_login_pages, LAUNCH_ENTRY_TIMEOUT)
-                        cleanup_errors.append('异常延后时未识别到可安全退出的页面' if soft_deferred else '寄养复查时未识别到可安全退出的页面')
+                            if not relaunch_to_entry(device, wait_login_pages, LAUNCH_ENTRY_TIMEOUT):
+                                _mark_emulator_dirty(f'{command} 软延后重启回登录入口未完成')
+                        cleanup_errors.append(
+                            '异常延后时未识别到可安全退出的页面' if soft_deferred else '寄养复查时未识别到可安全退出的页面'
+                        )
+                    else:
+                        final_in_yard = True
                 else:
                     home()
-        except (*navigation_errors, RotationError) as exc:
-            # 执行至此说明下次调度时间已推进，收尾回庭院异常统一记入提醒并交由下次交接恢复，不再锁死角色。
-            cleanup_errors.append(board.reason(exc))
+                    final_in_yard = True
+            elif cur_page == 'yard':
+                final_in_yard = True
+        except Exception as exc:
+            if passthrough_errors and isinstance(exc, passthrough_errors):
+                passthrough_exc = exc
+                cleanup_errors.append(board.reason(exc))
+            elif isinstance(exc, (*navigation_errors, RotationError)):
+                # 执行至此说明下次调度时间已推进，收尾回庭院异常统一记入提醒并交由下次交接恢复，不再锁死角色。
+                cleanup_errors.append(board.reason(exc))
+            else:
+                raise
+
         if cleanup_errors:
             result += '；收尾未完成：' + '，'.join(dict.fromkeys(cleanup_errors))
             logger.warning(result)
-        needs_attention = scheduled_failure or preflight_recheck or soft_deferred or cleanup_errors or getattr(script_task, 'cleanup_warning', False)
+
+        needs_attention = (
+            scheduled_failure
+            or preflight_recheck
+            or soft_deferred
+            or cleanup_errors
+            or getattr(script_task, 'cleanup_warning', False)
+        )
         level = '提醒' if needs_attention else '信息'
         with database() as db:
             if not soft_deferred:
                 reset_task_soft_fail(db, pid, command)
-            db.execute("UPDATE history SET status=?,stamp=CURRENT_TIMESTAMP WHERE task=? AND due=? AND a=? AND zone=?",(result,*job))
+            db.execute(
+                "UPDATE history SET status=?,stamp=CURRENT_TIMESTAMP WHERE task=? AND due=? AND a=? AND zone=?",
+                (result, *job),
+            )
             if recorded_result != result:
-                board.add(db,pid,command,"收尾",level,result)
+                board.add(db, pid, command, "收尾", level, result)
+            if final_in_yard and not cleanup_errors and not preflight_recheck and not soft_deferred and passthrough_exc is None:
+                set_verified_yard_role(db, pid, row['account'], uid)
+            else:
+                clear_verified_yard_role(db=db)
+                if cleanup_errors:
+                    _mark_emulator_dirty(f'{command} 收尾未完成', db=db)
+
+        if passthrough_exc is not None:
+            raise passthrough_exc
+
         logger.info(f"角色任务 | {row['zone']} · {row['manual_name'] or row.get('recognized_name') or name} | {command} | 结束")
-        return level,result
+        return level, result
+
 
 def container_oom_kills():
     """读取脚本容器的累计计数，系统未提供时不推测进程死因。"""
@@ -772,19 +1171,69 @@ def prune_old_db_records(keep_days: int = LOG_RETENTION_DAYS):
     }
 
 
+def _is_role_enabled(pid: str) -> bool:
+    with database() as db:
+        row = db.execute("SELECT enabled FROM workspace WHERE id=?", (pid,)).fetchone()
+    return bool(row and row['enabled'])
+
+
+def _terminate_and_reap(proc, timeout: float = 8.0):
+    if proc is None:
+        return None
+    if proc.poll() is None:
+        try:
+            proc.terminate()
+        except OSError:
+            pass
+        try:
+            return proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+    try:
+        return proc.wait(timeout=5.0)
+    except Exception:
+        return proc.poll()
+
+
+def _task_due_unchanged(pid: str, command: str, due: str) -> bool:
+    try:
+        cfg = Config(pid)
+        cfg.update_scheduler()
+        return any(t.command == command and str(t.next_run) == due for t in cfg.pending_task)
+    except Exception:
+        return False
+
+
 def serve():
     from module.logger import logger
     from module import role_idle
-    guard={};cache={};deferred={};child=None;stopping=False
-    last_account=None  # 上一个开始执行的任务所属账号，用于同账号粘性排序
-    idle_check_at=0.
-    prune_at=0.
+
+    guard = {}
+    cache = {}
+    deferred = {}
+    noop_backoff = {}
+    child = None
+    stopping = False
+    last_account = None  # 上一个开始执行的任务所属账号，用于同账号粘性排序
+    idle_check_at = 0.0
+    prune_at = 0.0
+
     def stop(*_):
         nonlocal stopping
-        stopping=True
-        if child and child.poll() is None:child.terminate()
-    signal.signal(signal.SIGTERM,stop)
-    with FileLock(str(profiles.D/'dispatcher.lock'),timeout=0):
+        stopping = True
+        if child and child.poll() is None:
+            try:
+                child.terminate()
+            except OSError:
+                pass
+
+    signal.signal(signal.SIGTERM, stop)
+    Path(profiles.D).mkdir(mode=0o700, parents=True, exist_ok=True)
+    with FileLock(str(profiles.D / 'dispatcher.lock'), timeout=0):
+        profiles.initialize()
         profiles.recover()
         while not stopping:
             try:
@@ -792,14 +1241,19 @@ def serve():
                     prune_at = time.monotonic() + LOG_PRUNE_INTERVAL
                     pruned = prune_old_logs()
                     db_pruned = prune_old_db_records()
+                    _prune_noop_backoff(noop_backoff)
                     if pruned['logs'] or pruned['screenshots'] or db_pruned['history'] or db_pruned['checkin_meta']:
                         logger.info(
                             f"日志维护 | 已清理过期日志 {pruned['logs']} 个、旧截图 {pruned['screenshots']} 张、"
                             f"旧历史记录 {db_pruned['history']} 条（保留 {LOG_RETENTION_DAYS} 天）"
                         )
-                choice,plan=schedule_plan(datetime.now(),guard,cache,deferred,last_account)
-                try:board.publish(plan)
-                except Exception:logger.exception('发布调度看板失败')
+
+                choice, plan = schedule_plan(now_naive_shanghai(), guard, cache, deferred, last_account, noop_backoff)
+                try:
+                    board.publish(plan)
+                except Exception:
+                    logger.exception('发布调度看板失败')
+
                 if not choice:
                     if time.monotonic() >= idle_check_at:
                         idle_check_at = time.monotonic() + 30
@@ -808,148 +1262,238 @@ def serve():
                             try:
                                 child = subprocess.Popen([
                                     sys.executable, '-m', 'module.role_idle',
-                                    str(item['event_id']), item['pid']])
+                                    str(item['event_id']), item['pid'],
+                                ])
                                 deadline = time.monotonic() + role_idle.WORKER_TIMEOUT
                                 while child.poll() is None and not stopping and time.monotonic() < deadline:
                                     time.sleep(1)
                                 if child.poll() is None:
-                                    child.terminate()
-                                    try:child.wait(8)
-                                    except subprocess.TimeoutExpired:
-                                        child.kill();child.wait()
-                                    if not stopping:role_idle.timeout(item)
+                                    _terminate_and_reap(child)
+                                    if not stopping:
+                                        role_idle.timeout(item)
                                 else:
-                                    child.wait()
+                                    idle_code = child.wait()
+                                    if idle_code == 0 and not stopping:
+                                        with database() as db:
+                                            owner_row = db.execute("SELECT v FROM meta WHERE k='emulator_login_account'").fetchone()
+                                        if not owner_row or not owner_row[0]:
+                                            last_account = None
                             finally:
+                                _terminate_and_reap(child)
                                 child = None
-                    time.sleep(2);continue
-                when,_,_,_,pid,command=choice
-                if not profiles.select_job(pid,command,str(when)):continue
-                last_account=profiles.get(pid)['account']
-                started=time.monotonic()
+                    time.sleep(2)
+                    continue
+
+                when, _, acct_from_choice, _, pid, command = choice
+                due_str = str(when)
+                if not profiles.select_job(pid, command, due_str):
+                    continue
+                last_account = acct_from_choice
+                try:
+                    _, started_plan = schedule_plan(now_naive_shanghai(), copy.deepcopy(guard), cache, deferred, last_account, noop_backoff)
+                    board.publish(started_plan, force=True)
+                except Exception:
+                    pass
+
+                started = time.monotonic()
+                timeout_sec = task_timeout_seconds(command)
                 try:
                     oom_before = container_oom_kills()
                     forced_exit = False
-                    child=subprocess.Popen([sys.executable,'-m','module.role_dispatcher',pid,command,str(when)])
                     over_limit = False
-                    preview_at=time.monotonic()+5
+                    child = subprocess.Popen([sys.executable, '-m', 'module.role_dispatcher', pid, command, due_str])
+                    preview_at = time.monotonic() + 5
                     while child.poll() is None:
-                        over_limit = command in ('KekkaiActivation','KekkaiUtilize') and time.monotonic() - started > 25 * 60
-                        if stopping or over_limit or not profiles.get(pid)['enabled']:
+                        over_limit = (time.monotonic() - started) > timeout_sec
+                        if stopping or over_limit or not _is_role_enabled(pid):
                             forced_exit = True
-                            child.terminate()
-                            try:child.wait(8)
-                            except subprocess.TimeoutExpired:child.kill()
+                            _terminate_and_reap(child)
                             break
                         if time.monotonic() >= preview_at:
-                            preview_at=time.monotonic()+6
+                            preview_at = time.monotonic() + 6
                             # 旁观队列时复制休息计时器，不能因刷新看板提前消耗角色的休息状态。
                             try:
-                                _,plan=schedule_plan(datetime.now(),copy.deepcopy(guard),cache,deferred,last_account)
-                                board.publish(plan)
-                            except Exception:logger.exception('刷新调度看板失败')
+                                _, live_plan = schedule_plan(
+                                    now_naive_shanghai(), copy.deepcopy(guard), cache, deferred, last_account, noop_backoff
+                                )
+                                board.publish(live_plan)
+                            except Exception:
+                                logger.exception('刷新调度看板失败')
                         time.sleep(1)
-                    code=child.wait()
-                    if code in (75,76):
+                    code = child.wait()
+                    if code in (75, 76):
                         # 给其他账号让出设备；提示无法安全关闭时避免反复点登录。
-                        deferred[pid]=time.monotonic()+(30 if code==76 else 3)
+                        deferred[pid] = time.monotonic() + (30 if code == 76 else 3)
+
                     problem = ''
+                    role_still_enabled = _is_role_enabled(pid)
                     if stopping:
                         with database() as db:
-                            phase=board.recent_phase(db,pid)
-                            board.add(db,pid,command,phase,'提醒','调度服务正在停止，本轮已平滑释放')
-                            rinfo=profiles.get(pid)
-                            db.execute("UPDATE history SET status='允许重试' WHERE task=? AND due=? AND a=? AND zone=? AND status='待核对'",
-                                       (command,str(when),rinfo['account'],rinfo['zone']))
-                    elif not profiles.get(pid)['enabled']:
+                            phase = board.recent_phase(db, pid)
+                            wrow = db.execute("SELECT account, zone FROM workspace WHERE id=?", (pid,)).fetchone()
+                            is_idempotent = command in _idempotent_tasks()
+                            new_status = '允许重试' if is_idempotent else '服务重启中断，待确认'
+                            updated_hist = 0
+                            if wrow:
+                                updated_hist = db.execute(
+                                    "UPDATE history SET status=? WHERE task=? AND due=? AND a=? AND zone=? AND status='待核对'",
+                                    (new_status, command, due_str, wrow['account'], wrow['zone']),
+                                ).rowcount
+                            msg = (
+                                '调度服务正在停止，非幂等任务已标记待确认（未自动重放）'
+                                if (not is_idempotent and updated_hist)
+                                else '调度服务正在停止，本轮已平滑释放'
+                            )
+                            board.add(db, pid, command, phase, '提醒', msg)
+                            _mark_emulator_dirty('调度服务停止中断子进程', db=db)
+                    elif not role_still_enabled:
                         with database() as db:
-                            phase=board.recent_phase(db,pid)
-                            board.add(db,pid,command,phase,'提醒','角色调度已关闭，本轮已退出')
+                            phase = board.recent_phase(db, pid)
+                            wrow = db.execute("SELECT account, zone FROM workspace WHERE id=?", (pid,)).fetchone()
+                            if wrow:
+                                new_status = '允许重试' if command in _idempotent_tasks() else '手动暂停中断，待确认'
+                                db.execute(
+                                    "UPDATE history SET status=? WHERE task=? AND due=? AND a=? AND zone=? AND status='待核对'",
+                                    (new_status, command, due_str, wrow['account'], wrow['zone']),
+                                )
+                            board.add(db, pid, command, phase, '提醒', '角色调度已关闭，本轮已退出')
+                            _mark_emulator_dirty('角色调度手动关闭中断子进程', db=db)
                     elif code == HARD_STOP_EXIT_CODE:
                         with database() as db:
-                            phase=board.recent_phase(db,pid)
-                            last=db.execute("SELECT level,detail FROM schedule_events WHERE pid=? ORDER BY id DESC LIMIT 1",(pid,)).fetchone()
-                            why=last[1] if (last and last[0]=='异常') else '身份核验未通过，请核对后恢复'
-                            if not last or last[0]!='异常':
-                                board.add(db,pid,command,phase,"异常",why)
-                            profiles.add_notice(pid,command,why,kind='hard_stop',db=db)
+                            phase = board.recent_phase(db, pid)
+                            last = db.execute(
+                                "SELECT level,detail FROM schedule_events WHERE pid=? ORDER BY id DESC LIMIT 1",
+                                (pid,),
+                            ).fetchone()
+                            why = last[1] if (last and last[0] == '异常') else '身份核验未通过，请核对后恢复'
+                            if not last or last[0] != '异常':
+                                board.add(db, pid, command, phase, "异常", why)
+                            profiles.add_notice(pid, command, why, kind='hard_stop', db=db)
+                            _mark_emulator_dirty(f'角色 {pid} 身份核验熔断', db=db)
                         problem = why
-                    elif over_limit or code not in (0,75,76,77):
-                        why = '本次结界卡任务超过25分钟，已释放模拟器' if over_limit else None
+                    elif over_limit or code not in (0, 75, 76, 77):
+                        limit_min = timeout_sec // 60
+                        if over_limit:
+                            why = (
+                                '本次结界卡任务超过25分钟，已释放模拟器'
+                                if command in ('KekkaiActivation', 'KekkaiUtilize')
+                                else f'本次任务超过{limit_min}分钟，已释放模拟器'
+                            )
+                        else:
+                            why = None
                         oom_skip_notice = False
                         with database() as db:
-                            phase=board.recent_phase(db,pid)
-                            last=db.execute("SELECT level,detail FROM schedule_events WHERE pid=? ORDER BY id DESC LIMIT 1",(pid,)).fetchone()
+                            phase = board.recent_phase(db, pid)
+                            last = db.execute(
+                                "SELECT level,detail FROM schedule_events WHERE pid=? ORDER BY id DESC LIMIT 1",
+                                (pid,),
+                            ).fetchone()
                             if why is None and not forced_exit and killed_during_oom(code, oom_before):
-                                oom_msg = record_oom_interruption(db, pid, command, str(when), phase)
+                                oom_msg = record_oom_interruption(db, pid, command, due_str, phase)
                                 if oom_msg:
                                     why = oom_msg
                                     oom_skip_notice = True
                             elif why is None:
-                                why = last[1] if (last and last[0]=='异常') else '执行进程意外结束，已跳过本轮'
+                                why = last[1] if (last and last[0] == '异常') else '执行进程意外结束，已跳过本轮'
                                 oom_skip_notice = True
                             else:
                                 oom_skip_notice = True
                             if oom_skip_notice:
-                                next_str = _advance_skipped_task(pid, command, str(when))
-                                rinfo = profiles.get(pid)
-                                db.execute("UPDATE history SET status=? WHERE task=? AND due=? AND a=? AND zone=? AND status='待核对'",
-                                           (f'已跳过：{why}', command, str(when), rinfo['account'], rinfo['zone']))
+                                next_str = _advance_skipped_task(pid, command, due_str)
+                                wrow = db.execute("SELECT account, zone FROM workspace WHERE id=?", (pid,)).fetchone()
+                                if wrow:
+                                    db.execute(
+                                        "UPDATE history SET status=? WHERE task=? AND due=? AND a=? AND zone=? AND status='待核对'",
+                                        (f'已跳过：{why}', command, due_str, wrow['account'], wrow['zone']),
+                                    )
                                 board.add(db, pid, command, phase, '提醒', f'已跳过本轮（{why}），下次计划 {next_str}')
                                 profiles.add_notice(pid, command, why, kind='skipped', next_run=next_str, db=db)
-                    profiles.release(pid,problem)
+                            _mark_emulator_dirty(why or '子进程异常退出', db=db)
+                    elif code == 0:
+                        job_key = (pid, command, due_str)
+                        if _task_due_unchanged(pid, command, due_str):
+                            backoff_sec = _record_noop_backoff(noop_backoff, job_key)
+                            logger.warning(
+                                f'任务无操作退出保护 | {pid} {command} ({due_str}) 返回 0 但未推进 next_run，退避 {int(backoff_sec)}s'
+                            )
+                        else:
+                            noop_backoff.pop(job_key, None)
+
+                    profiles.release(pid, problem)
+                    try:
+                        _, done_plan = schedule_plan(now_naive_shanghai(), copy.deepcopy(guard), cache, deferred, last_account, noop_backoff)
+                        board.publish(done_plan, force=True)
+                    except Exception:
+                        pass
                 except Exception as exc:
-                    board.failure(pid,command,exc)
+                    board.failure(pid, command, exc)
                     why = board.reason(exc)
-                    next_str = _advance_skipped_task(pid, command, str(when))
+                    next_str = _advance_skipped_task(pid, command, due_str)
                     profiles.add_notice(pid, command, why, kind='skipped', next_run=next_str)
-                    profiles.release(pid,'')
+                    _mark_emulator_dirty(f'调度器监视异常：{why}')
+                    profiles.release(pid, '')
                     raise
                 finally:
-                    child=None
-                    guard[pid].record_active(time.monotonic()-started)
+                    _terminate_and_reap(child)
+                    child = None
+                    if pid in guard:
+                        guard[pid].record_active(time.monotonic() - started)
             except Exception:
-                logger.exception('角色调度错误');time.sleep(4)
+                logger.exception('角色调度错误')
+                time.sleep(4)
 
-if __name__=='__main__':
-    if len(sys.argv)==1:serve()
+
+if __name__ == '__main__':
+    if len(sys.argv) == 1:
+        serve()
     else:
         from module.logger import logger
-        from module.role_displacement import SessionDisplaced, DialogInWay, GameOffline, EntryUnavailable, defer_service, INTERRUPTED, OFFLINE_INTERRUPTED
+        from module.role_displacement import (
+            DialogInWay,
+            EntryUnavailable,
+            GameOffline,
+            INTERRUPTED,
+            OFFLINE_INTERRUPTED,
+            SessionDisplaced,
+            defer_service,
+        )
         from module.role_handoff import HandoffUnavailable
         from module.role_vision import RotationError
-        pid,command,due=sys.argv[1:]
+
+        pid, command, due = sys.argv[1:]
         try:
-            level,detail=run_job(pid,command,due)
-            board.record(pid,command,'结束',level,detail)
+            level, detail = run_job(pid, command, due)
+            board.record(pid, command, '结束', level, detail)
         except EntryUnavailable as e:
-            until=defer_service(str(e))
-            msg=str(e)+'，全局等到 '+datetime.fromtimestamp(until).strftime('%H:%M:%S')+' 后自动复查'
+            until = defer_service(str(e))
+            msg = str(e) + '，全局等到 ' + from_timestamp_shanghai(until).strftime('%H:%M:%S') + ' 后自动复查'
             phase = '等待模拟器' if isinstance(e, HandoffUnavailable) else '等待游戏服务'
-            board.record(pid,command,phase,'提醒',msg)
+            board.record(pid, command, phase, '提醒', msg)
             logger.warning(msg)
             # 全局已经有开服复查时间，不再给这个角色追加单独的 30 秒等待。
             sys.exit(77)
         except GameOffline as e:
             # 普通断线可在下一进程重连。只重试能回游戏核验的卡任务，同一到期时间至多一次。
-            row=profiles.get(pid)
-            key='card_reconnect:'+pid
-            token=command+' '+due
+            row = profiles.get(pid)
+            key = 'card_reconnect:' + pid
+            token = command + ' ' + due
             with database() as db:
-                tried=db.execute('SELECT v FROM meta WHERE k=?',(key,)).fetchone()
-                retry=command in ('KekkaiActivation','KekkaiUtilize') and (not tried or tried[0]!=token)
+                tried = db.execute('SELECT v FROM meta WHERE k=?', (key,)).fetchone()
+                retry = command in ('KekkaiActivation', 'KekkaiUtilize') and (not tried or tried[0] != token)
                 if retry:
-                    db.execute('INSERT OR REPLACE INTO meta(k,v) VALUES(?,?)',(key,token))
-                    db.execute("UPDATE history SET status=? WHERE task=? AND due=? AND a=? AND zone=? AND status='待核对'",
-                               (OFFLINE_INTERRUPTED,command,due,row['account'],row['zone']))
+                    db.execute('INSERT OR REPLACE INTO meta(k,v) VALUES(?,?)', (key, token))
+                    db.execute(
+                        "UPDATE history SET status=? WHERE task=? AND due=? AND a=? AND zone=? AND status='待核对'",
+                        (OFFLINE_INTERRUPTED, command, due, row['account'], row['zone']),
+                    )
             if retry:
-                board.record(pid,command,'网络重连','提醒','游戏普通断线，下次先重连并核对当前卡位')
+                board.record(pid, command, '网络重连', '提醒', '游戏普通断线，下次先重连并核对当前卡位')
                 sys.exit(75)
-            board.failure(pid,command,e)
+            board.failure(pid, command, e)
             sys.exit(1)
         except SessionDisplaced as e:
-            pid,command,due=sys.argv[1:]
-            row=profiles.get(pid)
+            pid, command, due = sys.argv[1:]
+            row = profiles.get(pid)
             from module.config.utils import convert_to_underscore
             saved_task = getattr(Config(pid).model, convert_to_underscore(command), None)
             scheduler = getattr(saved_task, 'scheduler', None)
@@ -957,24 +1501,26 @@ if __name__=='__main__':
             if scheduler and str(scheduler.next_run) != due:
                 status = '其他设备登录时已记录下次时间，保留原计划'
             with database() as db:
-                db.execute("UPDATE history SET status=?,stamp=CURRENT_TIMESTAMP WHERE task=? AND due=? AND a=? AND zone=? AND status='待核对'",
-                           (status,command,due,row['account'],row['zone']))
-            board.record(pid,command,'账号冷却','提醒',str(e))
+                db.execute(
+                    "UPDATE history SET status=?,stamp=CURRENT_TIMESTAMP WHERE task=? AND due=? AND a=? AND zone=? AND status='待核对'",
+                    (status, command, due, row['account'], row['zone']),
+                )
+            board.record(pid, command, '账号冷却', '提醒', str(e))
             logger.warning(str(e))
             sys.exit(75)
         except DialogInWay as e:
-            board.record(pid,command,'等待重试','提醒',str(e))
+            board.record(pid, command, '等待重试', '提醒', str(e))
             logger.warning(str(e))
             sys.exit(76)
         except RotationRetryPending as e:
-            board.record(pid,command,'切号重试','提醒',str(e))
+            board.record(pid, command, '切号重试', '提醒', str(e))
             logger.warning(str(e))
             sys.exit(76)
         except RotationError as e:
-            board.failure(pid,command,e)
+            board.failure(pid, command, e)
             logger.error(f'角色任务停止 | {type(e).__name__}: {e}')
             sys.exit(HARD_STOP_EXIT_CODE if is_hard_stop_error(e) else 1)
         except Exception as e:
-            board.failure(pid,command,e)
+            board.failure(pid, command, e)
             logger.error(f'角色任务停止 | {type(e).__name__}: {e}')
-            sys.exit(1)
+            sys.exit(HARD_STOP_EXIT_CODE if is_hard_stop_error(e) else 1)

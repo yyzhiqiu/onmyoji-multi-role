@@ -41,9 +41,9 @@ def read_file(file: str):
     Returns:
         dict, list:
     """
-    folder = os.path.dirname(file)
-    if not os.path.exists(folder):
-        os.mkdir(folder)
+    folder = os.path.dirname(os.fspath(file))
+    if folder:
+        os.makedirs(folder, exist_ok=True)
 
     if not os.path.exists(file):
         return {}
@@ -77,9 +77,9 @@ def write_file(file: str, data):
         file (str):
         data (dict, list):
     """
-    folder = os.path.dirname(file)
-    if not os.path.exists(folder):
-        os.mkdir(folder)
+    folder = os.path.dirname(os.fspath(file))
+    if folder:
+        os.makedirs(folder, exist_ok=True)
 
     _, ext = os.path.splitext(file)
     lock = FileLock(f"{file}.lock")
@@ -254,7 +254,8 @@ def parse_tomorrow_server(server_update: time, delay_date: int = 1, float_second
     """
     if isinstance(server_update, str):
         server_update = time.fromisoformat(server_update)
-    now = datetime.now()
+    from module.role_clock import now_naive_shanghai
+    now = now_naive_shanghai()
     tomorrow = now + timedelta(days=delay_date)
     next_run = datetime.combine(tomorrow, server_update)
     
