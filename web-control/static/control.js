@@ -1,0 +1,482 @@
+'use strict';
+
+if (location.pathname.endsWith('/preview')) {
+  document.documentElement.classList.add('embedded-preview');
+}
+
+const MAX_TEXT_BYTES = 4096;
+const utf8Encoder = new TextEncoder();
+const canvas = document.querySelector('#screen');
+const ctx = canvas.getContext('2d', { alpha: false });
+
+let socket = null;
+let decoder = null;
+let configBytes = null;
+let codecString = null;
+let configured = false;
+let awaitingKeyFrame = false;
+let frames = 0;
+let connectGeneration = 0;
+let touchActive = false;
+let connected = false;
+let toastTimer = null;
+
+const $ = (selector) => document.querySelector(selector);
+
+function setStatus(message, kind = '') {
+  $('#status .txt').textContent = message;
+  $('#status').className = 'statusBar status ' + kind;
+}
+
+function showToast(message) {
+  const el = $('#toast');
+  el.textContent = message;
+  el.style.display = 'block';
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    el.style.display = 'none';
+  }, 4000);
+}
+
+function redirectToLogin() {
+  const embedded = document.documentElement.classList.contains('embedded-preview');
+  if (embedded && window.top && window.top !== window) {
+    try {
+      window.top.location.href = new URL('login?next=tasks', location.href).href;
+      return;
+    } catch (_) {
+      // Fallback to current frame navigation if top is unreachable.
+    }
+  }
+  location.href = embedded ? 'login?next=tasks' : 'login';
+}
+
+async function checkAuthAfterDisconnect(generation) {
+  try {
+    const resp = await fetch('api/status', { cache: 'no-store' });
+    if (generation !== connectGeneration) return;
+    if (resp.status === 401) {
+      redirectToLogin();
+    }
+  } catch (_) {
+    // Network unreachable; leave status message visible for manual reconnect.
+  }
+}
+
+function send(message) {
+  if (socket && socket.readyState === WebSocket.OPEN) {
+    socket.send(JSON.stringify(message));
+    return true;
+  }
+  showToast('尚未连接，请稍后重试');
+  return false;
+}
+
+function sendTextPayload(kind, text) {
+  if (typeof text !== 'string') return false;
+  if (utf8Encoder.encode(text).length > MAX_TEXT_BYTES) {
+    showToast('发送内容不能超过 4096 字节');
+    return false;
+  }
+  return send({ type: kind, text });
+}
+
+function sendKey(code) {
+  send({ type: 'key', code });
+}
+
+function closeDecoder() {
+  if (decoder && decoder.state !== 'closed') {
+    try {
+      decoder.close();
+    } catch (_) {
+      // Ignore already-closed decoder errors.
+    }
+  }
+  decoder = null;
+  configured = false;
+  configBytes = null;
+  codecString = null;
+  awaitingKeyFrame = false;
+}
+
+function setConnUI() {
+  const active = connected || (socket !== null && socket.readyState !== WebSocket.CLOSED);
+  $('#connBtn').textContent = active ? '关闭连接' : '重新连接';
+}
+
+function disconnect() {
+  connectGeneration += 1;
+  if (socket) {
+    const ws = socket;
+    socket = null;
+    ws.onmessage = null;
+    ws.onerror = null;
+    ws.onclose = null;
+    try {
+      ws.close();
+    } catch (_) {
+      // Ignore close errors.
+    }
+  }
+  closeDecoder();
+  frames = 0;
+  touchActive = false;
+  connected = false;
+  setConnUI();
+  $('#placeholder').style.display = 'grid';
+  $('#placeholder').textContent = '已断开连接，点击重新连接恢复画面';
+  setStatus('已断开连接 · 安卓仍在运行');
+  showToast('已关闭连接，不再占用投屏');
+}
+
+function profileFromSPS(bytes) {
+  for (let i = 0; i + 7 < bytes.length; i++) {
+    let n = 0;
+    if (bytes[i] === 0 && bytes[i + 1] === 0 && bytes[i + 2] === 1) {
+      n = i + 3;
+    } else if (
+      bytes[i] === 0 &&
+      bytes[i + 1] === 0 &&
+      bytes[i + 2] === 0 &&
+      bytes[i + 3] === 1
+    ) {
+      n = i + 4;
+    }
+    if (n && (bytes[n] & 31) === 7) {
+      return (
+        'avc1.' +
+        [...bytes.slice(n + 1, n + 4)]
+          .map((v) => v.toString(16).padStart(2, '0'))
+          .join('')
+      );
+    }
+  }
+  throw new Error('未识别到视频编码信息');
+}
+
+function decodePacket(buffer) {
+  const view = new DataView(buffer);
+  const flags = view.getBigUint64(0);
+  const isConfig = Boolean(flags & (1n << 63n));
+  const isKey = Boolean(flags & (1n << 62n));
+  const data = new Uint8Array(buffer, 12);
+
+  if (isConfig) {
+    configBytes = new Uint8Array(data);
+    codecString = profileFromSPS(data);
+    if (decoder && decoder.state !== 'closed') {
+      decoder.configure({ codec: codecString, optimizeForLatency: true });
+      configured = true;
+      awaitingKeyFrame = false;
+    }
+    return;
+  }
+
+  if (!configured || !decoder || decoder.state !== 'configured') return;
+
+  // Recover gracefully from WebCodecs backpressure by dropping delta frames until the next keyframe.
+  if (decoder.decodeQueueSize > 30) {
+    if (decoder.decodeQueueSize > 90 && codecString) {
+      try {
+        decoder.reset();
+        decoder.configure({ codec: codecString, optimizeForLatency: true });
+      } catch (_) {
+        // Fallback to keyframe gating if reset fails.
+      }
+    }
+    awaitingKeyFrame = true;
+  }
+  if (awaitingKeyFrame) {
+    if (!isKey) return;
+    awaitingKeyFrame = false;
+  }
+
+  let frameData = data;
+  if (isKey && configBytes) {
+    frameData = new Uint8Array(configBytes.length + data.length);
+    frameData.set(configBytes);
+    frameData.set(data, configBytes.length);
+  }
+  decoder.decode(
+    new EncodedVideoChunk({
+      type: isKey ? 'key' : 'delta',
+      timestamp: Number(flags & ((1n << 62n) - 1n)),
+      data: frameData,
+    })
+  );
+}
+
+async function connect() {
+  const generation = ++connectGeneration;
+  if (!('VideoDecoder' in window)) {
+    setStatus('请使用较新的 Chrome 或 Edge，并通过 HTTPS 打开此页', 'error');
+    return;
+  }
+  if (socket) {
+    const prev = socket;
+    socket = null;
+    prev.onmessage = null;
+    prev.onerror = null;
+    prev.onclose = null;
+    try {
+      prev.close();
+    } catch (_) {
+      // Ignore close errors.
+    }
+  }
+  closeDecoder();
+  frames = 0;
+  touchActive = false;
+  connected = false;
+  setConnUI();
+  $('#placeholder').style.display = 'grid';
+  $('#placeholder').textContent = '正在加载安卓画面…';
+  setStatus('正在连接安卓…');
+
+  decoder = new VideoDecoder({
+    output: (frame) => {
+      try {
+        if (generation !== connectGeneration) return;
+        if (canvas.width !== frame.displayWidth || canvas.height !== frame.displayHeight) {
+          canvas.width = frame.displayWidth;
+          canvas.height = frame.displayHeight;
+          $('#stage').style.aspectRatio = canvas.width + '/' + canvas.height;
+        }
+        ctx.drawImage(frame, 0, 0, canvas.width, canvas.height);
+        frames += 1;
+        $('#placeholder').style.display = 'none';
+        if (frames === 1) {
+          connected = true;
+          setConnUI();
+          setStatus('已连接 · ' + canvas.width + ' × ' + canvas.height + ' · 可点击操作', 'ok');
+        }
+      } finally {
+        frame.close();
+      }
+    },
+    error: (err) => {
+      if (generation !== connectGeneration) return;
+      setStatus('视频解码失败：' + err.message + '，请重新连接', 'error');
+      connected = false;
+      setConnUI();
+      if (socket) socket.close();
+    },
+  });
+
+  if (generation !== connectGeneration) return;
+  const ws = new WebSocket(new URL('ws', location.href).href.replace(/^http/, 'ws'));
+  ws.binaryType = 'arraybuffer';
+  socket = ws;
+  setConnUI();
+
+  ws.onmessage = (e) => {
+    if (generation !== connectGeneration || socket !== ws) return;
+    try {
+      if (typeof e.data === 'string') {
+        const m = JSON.parse(e.data);
+        if (m.type === 'status') {
+          setStatus(m.message);
+        } else if (m.type === 'error') {
+          setStatus(m.message, 'error');
+          showToast(m.message);
+        } else if (m.type === 'video') {
+          setStatus('已连接，正在等待画面…');
+        }
+      } else {
+        decodePacket(e.data);
+      }
+    } catch (err) {
+      setStatus(err.message, 'error');
+      connected = false;
+      setConnUI();
+      ws.close();
+    }
+  };
+
+  ws.onerror = () => {
+    if (generation !== connectGeneration || socket !== ws) return;
+    setStatus('连接失败，请确认网络或刷新后重新登录', 'error');
+    connected = false;
+    setConnUI();
+    void checkAuthAfterDisconnect(generation);
+  };
+
+  ws.onclose = () => {
+    if (socket === ws) {
+      socket = null;
+    }
+    if (generation !== connectGeneration) return;
+    touchActive = false;
+    connected = false;
+    setConnUI();
+    if (!$('#status').classList.contains('error')) {
+      setStatus('画面连接已断开，安卓仍在运行；点击重新连接', 'error');
+    }
+    void checkAuthAfterDisconnect(generation);
+  };
+}
+
+function position(e) {
+  const r = canvas.getBoundingClientRect();
+  const scale = Math.min(r.width / canvas.width, r.height / canvas.height);
+  const w = canvas.width * scale;
+  const h = canvas.height * scale;
+  return {
+    x: Math.max(0, Math.min(canvas.width - 1, Math.round((e.clientX - r.left - (r.width - w) / 2) / scale))),
+    y: Math.max(0, Math.min(canvas.height - 1, Math.round((e.clientY - r.top - (r.height - h) / 2) / scale))),
+    width: canvas.width,
+    height: canvas.height,
+  };
+}
+
+canvas.addEventListener('pointerdown', (e) => {
+  if (e.button !== 0) return;
+  e.preventDefault();
+  canvas.focus({ preventScroll: true });
+  canvas.setPointerCapture(e.pointerId);
+  touchActive = true;
+  send({ type: 'touch', action: 0, ...position(e) });
+});
+
+canvas.addEventListener('pointermove', (e) => {
+  if (touchActive) {
+    e.preventDefault();
+    send({ type: 'touch', action: 2, ...position(e) });
+  }
+});
+
+function endTouch(e) {
+  if (touchActive) {
+    send({ type: 'touch', action: 1, ...position(e) });
+    touchActive = false;
+  }
+}
+canvas.addEventListener('pointerup', endTouch);
+canvas.addEventListener('pointercancel', endTouch);
+
+canvas.addEventListener('contextmenu', (e) => {
+  e.preventDefault();
+  sendKey(4);
+});
+
+canvas.addEventListener('keydown', (e) => {
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  const keys = {
+    Backspace: 67,
+    Delete: 112,
+    Enter: 66,
+    Tab: 61,
+    Escape: 4,
+    ArrowUp: 19,
+    ArrowDown: 20,
+    ArrowLeft: 21,
+    ArrowRight: 22,
+    Home: 122,
+    End: 123,
+  };
+  if (e.key in keys) {
+    e.preventDefault();
+    sendKey(keys[e.key]);
+  } else if (e.key.length === 1) {
+    e.preventDefault();
+    sendTextPayload('text', e.key);
+  }
+});
+
+canvas.addEventListener('paste', (e) => {
+  e.preventDefault();
+  const pasted = e.clipboardData ? e.clipboardData.getData('text') : '';
+  sendTextPayload('paste', pasted);
+});
+
+$('#back').addEventListener('click', () => sendKey(4));
+$('#home').addEventListener('click', () => sendKey(3));
+$('#connBtn').addEventListener('click', () => {
+  if (connected || (socket && socket.readyState !== WebSocket.CLOSED)) {
+    disconnect();
+  } else {
+    connect();
+  }
+});
+
+$('#full').addEventListener('click', async () => {
+  try {
+    if (document.fullscreenElement) {
+      await document.exitFullscreen();
+    } else {
+      await $('#stage').requestFullscreen();
+    }
+  } catch (_) {
+    showToast('当前浏览器不支持全屏，可横屏操作');
+  }
+});
+
+$('#launch').addEventListener('click', async () => {
+  const b = $('#launch');
+  b.disabled = true;
+  try {
+    const r = await fetch('api/launch', { method: 'POST' });
+    if (r.status === 401) {
+      redirectToLogin();
+      return;
+    }
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error || '启动失败');
+    showToast('已打开游戏，首次加载请稍候');
+  } catch (err) {
+    showToast(err.message);
+  } finally {
+    b.disabled = false;
+  }
+});
+
+$('#text').addEventListener('click', () => {
+  $('#inputText').value = '';
+  $('#textWrap').classList.add('open');
+  $('#inputText').focus();
+});
+
+function closeTextSheet() {
+  $('#inputText').value = '';
+  $('#textWrap').classList.remove('open');
+}
+
+$('#cancelText').addEventListener('click', closeTextSheet);
+$('#textBackdrop').addEventListener('click', closeTextSheet);
+$('#showText').addEventListener('change', (e) => {
+  $('#inputText').type = e.target.checked ? 'text' : 'password';
+});
+$('#sendText').addEventListener('click', () => {
+  const mode = $('#pasteText').checked ? 'paste' : 'text';
+  if (sendTextPayload(mode, $('#inputText').value)) {
+    closeTextSheet();
+    showToast('已发送');
+  }
+});
+
+if (document.documentElement.classList.contains('embedded-preview') && parent !== window) {
+  const main = document.querySelector('main');
+  const reportHeight = () => {
+    parent.postMessage(
+      { type: 'android-preview-height', height: main.getBoundingClientRect().height },
+      location.origin
+    );
+  };
+  new ResizeObserver(reportHeight).observe(main);
+  reportHeight();
+}
+
+window.addEventListener('pagehide', () => {
+  if (socket) {
+    try {
+      socket.close();
+    } catch (_) {
+      // Ignore close error during pagehide.
+    }
+    socket = null;
+  }
+  closeDecoder();
+});
+
+connect();

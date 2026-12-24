@@ -1,127 +1,631 @@
 """单设备网页控制：官方 scrcpy 负责采集/输入，本站只转发并验证身份。"""
+from __future__ import annotations
+
 import asyncio
 import contextlib
 import hashlib
 import hmac
+import ipaddress
 import json
 import logging
 import os
 import secrets
+import sqlite3
 import struct
+import threading
 import time
-from collections import defaultdict, deque
+from collections import OrderedDict, deque
 from pathlib import Path
+from typing import Any
 
-from aiohttp import web, WSMsgType
+from aiohttp import WSMsgType, web
 
 ROOT = Path(__file__).parent
-AUTH = json.loads(Path(os.environ.get('WEB_AUTH_FILE', '/run/secrets/web-auth.json')).read_text())
+STATIC_DIR = ROOT / 'static'
+SCRCPY_JAR = ROOT / 'scrcpy-server.jar'
+REMOTE_SCRCPY_JAR = '/data/local/tmp/desk-scrcpy.jar'
+
 ORIGIN = os.environ.get('PUBLIC_ORIGIN', 'http://localhost:8080').rstrip('/')
 EXTRA_ORIGINS = {o.strip().rstrip('/') for o in os.environ.get('EXTRA_ALLOWED_ORIGINS', '').split(',') if o.strip()}
 OPS_HOSTS = {o.split('://', 1)[-1].lower() for o in EXTRA_ORIGINS}
 ALLOWED_ORIGINS = EXTRA_ORIGINS | {ORIGIN}
 BASE = os.environ.get('CONTROL_BASE_PATH', '/android/')
+if not BASE.startswith('/'):
+    BASE = '/' + BASE
+if not BASE.endswith('/'):
+    BASE += '/'
 SERIAL = os.environ.get('ANDROID_SERIAL', 'android:5555')
 SECURE_COOKIE = ORIGIN.startswith('https://')
 COOKIE = 'android_control_session'
-SESSION_SECONDS = 8 * 3600
-REMEMBER_SESSION_SECONDS = 90 * 86400
-gate = asyncio.Lock()
-attempts = defaultdict(deque)
+
+SESSION_SECONDS = 24 * 3600
+REMEMBER_SESSION_SECONDS = 30 * 86400
+MAX_ACTIVE_SESSIONS = 64
+MAX_TRACKED_IPS = 2048
+RATE_WINDOW_SECONDS = 300.0
+RATE_MAX_ATTEMPTS = 5
+SCRYPT_CONCURRENCY = 2
+SCRCPY_STARTUP_DEADLINE = 20.0
+STATUS_CACHE_TTL = 2.0
+LAUNCH_COOLDOWN_SECONDS = 3.0
+MAX_INPUT_TEXT_BYTES = 4096
+
+DEFAULT_TRUSTED_PROXIES = '127.0.0.1/32,::1/128,172.16.0.0/12,10.0.0.0/8,192.168.0.0/16'
+
 log = logging.getLogger('android-control')
 
 
-def valid_session(request):
-    value = request.cookies.get(COOKIE, '')
+def parse_trusted_networks(raw: str | None = None) -> tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...]:
+    source = DEFAULT_TRUSTED_PROXIES if raw is None else raw
+    nets = []
+    for item in source.split(','):
+        token = item.strip()
+        if not token:
+            continue
+        try:
+            nets.append(ipaddress.ip_network(token, strict=False))
+        except ValueError:
+            log.warning('security_invalid_trusted_proxy token=%s', token[:64])
+    return tuple(nets)
+
+
+TRUSTED_PROXY_NETWORKS = parse_trusted_networks(os.environ.get('TRUSTED_PROXY_IPS'))
+
+
+def get_client_ip(request, trusted_networks=None) -> str:
+    """Only trust X-Real-IP when request.remote is inside TRUSTED_PROXY_NETWORKS."""
+    nets = TRUSTED_PROXY_NETWORKS if trusted_networks is None else trusted_networks
+    remote_raw = (getattr(request, 'remote', None) or '').strip()
+    if not remote_raw:
+        return 'unknown'
     try:
-        expiry, nonce, signature = value.split('.')
-        payload = expiry + '.' + nonce
-        expected = hmac.new(bytes.fromhex(AUTH['session_key']), payload.encode(), hashlib.sha256).hexdigest()
-        return time.time() < int(expiry) <= time.time() + REMEMBER_SESSION_SECONDS + 60 and hmac.compare_digest(expected, signature)
-    except (ValueError, TypeError):
+        remote_ip = ipaddress.ip_address(remote_raw)
+    except ValueError:
+        return remote_raw
+    if any(remote_ip in net for net in nets):
+        forwarded = (request.headers.get('X-Real-IP') or '').strip()
+        if forwarded:
+            try:
+                return str(ipaddress.ip_address(forwarded))
+            except ValueError:
+                pass
+    return str(remote_ip)
+
+
+def compute_scrypt_maxmem(n: int, r: int, p: int) -> int:
+    # OpenSSL scrypt memory requirement is roughly 128 * r * n bytes (default maxmem is only 32 MiB).
+    required = 128 * max(1, int(r)) * max(1, int(n)) + 16 * 1024 * 1024
+    return min(max(32 * 1024 * 1024, required), 512 * 1024 * 1024)
+
+
+def verify_password_scrypt(password: str, auth: dict[str, Any]) -> bool:
+    n = int(auth.get('scrypt_n', 16384))
+    r = int(auth.get('scrypt_r', 8))
+    p = int(auth.get('scrypt_p', 1))
+    maxmem = compute_scrypt_maxmem(n, r, p)
+    digest = hashlib.scrypt(
+        password.encode('utf-8'),
+        salt=bytes.fromhex(auth['salt']),
+        n=n,
+        r=r,
+        p=p,
+        maxmem=maxmem,
+        dklen=32,
+    )
+    return hmac.compare_digest(digest.hex(), str(auth['password_hash']))
+
+
+class RateLimiter:
+    """Bounded LRU per-IP sliding window rate limiter (immune to global lockout DoS)."""
+
+    def __init__(
+        self,
+        *,
+        max_tracked_ips: int = MAX_TRACKED_IPS,
+        window_seconds: float = RATE_WINDOW_SECONDS,
+        max_attempts: int = RATE_MAX_ATTEMPTS,
+    ) -> None:
+        self.max_tracked_ips = max(1, int(max_tracked_ips))
+        self.window_seconds = float(window_seconds)
+        self.max_attempts = max(1, int(max_attempts))
+        self._attempts: OrderedDict[str, deque[float]] = OrderedDict()
+
+    def _prune_ip(self, ip: str, cutoff: float) -> None:
+        q = self._attempts.get(ip)
+        if q is None:
+            return
+        while q and q[0] < cutoff:
+            q.popleft()
+        if not q:
+            self._attempts.pop(ip, None)
+
+    def _prune_oldest(self, cutoff: float, limit: int = 16) -> None:
+        checked = 0
+        while self._attempts and checked < limit:
+            oldest_ip, q = next(iter(self._attempts.items()))
+            while q and q[0] < cutoff:
+                q.popleft()
+            if not q:
+                self._attempts.pop(oldest_ip, None)
+                checked += 1
+            else:
+                break
+
+    def check_and_record(self, ip: str, now: float | None = None) -> bool:
+        """Record an attempt for ip. Returns True if allowed, False if rate-limited."""
+        ts = time.monotonic() if now is None else float(now)
+        cutoff = ts - self.window_seconds
+        self._prune_ip(ip, cutoff)
+        q = self._attempts.get(ip)
+        if q is not None:
+            self._attempts.move_to_end(ip)
+            if len(q) >= self.max_attempts:
+                return False
+            q.append(ts)
+            return True
+
+        self._prune_oldest(cutoff)
+        while len(self._attempts) >= self.max_tracked_ips:
+            self._attempts.popitem(last=False)
+        self._attempts[ip] = deque([ts])
+        return True
+
+    def clear(self, ip: str) -> None:
+        self._attempts.pop(ip, None)
+
+    def __len__(self) -> int:
+        return len(self._attempts)
+
+
+class SessionStore:
+    """SQLite-backed server-side revocable session store with SHA-256 hashed opaque tokens."""
+
+    def __init__(self, db_path: Path, *, max_sessions: int = MAX_ACTIVE_SESSIONS) -> None:
+        self.db_path = Path(db_path)
+        self.max_sessions = max(1, int(max_sessions))
+        self._lock = threading.Lock()
+        self._last_cleanup = 0.0
+        self.db_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self._conn = sqlite3.connect(str(self.db_path), timeout=5.0, check_same_thread=False)
+        with contextlib.suppress(OSError):
+            os.chmod(self.db_path, 0o600)
+        with self._lock:
+            self._conn.execute('PRAGMA journal_mode=WAL')
+            self._conn.execute('PRAGMA synchronous=NORMAL')
+            self._conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS sessions (
+                    token_hash TEXT PRIMARY KEY,
+                    username TEXT NOT NULL,
+                    created_at REAL NOT NULL,
+                    expires_at REAL NOT NULL,
+                    last_seen REAL NOT NULL
+                )
+                """
+            )
+            self._conn.execute('CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires_at)')
+            self._conn.commit()
+
+    @staticmethod
+    def _hash_token(token: str) -> str:
+        return hashlib.sha256(token.encode('utf-8')).hexdigest()
+
+    def _cleanup_locked(self, now: float) -> None:
+        self._conn.execute('DELETE FROM sessions WHERE expires_at <= ?', (now,))
+        self._last_cleanup = now
+
+    def create(self, username: str, ttl: int = SESSION_SECONDS, *, now: float | None = None) -> str:
+        ts = time.time() if now is None else float(now)
+        token = secrets.token_urlsafe(32)
+        token_hash = self._hash_token(token)
+        expires_at = ts + max(1, int(ttl))
+        with self._lock:
+            self._cleanup_locked(ts)
+            self._conn.execute(
+                'INSERT INTO sessions(token_hash, username, created_at, expires_at, last_seen) VALUES(?, ?, ?, ?, ?)',
+                (token_hash, str(username), ts, expires_at, ts),
+            )
+            # Evict oldest sessions if active session cap exceeded.
+            self._conn.execute(
+                """
+                DELETE FROM sessions WHERE token_hash NOT IN (
+                    SELECT token_hash FROM sessions ORDER BY last_seen DESC LIMIT ?
+                )
+                """,
+                (self.max_sessions,),
+            )
+            self._conn.commit()
+        return token
+
+    def validate(self, token: str | None, *, now: float | None = None) -> bool:
+        if not token or not isinstance(token, str) or len(token) > 256:
+            return False
+        ts = time.time() if now is None else float(now)
+        token_hash = self._hash_token(token)
+        with self._lock:
+            if ts - self._last_cleanup >= 300.0:
+                self._cleanup_locked(ts)
+                self._conn.commit()
+            row = self._conn.execute(
+                'SELECT expires_at, last_seen FROM sessions WHERE token_hash = ?',
+                (token_hash,),
+            ).fetchone()
+            if row is None:
+                return False
+            expires_at, last_seen = float(row[0]), float(row[1])
+            if expires_at <= ts:
+                self._conn.execute('DELETE FROM sessions WHERE token_hash = ?', (token_hash,))
+                self._conn.commit()
+                return False
+            if ts - last_seen >= 60.0:
+                self._conn.execute('UPDATE sessions SET last_seen = ? WHERE token_hash = ?', (ts, token_hash))
+                self._conn.commit()
+            return True
+
+    def revoke(self, token: str | None) -> bool:
+        if not token or not isinstance(token, str):
+            return False
+        token_hash = self._hash_token(token)
+        with self._lock:
+            cur = self._conn.execute('DELETE FROM sessions WHERE token_hash = ?', (token_hash,))
+            self._conn.commit()
+            return cur.rowcount > 0
+
+    def revoke_all(self, username: str | None = None) -> int:
+        with self._lock:
+            if username is None:
+                cur = self._conn.execute('DELETE FROM sessions')
+            else:
+                cur = self._conn.execute('DELETE FROM sessions WHERE username = ?', (username,))
+            self._conn.commit()
+            return int(cur.rowcount)
+
+    def cleanup(self, now: float | None = None) -> int:
+        ts = time.time() if now is None else float(now)
+        with self._lock:
+            cur = self._conn.execute('DELETE FROM sessions WHERE expires_at <= ?', (ts,))
+            self._last_cleanup = ts
+            self._conn.commit()
+            return int(cur.rowcount)
+
+    def close(self) -> None:
+        with self._lock:
+            with contextlib.suppress(Exception):
+                self._conn.close()
+
+
+def append_clear_session_cookies(response, *, base_path: str = BASE, secure: bool = SECURE_COOKIE) -> None:
+    """Emit explicit Set-Cookie headers for BOTH Path=/ and Path=/android/ (bypassing SimpleCookie overwrite)."""
+    secure_part = '; Secure' if secure else ''
+    cookie_paths = [('/', 'Lax')]
+    norm_base = base_path if base_path.startswith('/') else '/' + base_path
+    if not norm_base.endswith('/'):
+        norm_base += '/'
+    if norm_base != '/':
+        cookie_paths.append((norm_base, 'Strict'))
+    if norm_base != '/android/':
+        cookie_paths.append(('/android/', 'Strict'))
+
+    for path_val, same_site in cookie_paths:
+        header_val = (
+            f'{COOKIE}=; Path={path_val}; Max-Age=0; '
+            f'Expires=Thu, 01 Jan 1970 00:00:00 GMT; HttpOnly; SameSite={same_site}{secure_part}'
+        )
+        response.headers.add('Set-Cookie', header_val)
+
+
+def load_auth(path: str | Path | None = None) -> dict[str, Any]:
+    target = Path(path or os.environ.get('WEB_AUTH_FILE', '/run/secrets/web-auth.json'))
+    data = json.loads(target.read_text(encoding='utf-8'))
+    for required in ('username', 'salt', 'password_hash'):
+        if required not in data or not isinstance(data[required], str) or not data[required]:
+            raise ValueError(f'Missing or invalid auth field: {required}')
+    return data
+
+
+def load_static_assets(static_dir: Path = STATIC_DIR) -> dict[str, tuple[bytes, str]]:
+    mime_map = {
+        '.js': 'text/javascript; charset=utf-8',
+        '.css': 'text/css; charset=utf-8',
+    }
+    assets: dict[str, tuple[bytes, str]] = {}
+    if static_dir.is_dir():
+        for name in ('control.js', 'control.css', 'login.js', 'login.css'):
+            p = static_dir / name
+            if p.is_file():
+                assets[name] = (p.read_bytes(), mime_map[p.suffix])
+    return assets
+
+
+def load_html_templates(root_dir: Path = ROOT) -> dict[str, str]:
+    templates: dict[str, str] = {}
+    for name in ('index.html', 'login.html'):
+        p = root_dir / name
+        if p.is_file():
+            templates[name] = p.read_text(encoding='utf-8')
+    return templates
+
+
+class StreamSessionManager:
+    """Generation-based preemptible scrcpy stream lifecycle manager."""
+
+    def __init__(self) -> None:
+        self._switch_lock = asyncio.Lock()
+        self._gen = 0
+        self._active_ws: Any = None
+        self._active_cancel: asyncio.Event | None = None
+        self._active_done: asyncio.Event | None = None
+
+    @property
+    def is_streaming(self) -> bool:
+        return self._active_done is not None and not self._active_done.is_set()
+
+    async def acquire(self, ws) -> tuple[int, asyncio.Event, asyncio.Event]:
+        async with self._switch_lock:
+            self._gen += 1
+            gen = self._gen
+            old_ws = self._active_ws
+            old_cancel = self._active_cancel
+            old_done = self._active_done
+
+            if old_done is not None and not old_done.is_set():
+                log.info('stream_preempt new_gen=%d', gen)
+                if old_cancel is not None:
+                    old_cancel.set()
+                if old_ws is not None and not getattr(old_ws, 'closed', True):
+                    with contextlib.suppress(Exception):
+                        await asyncio.wait_for(
+                            old_ws.send_json({'type': 'error', 'message': '已在其他页面重新连接，本页面已断开'}),
+                            timeout=2.0,
+                        )
+                    with contextlib.suppress(Exception):
+                        await asyncio.wait_for(old_ws.close(), timeout=2.0)
+                with contextlib.suppress(asyncio.TimeoutError):
+                    await asyncio.wait_for(old_done.wait(), timeout=8.0)
+
+            cancel_ev = asyncio.Event()
+            done_ev = asyncio.Event()
+            self._active_ws = ws
+            self._active_cancel = cancel_ev
+            self._active_done = done_ev
+            return gen, cancel_ev, done_ev
+
+    def release(self, gen: int, done_ev: asyncio.Event) -> None:
+        done_ev.set()
+        if self._gen == gen:
+            self._active_ws = None
+            self._active_cancel = None
+            self._active_done = None
+
+
+# Runtime state (initialized cleanly via init_runtime() or at module import unless skipped for tests).
+AUTH: dict[str, Any] = {}
+SESSIONS: SessionStore | None = None
+RATE_LIMITER = RateLimiter()
+SCRYPT_SEM = asyncio.Semaphore(SCRYPT_CONCURRENCY)
+STREAM_MANAGER = StreamSessionManager()
+STATIC_ASSETS = load_static_assets()
+HTML_TEMPLATES = load_html_templates()
+
+_status_lock = asyncio.Lock()
+_status_cache: tuple[float, dict[str, Any]] | None = None
+_launch_lock = asyncio.Lock()
+_last_launch_ts: float = 0.0
+
+
+def _default_state_dir() -> Path:
+    raw = os.environ.get('STATE_DIR') or os.environ.get('HOME') or '/state'
+    return Path(raw)
+
+
+def init_runtime(*, auth_file: str | Path | None = None, state_dir: str | Path | None = None) -> None:
+    global AUTH, SESSIONS, STATIC_ASSETS, HTML_TEMPLATES
+    AUTH = load_auth(auth_file)
+    sdir = Path(state_dir) if state_dir is not None else _default_state_dir()
+    if SESSIONS is not None:
+        SESSIONS.close()
+    SESSIONS = SessionStore(sdir / 'sessions.sqlite')
+    STATIC_ASSETS = load_static_assets()
+    HTML_TEMPLATES = load_html_templates()
+
+
+def valid_session(request) -> bool:
+    if SESSIONS is None:
         return False
+    token = request.cookies.get(COOKIE, '')
+    return SESSIONS.validate(token)
 
 
-def make_session(ttl=SESSION_SECONDS):
-    payload = str(int(time.time()) + int(ttl)) + '.' + secrets.token_hex(16)
-    signature = hmac.new(bytes.fromhex(AUTH['session_key']), payload.encode(), hashlib.sha256).hexdigest()
-    return payload + '.' + signature
+def is_api_panel_check(request) -> bool:
+    forwarded_uri = (request.headers.get('X-Forwarded-Uri') or '').strip()
+    if forwarded_uri.startswith('/android/task-api'):
+        return True
+    accept = (request.headers.get('Accept') or '').lower()
+    if 'application/json' in accept and 'text/html' not in accept:
+        return True
+    return False
+
+
+def _csp_header(preview: bool) -> str:
+    ancestors = "'self'" if preview else "'none'"
+    return (
+        "default-src 'self'; "
+        "script-src 'self'; "
+        "style-src 'self'; "
+        "connect-src 'self'; "
+        "img-src 'self' data:; "
+        f"frame-ancestors {ancestors}; "
+        "object-src 'none'; "
+        "base-uri 'self'; "
+        "form-action 'self'"
+    )
 
 
 @web.middleware
 async def security(request, handler):
     if request.method not in ('GET', 'HEAD') or request.path == '/ws':
         if request.headers.get('Origin') not in ALLOWED_ORIGINS:
+            log.warning(
+                'security_origin_rejected ip=%s method=%s path=%s',
+                get_client_ip(request),
+                request.method,
+                request.path,
+            )
             raise web.HTTPForbidden(text='不允许跨站操作')
-    if request.path not in ('/login', '/healthz') and not valid_session(request):
+
+    is_public = (
+        request.path in ('/login', '/logout', '/healthz')
+        or request.path.startswith('/static/')
+    )
+    if not is_public and not valid_session(request):
         if request.path == '/ws' or request.path.startswith('/api/'):
-            raise web.HTTPUnauthorized(text='请先登录')
+            return web.json_response(
+                {'code': 'unauthorized', 'detail': '登录已过期，请重新登录'},
+                status=401,
+                headers={'Cache-Control': 'no-store'},
+            )
         if request.path == '/preview':
-            return web.Response(status=401, content_type='text/html', charset='utf-8',
-                headers={'Cache-Control':'no-store','X-Frame-Options':'SAMEORIGIN',
-                         'Content-Security-Policy':"default-src 'none'; frame-ancestors 'self'"},
-                text='<html lang="zh-CN"><meta charset="utf-8"><p>登录已过期，<a target="_top" href="login?next=tasks">重新登录</a>后即可查看画面。</p></html>')
+            return web.Response(
+                status=401,
+                content_type='text/html',
+                charset='utf-8',
+                headers={
+                    'Cache-Control': 'no-store',
+                    'X-Frame-Options': 'SAMEORIGIN',
+                    'Content-Security-Policy': "default-src 'none'; frame-ancestors 'self'",
+                },
+                text=(
+                    '<html lang="zh-CN"><meta charset="utf-8">'
+                    '<p>登录已过期，<a target="_top" href="login?next=tasks">重新登录</a>后即可查看画面。</p></html>'
+                ),
+            )
         if request.path == '/panel-session':
+            if is_api_panel_check(request):
+                return web.json_response(
+                    {'code': 'unauthorized', 'detail': '登录已过期，请重新登录'},
+                    status=401,
+                    headers={'Cache-Control': 'no-store'},
+                )
             if request.headers.get('X-Forwarded-Host', '').lower() in OPS_HOSTS:
                 raise web.HTTPFound('/login')
             raise web.HTTPFound(BASE + 'login?next=tasks')
         raise web.HTTPFound(BASE + 'login')
+
     response = await handler(request)
-    # 只有嵌入式预览允许同源框架，控制台和登录页继续使用各自原有的保护。
     preview = request.path in ('/', '/preview')
-    ancestors = "'self'" if preview else "'none'"
+    cache_ctrl = 'public, max-age=60, must-revalidate' if request.path.startswith('/static/') else 'no-store'
     response.headers.update({
-        'Cache-Control': 'no-store',
+        'Cache-Control': cache_ctrl,
         'X-Content-Type-Options': 'nosniff',
         'Referrer-Policy': 'no-referrer',
         'X-Frame-Options': 'SAMEORIGIN' if preview else 'DENY',
-        'Content-Security-Policy': f"default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; frame-ancestors {ancestors}; base-uri 'self'; form-action 'self'",
+        'Content-Security-Policy': _csp_header(preview),
     })
     return response
 
 
-async def login(request):
-    if request.method == 'GET':
-        return web.Response(text=(ROOT / 'login.html').read_text(), content_type='text/html')
-    ip = request.headers.get('X-Real-IP', request.remote or '?')
-    now = time.monotonic()
-    # 限制失败尝试；同时清理过期键，避免匿名请求让内存持续增长。
-    for key in list(attempts):
-        while attempts[key] and attempts[key][0] < now - 300:
-            attempts[key].popleft()
-        if not attempts[key]:
-            attempts.pop(key, None)
-    if len(attempts) >= 1000 or len(attempts[ip]) >= 5:
+async def login_page(request):
+    html = HTML_TEMPLATES.get('login.html') or (ROOT / 'login.html').read_text(encoding='utf-8')
+    return web.Response(text=html, content_type='text/html', charset='utf-8')
+
+
+async def login_submit(request):
+    ip = get_client_ip(request)
+    if not RATE_LIMITER.check_and_record(ip):
+        log.warning('auth_rate_limited ip=%s', ip)
         return web.json_response({'error': '尝试过多，请五分钟后再试'}, status=429)
-    attempts[ip].append(now)
+
     try:
         data = await request.json()
-        username = str(data.get('username', ''))[:100]
-        password = str(data.get('password', ''))
-        if len(password) > 256:
-            raise ValueError()
-    except (ValueError, TypeError, AttributeError):
+        if not isinstance(data, dict):
+            raise ValueError('Invalid body')
+        raw_user = data.get('username', '')
+        raw_pass = data.get('password', '')
+        if not isinstance(raw_user, str) or not isinstance(raw_pass, str):
+            raise ValueError('Invalid credentials type')
+        username = raw_user[:100]
+        password = raw_pass
+        if not username or not password or len(password) > 256:
+            raise ValueError('Invalid credentials length')
+    except (ValueError, TypeError, AttributeError, json.JSONDecodeError):
+        log.info('auth_login_fail ip=%s reason=malformed', ip)
         return web.json_response({'error': '请输入账号和密码'}, status=400)
-    digest = await asyncio.to_thread(hashlib.scrypt, password.encode(), salt=bytes.fromhex(AUTH['salt']), n=16384, r=8, p=1, dklen=32)
-    if not (hmac.compare_digest(username.encode(), AUTH['username'].encode()) and hmac.compare_digest(digest.hex(), AUTH['password_hash'])):
+
+    try:
+        await asyncio.wait_for(SCRYPT_SEM.acquire(), timeout=10.0)
+    except asyncio.TimeoutError:
+        log.warning('auth_login_busy ip=%s', ip)
+        return web.json_response({'error': '登录校验繁忙，请稍后再试'}, status=503)
+
+    try:
+        pass_ok = await asyncio.to_thread(verify_password_scrypt, password, AUTH)
+    finally:
+        SCRYPT_SEM.release()
+
+    user_ok = hmac.compare_digest(username.encode('utf-8'), AUTH['username'].encode('utf-8'))
+    if not (user_ok and pass_ok):
+        log.warning('auth_login_fail ip=%s reason=bad_credentials', ip)
         return web.json_response({'error': '账号或密码不正确'}, status=401)
-    attempts.pop(ip, None)
-    raw_rem = data.get('remember', True)
-    remember = raw_rem if isinstance(raw_rem, bool) else str(raw_rem).strip().lower() not in ('0', 'false', 'no', '')
+
+    RATE_LIMITER.clear(ip)
+    raw_rem = data.get('remember', False)
+    if isinstance(raw_rem, bool):
+        remember = raw_rem
+    else:
+        remember = str(raw_rem).strip().lower() in ('1', 'true', 'yes')
     ttl = REMEMBER_SESSION_SECONDS if remember else SESSION_SECONDS
+    assert SESSIONS is not None
+    token = SESSIONS.create(AUTH['username'], ttl=ttl)
+    log.info('auth_login_ok ip=%s user=%s remember=%s ttl=%d', ip, AUTH['username'], remember, ttl)
+
     response = web.json_response({'ok': True})
-    response.set_cookie(COOKIE, make_session(ttl), max_age=ttl, path='/', secure=SECURE_COOKIE, httponly=True, samesite='Lax')
+    response.set_cookie(
+        COOKIE,
+        token,
+        max_age=ttl,
+        path='/',
+        secure=SECURE_COOKIE,
+        httponly=True,
+        samesite='Lax',
+    )
     return response
 
 
 async def logout(request):
+    ip = get_client_ip(request)
+    token = request.cookies.get(COOKIE, '')
+    revoked = SESSIONS.revoke(token) if SESSIONS is not None else False
+    log.info('auth_logout ip=%s revoked=%s', ip, revoked)
     response = web.json_response({'ok': True})
-    response.del_cookie(COOKIE, path='/', secure=SECURE_COOKIE, httponly=True, samesite='Lax'); response.del_cookie(COOKIE, path=BASE, secure=SECURE_COOKIE, httponly=True, samesite='Strict')
+    append_clear_session_cookies(response)
     return response
 
 
+async def logout_all(request):
+    ip = get_client_ip(request)
+    count = SESSIONS.revoke_all() if SESSIONS is not None else 0
+    log.info('auth_logout_all ip=%s count=%d', ip, count)
+    response = web.json_response({'ok': True, 'revoked': count})
+    append_clear_session_cookies(response)
+    return response
+
+
+async def static_asset(request):
+    name = request.match_info.get('name', '')
+    entry = STATIC_ASSETS.get(name)
+    if entry is None:
+        raise web.HTTPNotFound(text='Not found')
+    body, ctype = entry
+    return web.Response(body=body, headers={'Content-Type': ctype})
+
+
 async def adb(*args, timeout=20):
-    process = await asyncio.create_subprocess_exec('adb', *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+    process = await asyncio.create_subprocess_exec(
+        'adb',
+        *args,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
     try:
         stdout, stderr = await asyncio.wait_for(process.communicate(), timeout)
     except BaseException:
@@ -140,186 +644,356 @@ async def connect_device():
         raise RuntimeError('安卓暂未就绪，请稍后重新连接')
 
 
-async def status(request):
+async def ensure_scrcpy_jar() -> None:
+    """Push scrcpy-server.jar only if missing or size differs on Android."""
+    local_size = SCRCPY_JAR.stat().st_size
     try:
-        await connect_device()
-        boot = await adb('-s', SERIAL, 'shell', 'getprop', 'sys.boot_completed')
-        return web.json_response({'online': boot == '1', 'streaming': gate.locked(), 'width': 1280, 'height': 720})
+        remote_raw = await adb('-s', SERIAL, 'shell', 'stat', '-c', '%s', REMOTE_SCRCPY_JAR, timeout=10)
+        if remote_raw.strip().isdigit() and int(remote_raw.strip()) == local_size:
+            return
     except Exception:
-        return web.json_response({'online': False, 'streaming': gate.locked()})
+        pass
+    await adb('-s', SERIAL, 'push', str(SCRCPY_JAR), REMOTE_SCRCPY_JAR, timeout=30)
+
+
+async def status(request):
+    global _status_cache
+    async with _status_lock:
+        now = time.monotonic()
+        if _status_cache is not None and (now - _status_cache[0]) < STATUS_CACHE_TTL:
+            payload = dict(_status_cache[1])
+            payload['streaming'] = STREAM_MANAGER.is_streaming
+            return web.json_response(payload)
+        try:
+            await connect_device()
+            boot = await adb('-s', SERIAL, 'shell', 'getprop', 'sys.boot_completed', timeout=10)
+            payload = {'online': boot == '1', 'streaming': STREAM_MANAGER.is_streaming, 'width': 1280, 'height': 720}
+        except Exception as exc:
+            log.warning('status_check_failed err=%s: %s', type(exc).__name__, str(exc)[:200])
+            payload = {'online': False, 'streaming': STREAM_MANAGER.is_streaming}
+        _status_cache = (time.monotonic(), dict(payload))
+        return web.json_response(payload)
 
 
 async def launch(request):
-    try:
-        await connect_device()
-        await adb('-s', SERIAL, 'shell', 'am', 'start', '-n', 'com.netease.onmyoji/.tag0', timeout=30)
-        return web.json_response({'ok': True})
-    except Exception:
-        return web.json_response({'error': '游戏启动失败，请稍后再试'}, status=503)
+    global _last_launch_ts
+    async with _launch_lock:
+        now = time.monotonic()
+        if (now - _last_launch_ts) < LAUNCH_COOLDOWN_SECONDS:
+            return web.json_response({'error': '正在启动游戏，请稍候'}, status=429)
+        try:
+            await connect_device()
+            await adb('-s', SERIAL, 'shell', 'am', 'start', '-n', 'com.netease.onmyoji/.tag0', timeout=30)
+            _last_launch_ts = time.monotonic()
+            return web.json_response({'ok': True})
+        except Exception as exc:
+            log.warning('launch_failed err=%s: %s', type(exc).__name__, str(exc)[:200])
+            return web.json_response({'error': '游戏启动失败，请稍后再试'}, status=503)
 
 
-def key_packet(code, action):
+def key_packet(code: int, action: int) -> bytes:
     return struct.pack('>BBIII', 0, action, code, 0, 0)
 
 
-async def handle_input(message, writer):
+def _strict_int(val: Any) -> int:
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        raise ValueError('Expected numeric integer')
+    return int(val)
+
+
+async def handle_input(message: Any, writer) -> None:
     # 白名单消息转换；客户端无法传入 shell 命令或任意 ADB 目标。
+    if not isinstance(message, dict):
+        raise ValueError('Invalid input message')
     kind = message.get('type')
     if kind == 'touch':
-        action = int(message['action'])
-        x, y, width, height = [int(message[k]) for k in ('x', 'y', 'width', 'height')]
+        action = _strict_int(message['action'])
+        x = _strict_int(message['x'])
+        y = _strict_int(message['y'])
+        width = _strict_int(message['width'])
+        height = _strict_int(message['height'])
         if action not in (0, 1, 2) or not (1 <= width <= 4096 and 1 <= height <= 4096 and 0 <= x < width and 0 <= y < height):
             raise ValueError('Invalid touch')
-        writer.write(struct.pack('>BBQiiHHHII', 2, action, 0xfffffffffffffffe, x, y, width, height, 0 if action == 1 else 65535, 0, 0))
+        writer.write(
+            struct.pack('>BBQiiHHHII', 2, action, 0xFFFFFFFFFFFFFFFE, x, y, width, height, 0 if action == 1 else 65535, 0, 0)
+        )
     elif kind == 'key':
-        code = int(message['code'])
+        code = _strict_int(message['code'])
         if code not in (3, 4, 19, 20, 21, 22, 24, 25, 61, 62, 66, 67, 111, 112, 122, 123, 124, 187):
             raise ValueError('Unsupported key')
         writer.write(key_packet(code, 0) + key_packet(code, 1))
     elif kind == 'text':
-        value = str(message.get('text', '')).encode()
-        if len(value) > 4096:
+        raw_text = message.get('text')
+        if not isinstance(raw_text, str):
+            raise ValueError('Invalid text')
+        value = raw_text.encode('utf-8')
+        if len(value) > MAX_INPUT_TEXT_BYTES:
             raise ValueError('Text too long')
-        # scrcpy 原生 UTF-8 文本输入，适合账号和密码；不记录输入内容。
+        if not value:
+            return
+        # scrcpy 原生 UTF-8 文本输入，适合账号和密码；绝不记录输入内容。
         writer.write(struct.pack('>BI', 1, len(value)) + value)
     elif kind == 'paste':
-        value = str(message.get('text', '')).encode()
-        if len(value) > 4096:
+        raw_text = message.get('text')
+        if not isinstance(raw_text, str):
+            raise ValueError('Invalid paste text')
+        value = raw_text.encode('utf-8')
+        if len(value) > MAX_INPUT_TEXT_BYTES:
             raise ValueError('Text too long')
-        writer.write(struct.pack('>BQB I', 9, 0, 1, len(value)) + value)
+        if not value:
+            return
+        writer.write(struct.pack('>BQBI', 9, 0, 1, len(value)) + value)
     else:
         raise ValueError('Unsupported input')
     await writer.drain()
 
 
+async def read_bounded_lines(stream, *, chunk_size: int = 4096, max_line_bytes: int = 1024):
+    """Async generator reading lines from a subprocess stdout without unbounded readline() buffering."""
+    buf = bytearray()
+    discarding = False
+    while True:
+        chunk = await stream.read(chunk_size)
+        if not chunk:
+            if buf:
+                yield bytes(buf)
+            return
+        start = 0
+        while start < len(chunk):
+            nl = chunk.find(b'\n', start)
+            if nl == -1:
+                segment = chunk[start:]
+                if not discarding:
+                    remaining = max_line_bytes - len(buf)
+                    if remaining > 0:
+                        buf.extend(segment[:remaining])
+                    if len(segment) > remaining:
+                        discarding = True
+                break
+            segment = chunk[start:nl]
+            if not discarding:
+                remaining = max_line_bytes - len(buf)
+                if remaining > 0:
+                    buf.extend(segment[:remaining])
+            yield bytes(buf)
+            buf.clear()
+            discarding = False
+            start = nl + 1
+
+
+async def _close_writer(writer) -> None:
+    with contextlib.suppress(Exception):
+        writer.close()
+    with contextlib.suppress(Exception):
+        await asyncio.wait_for(writer.wait_closed(), timeout=2.0)
+
+
 async def stream(request):
     ws = web.WebSocketResponse(heartbeat=20, max_msg_size=8192)
     await ws.prepare(request)
-    if gate.locked():
-        await ws.send_json({'type': 'error', 'message': '已有一个控制页面连接，请先关闭另一个页面，再重新连接'})
-        await ws.close()
-        return ws
-    async with gate:
-        process = None
-        writers = []
-        tasks = []
-        port = None
-        try:
-            await ws.send_json({'type': 'status', 'message': '正在连接安卓…'})
-            await connect_device()
-            await adb('-s', SERIAL, 'push', '/app/scrcpy-server.jar', '/data/local/tmp/desk-scrcpy.jar')
-            scid = secrets.randbelow(0x7fffffff)
-            socket_name = f'scrcpy_{scid:08x}'
-            port = int(await adb('-s', SERIAL, 'forward', 'tcp:0', 'localabstract:' + socket_name))
-            process = await asyncio.create_subprocess_exec(
-                'adb', '-s', SERIAL, 'shell', 'CLASSPATH=/data/local/tmp/desk-scrcpy.jar',
-                'app_process', '/', 'com.genymobile.scrcpy.Server', '3.3.4',
-                f'scid={scid:08x}', 'tunnel_forward=true', 'audio=false', 'control=true',
-                'send_device_meta=false', 'send_codec_meta=true', 'send_frame_meta=true',
-                'video_codec=h264', 'video_codec_options=profile=1', 'max_size=1280',
-                'video_bit_rate=1500000', 'max_fps=15', 'stay_awake=true',
-                'clipboard_autosync=false', 'log_level=warn',
-                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
-            # ADB forward 可早于安卓端 socket 就绪；首字节是握手信号。
-            for _ in range(80):
-                try:
-                    video, vw = await asyncio.open_connection('127.0.0.1', port)
-                    await asyncio.wait_for(video.readexactly(1), 2)
-                    writers.append(vw)
-                    break
-                except (OSError, asyncio.IncompleteReadError, asyncio.TimeoutError):
-                    if 'vw' in locals():
-                        vw.close()
-                    if process.returncode is not None:
-                        raise RuntimeError('投屏进程未能启动')
-                    await asyncio.sleep(0.25)
-            else:
+    gen, cancel_ev, done_ev = await STREAM_MANAGER.acquire(ws)
+
+    process = None
+    writers: list[Any] = []
+    tasks: list[asyncio.Task] = []
+    port: int | None = None
+    scid_hex: str | None = None
+    abnormal_exit = False
+
+    try:
+        log.info('stream_start gen=%d ip=%s', gen, get_client_ip(request))
+        await ws.send_json({'type': 'status', 'message': '正在连接安卓…'})
+        await connect_device()
+        await ensure_scrcpy_jar()
+
+        scid = secrets.randbelow(0x7FFFFFFF)
+        scid_hex = f'{scid:08x}'
+        socket_name = f'scrcpy_{scid_hex}'
+        port = int(await adb('-s', SERIAL, 'forward', 'tcp:0', 'localabstract:' + socket_name))
+        process = await asyncio.create_subprocess_exec(
+            'adb', '-s', SERIAL, 'shell', f'CLASSPATH={REMOTE_SCRCPY_JAR}',
+            'app_process', '/', 'com.genymobile.scrcpy.Server', '3.3.4',
+            f'scid={scid_hex}', 'tunnel_forward=true', 'audio=false', 'control=true',
+            'cleanup=true',
+            'send_device_meta=false', 'send_codec_meta=true', 'send_frame_meta=true',
+            'video_codec=h264', 'video_codec_options=profile=1', 'max_size=1280',
+            'video_bit_rate=1500000', 'max_fps=15', 'stay_awake=true',
+            'clipboard_autosync=false', 'log_level=warn',
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
+        )
+
+        # ADB forward 可早于安卓端 socket 就绪；在 20 秒总截止时间内握手。
+        deadline = time.monotonic() + SCRCPY_STARTUP_DEADLINE
+        video = None
+        while True:
+            if ws.closed or cancel_ev.is_set():
+                raise asyncio.CancelledError('Stream cancelled during startup')
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
                 raise RuntimeError('投屏连接超时')
-            control, cw = await asyncio.open_connection('127.0.0.1', port)
-            writers.append(cw)
-            codec, width, height = struct.unpack('>III', await asyncio.wait_for(video.readexactly(12), 30))
-            if codec != 0x68323634:
-                raise RuntimeError('不支持的视频编码')
-            await ws.send_json({'type': 'video', 'width': width, 'height': height})
+            vw = None
+            try:
+                video, vw = await asyncio.wait_for(
+                    asyncio.open_connection('127.0.0.1', port),
+                    timeout=min(2.0, remaining),
+                )
+                await asyncio.wait_for(video.readexactly(1), timeout=min(2.0, max(0.2, deadline - time.monotonic())))
+                writers.append(vw)
+                break
+            except (OSError, asyncio.IncompleteReadError, asyncio.TimeoutError):
+                if vw is not None:
+                    await _close_writer(vw)
+                if process.returncode is not None:
+                    raise RuntimeError('投屏进程未能启动')
+                if ws.closed or cancel_ev.is_set():
+                    raise asyncio.CancelledError('Stream cancelled during handshake')
+                await asyncio.sleep(min(0.25, max(0.05, deadline - time.monotonic())))
 
-            async def forward_video():
-                while True:
-                    header = await video.readexactly(12)
-                    length = struct.unpack('>I', header[8:])[0]
-                    if length > 8 * 1024 * 1024:
-                        raise ValueError('Oversized video frame')
-                    await asyncio.wait_for(ws.send_bytes(header + await video.readexactly(length)), 20)
+        control, cw = await asyncio.wait_for(asyncio.open_connection('127.0.0.1', port), timeout=5.0)
+        writers.append(cw)
 
-            async def read_inputs():
-                async for message in ws:
-                    if not valid_session(request):
-                        await ws.send_json({'type': 'error', 'message': '登录已过期，请刷新页面重新登录'})
-                        return
-                    if message.type == WSMsgType.TEXT:
-                        try:
-                            await handle_input(json.loads(message.data), cw)
-                        except (ValueError, KeyError, TypeError, AttributeError):
-                            await ws.send_json({'type': 'error', 'message': '操作参数不正确'})
+        codec, width, height = struct.unpack('>III', await asyncio.wait_for(video.readexactly(12), 20.0))
+        if codec != 0x68323634:
+            raise RuntimeError('不支持的视频编码')
+        await ws.send_json({'type': 'video', 'width': width, 'height': height})
 
-            async def drain_control():
-                while await control.read(65536):
-                    pass
+        async def forward_video():
+            while not cancel_ev.is_set():
+                header = await video.readexactly(12)
+                length = struct.unpack('>I', header[8:])[0]
+                if length > 8 * 1024 * 1024:
+                    raise ValueError('Oversized video frame')
+                payload = await video.readexactly(length)
+                await asyncio.wait_for(ws.send_bytes(header + payload), 20.0)
 
-            async def process_output():
-                # 只保留服务错误；不输出输入事件、剪贴板、认证信息。
-                while line := await process.stdout.readline():
-                    log.warning('scrcpy: %s', line.decode(errors='replace').strip()[:400])
+        async def read_inputs():
+            async for message in ws:
+                if cancel_ev.is_set():
+                    return
+                if not valid_session(request):
+                    await ws.send_json({'type': 'error', 'message': '登录已过期，请刷新页面重新登录'})
+                    return
+                if message.type == WSMsgType.TEXT:
+                    try:
+                        await handle_input(json.loads(message.data), cw)
+                    except (ValueError, KeyError, TypeError, AttributeError, json.JSONDecodeError):
+                        await ws.send_json({'type': 'error', 'message': '操作参数不正确'})
 
-            tasks = [asyncio.create_task(coro()) for coro in (forward_video, read_inputs, drain_control, process_output)]
-            done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-            for task in done:
-                task.result()
-        except (asyncio.IncompleteReadError, ConnectionResetError):
-            if not ws.closed:
+        async def drain_control():
+            while not cancel_ev.is_set() and await control.read(65536):
+                pass
+
+        async def process_output():
+            # 只保留服务错误；使用有界分块读取防止长行 OOM；绝不输出输入事件或认证信息。
+            assert process.stdout is not None
+            async for raw_line in read_bounded_lines(process.stdout):
+                text = raw_line.decode(errors='replace').strip()[:400]
+                if text:
+                    log.warning('scrcpy: %s', text)
+
+        async def watch_cancel():
+            await cancel_ev.wait()
+
+        tasks = [
+            asyncio.create_task(coro())
+            for coro in (forward_video, read_inputs, drain_control, process_output, watch_cancel)
+        ]
+        done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        for task in done:
+            task.result()
+    except asyncio.CancelledError:
+        pass
+    except (asyncio.IncompleteReadError, ConnectionResetError) as exc:
+        abnormal_exit = True
+        log.warning('stream_disconnected gen=%d err=%s: %s', gen, type(exc).__name__, str(exc)[:200])
+        if not ws.closed:
+            with contextlib.suppress(Exception):
                 await ws.send_json({'type': 'error', 'message': '投屏连接已断开，请重新连接'})
-        except Exception as exc:
-            log.warning('Stream failed: %s', type(exc).__name__)
-            if not ws.closed:
+    except Exception as exc:
+        abnormal_exit = True
+        log.warning('stream_failed gen=%d err=%s: %s', gen, type(exc).__name__, str(exc)[:300])
+        if not ws.closed:
+            with contextlib.suppress(Exception):
                 await ws.send_json({'type': 'error', 'message': '投屏暂不可用，请稍后重新连接'})
-        finally:
-            for task in tasks:
-                task.cancel()
+    finally:
+        for task in tasks:
+            task.cancel()
+        if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
-            for writer in writers:
-                writer.close()
-            if process and process.returncode is None:
-                process.terminate()
-                try:
-                    await asyncio.wait_for(process.wait(), 5)
-                except asyncio.TimeoutError:
-                    process.kill()
-                    await process.wait()
-            if port:
-                with contextlib.suppress(Exception):
-                    await adb('-s', SERIAL, 'forward', '--remove', f'tcp:{port}', timeout=5)
+        for writer in writers:
+            await _close_writer(writer)
+        if process and process.returncode is None:
+            process.terminate()
+            try:
+                await asyncio.wait_for(process.wait(), 5.0)
+            except asyncio.TimeoutError:
+                abnormal_exit = True
+                process.kill()
+                await process.wait()
+        if scid_hex and (abnormal_exit or cancel_ev.is_set()):
+            with contextlib.suppress(Exception):
+                await adb(
+                    '-s', SERIAL, 'shell',
+                    'pkill', '-f', f'com.genymobile.scrcpy.Server.*scid={scid_hex}',
+                    timeout=5,
+                )
+        if port:
+            with contextlib.suppress(Exception):
+                await adb('-s', SERIAL, 'forward', '--remove', f'tcp:{port}', timeout=5)
+        with contextlib.suppress(Exception):
             await ws.close()
+        STREAM_MANAGER.release(gen, done_ev)
+        log.info('stream_end gen=%d', gen)
     return ws
 
 
 async def index(request):
-    return web.Response(text=(ROOT / 'index.html').read_text(), content_type='text/html')
+    html = HTML_TEMPLATES.get('index.html') or (ROOT / 'index.html').read_text(encoding='utf-8')
+    if request.path == '/preview':
+        html = html.replace('<html lang="zh-CN">', '<html lang="zh-CN" class="embedded-preview">', 1)
+    return web.Response(text=html, content_type='text/html', charset='utf-8')
 
 
-app = web.Application(middlewares=[security], client_max_size=16384)
-app.router.add_route('*', '/login', login)
-app.router.add_post('/logout', logout)
-app.router.add_get('/', index)
-app.router.add_get('/preview', index)
 async def panel_session(request):
     return web.Response(status=204)
 
 
-app.router.add_get('/panel-session', panel_session)
-app.router.add_get('/api/status', status)
-app.router.add_post('/api/launch', launch)
-app.router.add_get('/ws', stream)
-app.router.add_get('/healthz', lambda _: web.json_response({'ok': True}))
+async def healthz(request):
+    return web.json_response({'ok': True})
+
+
+async def _on_cleanup(_app):
+    if SESSIONS is not None:
+        SESSIONS.close()
+
+
+def create_app() -> web.Application:
+    application = web.Application(middlewares=[security], client_max_size=16384)
+    application.router.add_get('/login', login_page)
+    application.router.add_post('/login', login_submit)
+    application.router.add_post('/logout', logout)
+    application.router.add_post('/logout-all', logout_all)
+    application.router.add_get('/static/{name}', static_asset)
+    application.router.add_get('/', index)
+    application.router.add_get('/preview', index)
+    application.router.add_get('/panel-session', panel_session)
+    application.router.add_get('/api/status', status)
+    application.router.add_post('/api/launch', launch)
+    application.router.add_get('/ws', stream)
+    application.router.add_get('/healthz', healthz)
+    application.on_cleanup.append(_on_cleanup)
+    return application
+
+
+if os.environ.get('WEB_CONTROL_SKIP_INIT') != '1':
+    init_runtime()
+
+app = create_app()
 
 if __name__ == '__main__':
-    logging.basicConfig(level=logging.INFO)
+    logging.basicConfig(
+        level=logging.INFO,
+        format='%(asctime)s %(levelname)s %(name)s %(message)s',
+    )
     web.run_app(app, host='0.0.0.0', port=8080, access_log=None)

@@ -1,4 +1,4 @@
-# 复制为 deploy/Caddyfile 并按需调整 SITE_ADDRESS / PUBLIC_ORIGIN。
+# 复制为 deploy/Caddyfile 并按需调整 SITE_ADDRESS / PUBLIC_ORIGIN / ENGINE_INTERNAL_TOKEN。
 # - 本地 HTTP 试用：SITE_ADDRESS=:8080, PUBLIC_ORIGIN=http://localhost:8080
 # - 生产 HTTPS 域名：SITE_ADDRESS=your-domain.example.com, PUBLIC_ORIGIN=https://your-domain.example.com
 
@@ -13,7 +13,11 @@
         route {
             forward_auth web-control:8080 {
                 uri /panel-session
+                header_up X-Real-IP {remote_host}
             }
+            header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; frame-src 'self'; frame-ancestors 'self'; object-src 'none'; base-uri 'self'"
+            header Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=()"
+            header Strict-Transport-Security "max-age=31536000; includeSubDomains"
             header X-Content-Type-Options nosniff
             header X-Frame-Options SAMEORIGIN
             header Cache-Control "private, no-cache"
@@ -22,11 +26,17 @@
         }
     }
 
-    # OAS 多角色 API（严格路径白名单 + Origin 防跨站）
+    # OAS 多角色 API（严格路径白名单 + 同源 Origin 校验 + 内部零信任令牌）
     handle_path /android/task-api/* {
         route {
-            @cross header Sec-Fetch-Site cross-site
+            @cross header_regexp Sec-Fetch-Site ^(cross-site|same-site)$
             respond @cross 403
+
+            @mutating_bad_origin {
+                not method GET HEAD
+                not header Origin {$PUBLIC_ORIGIN:http://localhost:8080}
+            }
+            respond @mutating_bad_origin 403
 
             @foreign {
                 header Origin *
@@ -42,11 +52,15 @@
 
             forward_auth web-control:8080 {
                 uri /panel-session
+                header_up X-Real-IP {remote_host}
             }
             header Cache-Control "private, no-store"
+            header X-Content-Type-Options nosniff
 
-            @oasroute path_regexp allowedoas ^/(role-catalog(/(scan|board|recycle|r[0-9a-f]{24}/manage))?|oas1/recent-log|rp/r[0-9a-f]{24}/(info|acknowledge|schedule|tasks_summary|i18n|diagnostic/[A-Za-z0-9_]+|reauth/(start|status|qr|refresh|cancel|clear)|test|script_menu|config_(list|all)|home/(test|home_menu|additional_translate|chinese_translate)|ws/oas1|oas1/recent-log|oas1/[A-Za-z0-9_]+/(args|sync_next_run|copy_to)|oas1/[A-Za-z0-9_]+/[A-Za-z0-9_]+/[A-Za-z0-9_]+/value))$
+            @oasroute path_regexp allowedoas ^/(role-catalog(/(scan|board|recycle|r[0-9a-f]{24}/manage))?|rp/r[0-9a-f]{24}/(info|acknowledge|schedule|tasks_summary|i18n|diagnostic/[A-Za-z0-9_]+|reauth/(start|status|qr|refresh|cancel|clear)|test|script_menu|config_(list|all)|home/(test|home_menu|additional_translate)|ws/oas1|oas1/recent-log|oas1/[A-Za-z0-9_]+/(args|sync_next_run|copy_to)|oas1/[A-Za-z0-9_]+/[A-Za-z0-9_]+/[A-Za-z0-9_]+/value))$
             reverse_proxy @oasroute engine:22288 {
+                header_up X-Real-IP {remote_host}
+                header_up X-Engine-Token {$ENGINE_INTERNAL_TOKEN}
                 header_up -Authorization
                 header_up -Cookie
                 header_down -Access-Control-Allow-Origin
@@ -61,6 +75,7 @@
     redir /android /android/ 308
     handle_path /android/* {
         reverse_proxy web-control:8080 {
+            header_up X-Real-IP {remote_host}
             flush_interval -1
         }
     }

@@ -4,6 +4,11 @@
 #
 #    pip-compile --annotation-style=line --output-file=requirements.txt requirements-in.txt
 #
+# Security maintenance notes (when regenerating pins in a verified Linux build):
+# - Consider upgrading fastapi/starlette, cryptography, pillow, urllib3, requests
+#   for upstream CVE fixes once compatibility with pydantic v2 / Python 3.10 is verified.
+# - Windows-only pyreadline3 has been removed from this Linux image pin set.
+#
 adbutils==0.11.0          # via -r requirements-in.txt, uiautomator2
 annotated-types==0.7.0    # via pydantic
 anyio==3.7.1              # via fastapi, starlette
@@ -65,7 +70,6 @@ pydantic-core==2.27.0     # via pydantic
 pyelftools==0.30          # via apkutils2
 pygments==2.17.2          # via frida-tools, rich
 pyparsing==3.1.1          # via packaging
-pyreadline3==3.4.1        # via humanfriendly
 pyyaml==6.0               # via -r requirements-in.txt
 pyzmq==25.1.2             # via zerorpc
 requests==2.31.0          # via adbutils, onepush, ppocr-onnx, uiautomator2

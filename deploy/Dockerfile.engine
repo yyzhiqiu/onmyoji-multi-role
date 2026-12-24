@@ -3,7 +3,8 @@ FROM python:3.10-slim-bookworm
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
-    TZ=Asia/Shanghai
+    TZ=Asia/Shanghai \
+    HOME=/home/oas
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
       adb \
@@ -18,5 +19,15 @@ COPY deploy/requirements-linux.txt /tmp/requirements-linux.txt
 RUN pip install --no-cache-dir -r /tmp/requirements-linux.txt \
     && rm -f /tmp/requirements-linux.txt
 
+RUN groupadd --gid 10002 oas \
+    && useradd --uid 10002 --gid 10002 --create-home --home-dir /home/oas oas
+
 WORKDIR /app/OnmyojiAutoScript
-CMD ["sh", "-ec", "adb connect ${ANDROID_SERIAL:-127.0.0.1:15555} || true; exec python server.py --host 0.0.0.0 --port 22288"]
+COPY --chown=10002:10002 . /app/OnmyojiAutoScript
+RUN cp /app/OnmyojiAutoScript/config/template.json /app/template.default.json \
+    && mkdir -p /app/OnmyojiAutoScript/config /app/OnmyojiAutoScript/log /home/oas/.android \
+    && chown -R 10002:10002 /app/OnmyojiAutoScript/config /app/OnmyojiAutoScript/log /home/oas /app/template.default.json
+
+USER 10002:10002
+EXPOSE 22288
+CMD ["sh", "-ec", "[ -f config/template.json ] || cp /app/template.default.json config/template.json; adb connect \"${ANDROID_SERIAL:-127.0.0.1:15555}\" || true; exec python server.py --host 0.0.0.0 --port 22288"]
