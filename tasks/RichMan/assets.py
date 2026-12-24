@@ -73,11 +73,19 @@ class RichManAssets:
 
 	# Image Rule Assets
 	# 蓝票 
-	I_CH_BLUE = RuleImage(roi_front=(623,142,145,111), roi_back=(623,142,145,111), threshold=0.8, method="Template matching", file="./tasks/RichMan/mall/charisma/charisma_ch_blue.png")
-	# description 
-	I_CH_BLACK = RuleImage(roi_front=(848,393,141,110), roi_back=(848,393,141,110), threshold=0.8, method="Template matching", file="./tasks/RichMan/mall/charisma/charisma_ch_black.png")
+	I_CH_BLUE = RuleImage(roi_front=(622,132,145,111), roi_back=(135,100,910,440), threshold=0.8, method="Template matching", file="./tasks/RichMan/mall/charisma/charisma_ch_blue.png")
+	# 御行达摩碎片 
+	I_CH_BLACK = RuleImage(roi_front=(846,383,141,110), roi_back=(135,100,910,440), threshold=0.8, method="Template matching", file="./tasks/RichMan/mall/charisma/charisma_ch_black.png")
 	# 蓝票购买确认 
-	I_CH_CHECK_BLUE = RuleImage(roi_front=(587,243,100,100), roi_back=(587,243,100,100), threshold=0.8, method="Template matching", file="./tasks/RichMan/mall/charisma/charisma_ch_check_blue.png")
+	I_CH_CHECK_BLUE = RuleImage(roi_front=(587,243,100,100), roi_back=(540,200,195,195), threshold=0.8, method="Template matching", file="./tasks/RichMan/mall/charisma/charisma_ch_check_blue.png")
+	# 式神录顶部阵容助手入口 
+	I_CH_LINEUP_HELPER = RuleImage(roi_front=(333,12,32,32), roi_back=(285,0,130,66), threshold=0.78, method="Template matching", file="./tasks/RichMan/mall/charisma/charisma_lineup_helper_btn.png")
+	# 阵容助手社区赠礼图标 
+	I_CH_GIFT_BOX = RuleImage(roi_front=(1116,154,23,17), roi_back=(1085,135,85,390), threshold=0.8, method="Template matching", file="./tasks/RichMan/mall/charisma/charisma_gift_box_icon.png")
+	# 赠礼弹窗金币晴明扇 
+	I_CH_SEIMEI_FAN = RuleImage(roi_front=(1142,126,88,78), roi_back=(1105,95,160,175), threshold=0.8, method="Template matching", file="./tasks/RichMan/mall/charisma/charisma_seimei_fan_icon.png")
+	# 赠送按钮上的金币图标防误花勾玉 
+	I_CH_SEND_GOLD_COIN = RuleImage(roi_front=(1096,625,29,30), roi_back=(1082,608,174,64), threshold=0.82, method="Template matching", file="./tasks/RichMan/mall/charisma/charisma_send_gold_coin.png")
 
 
 	# Image Rule Assets

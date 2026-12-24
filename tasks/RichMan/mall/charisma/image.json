@@ -2,8 +2,8 @@
   {
     "itemName": "ch_blue",
     "imageName": "charisma_ch_blue.png",
-    "roiFront": "623,142,145,111",
-    "roiBack": "623,142,145,111",
+    "roiFront": "622,132,145,111",
+    "roiBack": "135,100,910,440",
     "method": "Template matching",
     "threshold": 0.8,
     "description": "蓝票"
@@ -11,19 +11,55 @@
   {
     "itemName": "ch_black",
     "imageName": "charisma_ch_black.png",
-    "roiFront": "848,393,141,110",
-    "roiBack": "848,393,141,110",
+    "roiFront": "846,383,141,110",
+    "roiBack": "135,100,910,440",
     "method": "Template matching",
     "threshold": 0.8,
-    "description": "description"
+    "description": "御行达摩碎片"
   },
   {
     "itemName": "ch_check_blue",
     "imageName": "charisma_ch_check_blue.png",
     "roiFront": "587,243,100,100",
-    "roiBack": "587,243,100,100",
+    "roiBack": "540,200,195,195",
     "method": "Template matching",
     "threshold": 0.8,
     "description": "蓝票购买确认"
+  },
+  {
+    "itemName": "ch_lineup_helper",
+    "imageName": "charisma_lineup_helper_btn.png",
+    "roiFront": "333,12,32,32",
+    "roiBack": "285,0,130,66",
+    "method": "Template matching",
+    "threshold": 0.78,
+    "description": "式神录顶部阵容助手入口"
+  },
+  {
+    "itemName": "ch_gift_box",
+    "imageName": "charisma_gift_box_icon.png",
+    "roiFront": "1116,154,23,17",
+    "roiBack": "1085,135,85,390",
+    "method": "Template matching",
+    "threshold": 0.8,
+    "description": "阵容助手社区赠礼图标"
+  },
+  {
+    "itemName": "ch_seimei_fan",
+    "imageName": "charisma_seimei_fan_icon.png",
+    "roiFront": "1142,126,88,78",
+    "roiBack": "1105,95,160,175",
+    "method": "Template matching",
+    "threshold": 0.8,
+    "description": "赠礼弹窗金币晴明扇"
+  },
+  {
+    "itemName": "ch_send_gold_coin",
+    "imageName": "charisma_send_gold_coin.png",
+    "roiFront": "1096,625,29,30",
+    "roiBack": "1082,608,174,64",
+    "method": "Template matching",
+    "threshold": 0.82,
+    "description": "赠送按钮上的金币图标防误花勾玉"
   }
 ]

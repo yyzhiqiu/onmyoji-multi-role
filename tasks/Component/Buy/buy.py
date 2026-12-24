@@ -131,15 +131,15 @@ class Buy(BaseTask, BuyAssets):
                 return False
 
             if isinstance(start_click, RuleImage):
-                if self.appear_then_click(start_click, interval=1):
+                if self.appear_then_click(start_click, interval=2):
                     try_click_count += 1
                     continue
             elif isinstance(start_click, RuleOcr):
-                if self.ocr_appear_click(start_click, interval=1):
+                if self.ocr_appear_click(start_click, interval=2):
                     try_click_count += 1
                     continue
             elif isinstance(start_click, RuleClick):
-                if self.click(start_click, interval=1):
+                if self.click(start_click, interval=2):
                     try_click_count += 1
                     continue
         # 设置购买的数量
@@ -232,6 +232,10 @@ class Buy(BaseTask, BuyAssets):
             if confirm_timer.reached():
                 logger.warning('Buy_more confirm/reward timeout')
                 self._buy_cancel(self.I_BUY_PLUS)
+                return False
+
+            if not clicked_confirm and not self.appear(self.I_BUY_PLUS):
+                logger.warning('Buy_more modal closed unexpectedly before confirm')
                 return False
 
             if self.click(self.C_BUY_MORE, interval=2):

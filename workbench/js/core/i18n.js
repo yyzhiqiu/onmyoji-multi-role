@@ -12,6 +12,8 @@ export const RV_FALLBACK_I18N = {
   demon_oboroguruma_enable: "胧车",
   demon_nightly_aramitama_enable: "夜荒魂",
   box_buy_amulet: "逢魔宝箱购买符咒",
+  gift_seimei_fan: "阵容助手赠送晴明扇",
+  gift_seimei_fan_help: "魅力不足时自动前往式神录→阵容助手→社区，用金币赠送晴明扇至本周上限（绝不消耗勾玉）后再购买蓝票与黑碎",
   best_demon_tsuchigumo_enable: "极·土蜘蛛",
   best_demon_gashadokuro_enable: "极·荒骷髅",
   best_demon_namazu_enable: "极·地震鲶",

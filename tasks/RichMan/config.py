@@ -69,6 +69,7 @@ class MedalRoom(BaseModel):
 class Charisma(BaseModel):
     # 杂货铺 魅力购买
     enable: bool = Field(title='Enable', default=False)
+    gift_seimei_fan: bool = Field(title='Gift Seimei Fan', default=False, description='gift_seimei_fan_help')
     black_daruma_scrap: bool = Field(title='Black Daruma Scrap', default=False)
     mystery_amulet: bool = Field(title='Mystery Amulet', default=False)
 

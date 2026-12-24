@@ -1257,6 +1257,7 @@
     },
     "charisma": {
       "enable": false,
+      "gift_seimei_fan": false,
       "black_daruma_scrap": false,
       "mystery_amulet": false
     },

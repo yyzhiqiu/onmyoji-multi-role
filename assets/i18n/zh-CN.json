@@ -172,5 +172,7 @@
   "use_ocr": "通过画面识别",
   "same_then_cross": "同区优先，找不到再扫跨区",
   "same_server": "仅同区",
-  "different_server": "仅跨区"
+  "different_server": "仅跨区",
+  "gift_seimei_fan": "阵容助手赠送晴明扇",
+  "gift_seimei_fan_help": "魅力不足时自动前往式神录→阵容助手→社区，用金币赠送晴明扇至本周上限（绝不消耗勾玉）后再购买蓝票与黑碎"
 }

@@ -63,6 +63,7 @@ def _common_stubs():
 
     exc_mod = types.ModuleType("module.exception")
     exc_mod.TaskEnd = type("TaskEnd", (Exception,), {})
+    exc_mod.CRITICAL_TASK_EXCEPTIONS = (exc_mod.TaskEnd,)
 
     timer_mod = types.ModuleType("module.base.timer")
     timer_mod.Timer = _FakeTimer
@@ -90,9 +91,16 @@ def _common_stubs():
         "page_touch_fish",
         "page_mall",
         "page_travel",
+        "page_shikigami_records",
     ):
         setattr(page_mod, attr, attr)
     page_mod.random_click = lambda **kw: "random_click"
+
+    ocr_models_mod = types.ModuleType("module.ocr.models")
+    ocr_models_mod.get_ocr_model = lambda: None
+
+    vision_ocr_mod = types.ModuleType("module.ocr.vision_ocr")
+    vision_ocr_mod.prepare_bgr_crop = lambda img, roi=None, color="rgb": img
 
     return {
         "cv2": cv2_mod,
@@ -103,6 +111,8 @@ def _common_stubs():
         "module.atom.ocr": ocr_mod,
         "module.atom.image": img_mod,
         "module.atom.click": click_mod,
+        "module.ocr.models": ocr_models_mod,
+        "module.ocr.vision_ocr": vision_ocr_mod,
         "tasks.GameUi.game_ui": game_ui_mod,
         "tasks.GameUi.page": page_mod,
     }
