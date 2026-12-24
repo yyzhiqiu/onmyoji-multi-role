@@ -26,20 +26,42 @@ from typing import List
 
 class ScriptTask(Battle, GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
 
-    def _get_dynamic_boss_count(self) -> int:
-        """
-        从地域鬼王主界面 OCR 声望值，动态决定可挑战次数
-        :return: 可挑战鬼王数量 (1/2/3)
-        """
-        self.screenshot()
-        rep = self.O_AB_REPUTATION.ocr_digit(self.device.image)
-        logger.info(f"地域鬼王：当前声望 {rep}")
+    @staticmethod
+    def _reputation_to_boss_count(rep: int) -> int:
         if rep >= 10000:
             return 3
-        elif rep >= 2000:
+        if rep >= 2000:
             return 2
-        else:
-            return 1
+        return 1
+
+    def _get_dynamic_boss_count(self) -> int:
+        """
+        从地域鬼王主界面连续两帧核对 OCR 声望值，动态决定可挑战次数，
+        避免单帧 OCR 异常把 3 只鬼王误降级为 1 只。
+        :return: 可挑战鬼王数量 (1/2/3)
+        """
+        previous_count = None
+        best_positive = None
+        for attempt in range(4):
+            self.screenshot()
+            raw = self.O_AB_REPUTATION.ocr_digit(self.device.image)
+            try:
+                rep = int(raw)
+            except (TypeError, ValueError):
+                rep = 0
+            count = self._reputation_to_boss_count(rep)
+            logger.info(f"地域鬼王：第 {attempt + 1} 帧声望 {rep} -> {count} 只")
+            if rep > 0:
+                if best_positive is None or count > best_positive:
+                    best_positive = count
+                if previous_count == count:
+                    return count
+                previous_count = count
+            else:
+                previous_count = None
+            if attempt < 3:
+                time.sleep(0.4)
+        return best_positive if best_positive is not None else 1
 
 
     def run(self) -> bool:
@@ -89,7 +111,8 @@ class ScriptTask(Battle, GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
 
         # 点击右上角的鬼王选择
         logger.info("Script filter")
-        while 1:
+        filter_deadline = time.monotonic() + 30
+        while time.monotonic() < filter_deadline:
             self.screenshot()
             # 如果筛选界面已经打开 点击热门按钮
             if self.appear(self.I_AB_FILTER_OPENED):
@@ -97,6 +120,8 @@ class ScriptTask(Battle, GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
                 break
             if self.appear_then_click(self.I_FILTER, interval=3):
                 continue
+        else:
+            raise GameStuckError('打开地域鬼王筛选列表超时')
 
         if collect:
             self.switch_to_collect()
@@ -106,21 +131,26 @@ class ScriptTask(Battle, GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
             return
         # 点击第几个鬼王
         logger.info(f'Script area boss {battle}')
-        self.ui_click(battle, self.I_AB_CLOSE_RED)
+        if not self.ui_click(battle, self.I_AB_CLOSE_RED, timeout=20):
+            logger.warning('Open area boss detail timeout')
+            return
         # 点击挑战
         logger.info("Script fire ")
-        while 1:
+        fire_deadline = time.monotonic() + 30
+        while time.monotonic() < fire_deadline:
             self.screenshot()
             if self.appear_then_click(self.I_FIRE, interval=1):
                 continue
             if not self.appear(self.I_AB_CLOSE_RED):  # 如果这个红色的关闭不见了才可以进行继续
                 break
+        else:
+            raise GameStuckError('地域鬼王点击挑战超时')
         if not self.run_general_battle(self.config.area_boss.general_battle):
             logger.info("地域鬼王第2只战斗失败")
         # 红色关闭
         logger.info("Script close red")
-        self.wait_until_appear(self.I_AB_CLOSE_RED)
-        self.ui_click(self.I_AB_CLOSE_RED, self.I_FILTER)
+        self.wait_until_appear(self.I_AB_CLOSE_RED, wait_time=15)
+        self.ui_click(self.I_AB_CLOSE_RED, self.I_FILTER, timeout=20)
 
     def boss_fight(self, battle: RuleImage, fileter_open: bool = True) -> bool:
         """
@@ -190,8 +220,8 @@ class ScriptTask(Battle, GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
         strategies, options = self.loadout_from_config(self.config.area_boss.general_battle)
         options['completion'].check_imgs = [self.I_FIRE, self.I_FILTER]
         options['prepare'].click_interval = 8.0
-        self.loadout_show((strategies, options))  # 使用的是默认的策略： strategies
-        with battle_wait_options(**options):
+        self.loadout_show((strategies, options))
+        with battle_wait_strategy(**strategies), battle_wait_options(**options):
             win = self.battle_wait()
             return win
 
@@ -204,7 +234,10 @@ class ScriptTask(Battle, GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
         if self.appear(self.I_AB_GROUP_RANK_NONE):
             return 0
         from module.ocr.models import get_ocr_model
-        crop = self.device.image[431:474, 1045:1119, ::-1].copy()
+        from module.ocr.vision_ocr import prepare_bgr_crop
+        crop = prepare_bgr_crop(self.device.image, (1045, 431, 1119, 474), color='rgb')
+        if crop is None:
+            return None
         text, confidence = get_ocr_model().ocr_single_line(crop)
         if text.strip().isdigit() and int(text) > 0 and confidence >= .95:
             return int(text)
@@ -230,7 +263,10 @@ class ScriptTask(Battle, GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
             return False
         # 滑块在最左端，并且等级数字清楚读到 1，两个条件同时满足才允许开战。
         from module.ocr.models import get_ocr_model
-        crop = self.device.image[190:227, 334:358, ::-1].copy()
+        from module.ocr.vision_ocr import prepare_bgr_crop
+        crop = prepare_bgr_crop(self.device.image, (334, 190, 358, 227), color='rgb')
+        if crop is None:
+            return False
         text, confidence = get_ocr_model().ocr_single_line(crop)
         return text.strip() == '1' and confidence >= .90
 
@@ -269,7 +305,8 @@ class ScriptTask(Battle, GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
 
     def setup_ultra(self, floor: AreaBossFloor = AreaBossFloor.ONE) -> bool:
         # 确定进入鬼王界面
-        self.wait_until_appear(self.I_AB_CLOSE_RED)
+        if not self.wait_until_appear(self.I_AB_CLOSE_RED, wait_time=15):
+            return False
         # 尝试切换
         if not self.get_difficulty():
             # 如果可以切换，直接切换
@@ -291,7 +328,8 @@ class ScriptTask(Battle, GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
         确保当前为普通地鬼模式
         :return: True 成功（已处于普通模式），False 失败
         """
-        self.wait_until_appear(self.I_AB_CLOSE_RED)
+        if not self.wait_until_appear(self.I_AB_CLOSE_RED, wait_time=15):
+            return False
         if self.get_difficulty():
             # 当前是极地鬼，需要切回普通
             if self.appear(self.I_AB_DIFFICULTY_JI):
@@ -303,14 +341,16 @@ class ScriptTask(Battle, GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
 
     def switch_to_level_60(self):
         logger.info("Switch to level 60")
-        while 1:
+        deadline = time.monotonic() + 45
+        while time.monotonic() < deadline:
             self.screenshot()
             if self.appear(self.I_AB_LEVEL_60):
-                break
+                return
             if self.appear(self.I_AB_LEVEL_HANDLE):
                 x, y = self.I_AB_LEVEL_HANDLE.front_center()
                 self.S_AB_LEVEL_RIGHT.roi_front = (x, y, 10, 10)
                 self.swipe(self.S_AB_LEVEL_RIGHT, interval=3)
+        raise GameStuckError('切换地域鬼王等级至 60 级超时')
 
     def get_difficulty(self) -> bool:
         """
@@ -331,13 +371,15 @@ class ScriptTask(Battle, GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
         """
         _from = self.I_AB_DIFFICULTY_NORMAL if ultra else self.I_AB_DIFFICULTY_JI
         _to = self.I_AB_DIFFICULTY_JI if ultra else self.I_AB_DIFFICULTY_NORMAL
-        while 1:
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
             self.screenshot()
             if self.appear(_to):
-                break
+                return
             if self.appear(_from):
                 self.click(_from, interval=3)
                 continue
+        raise GameStuckError('切换普通/极地鬼难度超时')
 
     def switch_to_floor_1(self):
         """
@@ -345,30 +387,38 @@ class ScriptTask(Battle, GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
         """
         # _Floor = ["壹星", "贰星", "叁星", "肆星", "伍星", "陆星", "柒星", "捌星", "玖星", "拾星"]
         # 打开选择列表
-        self.ui_click(self.C_AB_JI_FLOOR_SELECTED, self.I_AB_JI_FLOOR_LIST_CHECK, interval=3)
-        while 1:
+        if not self.ui_click(self.C_AB_JI_FLOOR_SELECTED, self.I_AB_JI_FLOOR_LIST_CHECK, interval=3, timeout=15):
+            raise GameStuckError('打开极地鬼层数列表超时')
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
             self.screenshot()
             if self.appear(self.I_AB_JI_FLOOR_ONE):
                 self.click(self.I_AB_JI_FLOOR_ONE)
                 logger.info("Switch to floor 1")
-                break
+                return
             self.swipe(self.S_AB_FLOOR_DOWN, interval=1)
             # 等待滑动动画
             self.wait_until_appear(self.I_AB_JI_FLOOR_ONE, False, 1)
+        raise GameStuckError('极地鬼切换至 1 层超时')
 
     def switch_to_floor_10(self):
         """
             更改层数为十层
         """
         # 打开选择列表
-        self.ui_click(self.C_AB_JI_FLOOR_SELECTED, self.I_AB_JI_FLOOR_LIST_CHECK, interval=3)
-        while 1:
+        if not self.ui_click(self.C_AB_JI_FLOOR_SELECTED, self.I_AB_JI_FLOOR_LIST_CHECK, interval=3, timeout=15):
+            raise GameStuckError('打开极地鬼层数列表超时')
+        floor_up = RuleSwipe(roi_front=(450, 500, 10, 10), roi_back=(390, 260, 10, 10), mode="default", name="ab_floor_up")
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
             self.screenshot()
             if self.appear(self.I_AB_JI_FLOOR_TEN):
                 self.click(self.I_AB_JI_FLOOR_TEN)
                 logger.info("Switch to floor 10")
-                break
+                return
+            self.swipe(floor_up, interval=1)
             self.wait_until_appear(self.I_AB_JI_FLOOR_TEN, False, 1)
+        raise GameStuckError('极地鬼切换至 10 层超时')
 
     def fight_reward_boss(self):
         BOSS_REWARD_PHOTO1 = [self.C_AB_BOSS_REWARD_PHOTO_1, self.C_AB_BOSS_REWARD_PHOTO_2, self.C_AB_BOSS_REWARD_PHOTO_3]
@@ -444,7 +494,10 @@ class ScriptTask(Battle, GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
                 self.open_filter()
                 for _ in range(random.randint(1, 3)):
                     self.swipe(self.S_AB_FILTER_UP)
-                self.wait_until_appear(cfg["photo"], wait_time=1)
+                if hasattr(cfg["photo"], "match"):
+                    self.wait_until_appear(cfg["photo"], wait_time=1)
+                else:
+                    time.sleep(0.8)
             ret, challenge_num, boss_name = check_boss(cfg["photo"])
             if ret:  # 直接找到满足条件的, 则不需要打开筛选界面直接挑战即可
                 return False, boss_name, cfg["photo"]
@@ -506,10 +559,11 @@ class ScriptTask(Battle, GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
                 if not self.appear(self.I_FIRE):
                     continue
                 return True
-            if try_count < try_num and time.monotonic() >= next_click and self.appear(battle):
-                if self.click(battle, interval=3):
-                    try_count += 1
-                    next_click = time.monotonic() + 10
+            can_click = self.appear(battle) if hasattr(battle, 'match') else True
+            if try_count < try_num and time.monotonic() >= next_click and can_click:
+                self.click(battle)
+                try_count += 1
+                next_click = time.monotonic() + 10
             time.sleep(.6)
         logger.warning(f'地域鬼王详情未打开，已尝试 {try_count} 次')
         return False
@@ -592,32 +646,38 @@ class ScriptTask(Battle, GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
         raise GameStuckError('地域鬼王列表未稳定展开，已停止重复点击')
 
     def switch_to_collect(self):
-        while 1:
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
             self.screenshot()
             if self.appear(self.I_AB_FILTER_TITLE_COLLECTION):
-                break
+                return
             if self.appear(self.I_AB_FILTER_OPENED):
                 self.click(self.C_AB_COLLECTION_BTN, 1.5)
                 continue
+        raise GameStuckError('切换至地域鬼王收藏列表超时')
 
     def switch_to_famous(self):
-        while 1:
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
             self.screenshot()
             if self.appear(self.I_AB_FILTER_TITLE_FAMOUS):
-                break
+                return
             if self.appear(self.I_AB_FILTER_OPENED):
                 self.click(self.C_AB_FAMOUS_BTN, 1.5)
                 continue
+        raise GameStuckError('切换至地域鬼王热门列表超时')
 
     def switch_to_reward(self):
         self.open_filter()
-        while 1:
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
             self.screenshot()
             if self.appear(self.I_AB_FILTER_TITLE_REWARD):
-                break
+                return
             if self.appear(self.I_AB_FILTER_OPENED):
                 self.click(self.C_AB_REWARD_BTN, 1.5)
                 continue
+        raise GameStuckError('切换至地域鬼王悬赏列表超时')
 
     def check_common_chars(self, bossName, name):
         # 将两个字符串转为集合，去除重复的字符

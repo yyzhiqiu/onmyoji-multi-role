@@ -22,7 +22,10 @@ def _load_template(directory, name):
     path = directory / f"{name}.png"
     if not path.exists():
         return None
-    return cv2.cvtColor(cv2.imread(str(path)), cv2.COLOR_BGR2RGB)
+    raw = cv2.imread(str(path))
+    if raw is None:
+        return None
+    return cv2.cvtColor(raw, cv2.COLOR_BGR2RGB)
 
 
 @lru_cache(maxsize=1)
@@ -54,9 +57,17 @@ def courtyard_controls(task):
     frame = task.device.image
     if frame is None or frame.shape[:2] != (720, 1280):
         return False
+    img_h, img_w = frame.shape[:2]
     for (x, y), day, night in references():
-        height, width = day.shape[:2]
-        region = frame[y - 6:y + height + 6, x - 6:x + width + 6]
+        ref_tpl = day if day is not None else night
+        if ref_tpl is None:
+            return False
+        height, width = ref_tpl.shape[:2]
+        y1 = max(0, y - 6)
+        y2 = min(img_h, y + height + 6)
+        x1 = max(0, x - 6)
+        x2 = min(img_w, x + width + 6)
+        region = frame[y1:y2, x1:x2]
         # 白天模板或夜版模板命中其一即可；两边都用平方差，不放宽弹窗防护。
         if not (_matches(region, day) or _matches(region, night)):
             return False
@@ -65,8 +76,11 @@ def courtyard_controls(task):
 @lru_cache(maxsize=1)
 def _action_labels():
     directory = Path(__file__).parent / "page" / "courtyard_hud"
-    return tuple(cv2.cvtColor(cv2.imread(str(directory / (n + ".png"))), cv2.COLOR_BGR2RGB)
-                 for n in ("action-switch", "action-idle"))
+    loaded = []
+    for n in ("action-switch", "action-idle"):
+        raw = cv2.imread(str(directory / (n + ".png")))
+        loaded.append(cv2.cvtColor(raw, cv2.COLOR_BGR2RGB) if raw is not None else None)
+    return tuple(loaded)
 
 
 def courtyard_actions(task):
@@ -75,10 +89,21 @@ def courtyard_actions(task):
     if image is None or image.shape[:2] != (720, 1280):
         return False
     switch, idle = _action_labels()
+    if switch is None or idle is None:
+        return False
     search = image[215:605, 300:1220]
+    if search.shape[0] < switch.shape[0] or search.shape[1] < switch.shape[1]:
+        return False
     error, _, point, _ = cv2.minMaxLoc(cv2.matchTemplate(search, switch, cv2.TM_SQDIFF_NORMED))
     if error > .045:
         return False
     x, y = point[0] + 300 - 68, point[1] + 215 - 77
     h, w = idle.shape[:2]
-    return cv2.matchTemplate(image[y-5:y+h+5, x-5:x+w+5], idle, cv2.TM_SQDIFF_NORMED).min() < .05
+    img_h, img_w = image.shape[:2]
+    y1 = max(0, y - 5)
+    y2 = min(img_h, y + h + 5)
+    x1 = max(0, x - 5)
+    x2 = min(img_w, x + w + 5)
+    if (y2 - y1) < h or (x2 - x1) < w:
+        return False
+    return cv2.matchTemplate(image[y1:y2, x1:x2], idle, cv2.TM_SQDIFF_NORMED).min() < .05

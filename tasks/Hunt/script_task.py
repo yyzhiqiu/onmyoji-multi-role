@@ -1,6 +1,7 @@
 # This Python file uses the following encoding: utf-8
 # @author runhey
 # github https://github.com/runhey
+import time as _time
 from time import sleep
 from datetime import timedelta, datetime, time
 from cached_property import cached_property
@@ -117,7 +118,8 @@ class ScriptTask(GameUi, GeneralBattle, GeneralInvite, SwitchSoul, HuntAssets):
 
     def kirin(self):
         logger.hr('kirin', 2)
-        while 1:
+        enter_deadline = _time.monotonic() + 90
+        while _time.monotonic() < enter_deadline:
             self.screenshot()
             if self.appear(self.I_PREPARE_HIGHLIGHT) or self.is_in_battle(False):
                 break
@@ -134,15 +136,18 @@ class ScriptTask(GameUi, GeneralBattle, GeneralInvite, SwitchSoul, HuntAssets):
                 continue
             if self.appear_then_click(self.I_KIRIN_START_CHALLAGE, interval=4.5):
                 continue
+        else:
+            logger.warning('Kirin enter battle timeout (90s)')
+            return
         logger.info('Start battle')
         self.run_general_battle(self.config.hunt.kirin_battle_config)
 
     def netherworld(self):
         logger.hr('netherworld', 2)
-        while 1:
+        enter_deadline = _time.monotonic() + 90
+        while _time.monotonic() < enter_deadline:
             self.screenshot()
             if self.is_in_room(False):
-                self.screenshot()
                 if not self.appear(self.I_FIRE):
                     continue
                 self.click_fire()
@@ -159,6 +164,9 @@ class ScriptTask(GameUi, GeneralBattle, GeneralInvite, SwitchSoul, HuntAssets):
                 logger.warning('Today have already challenged the Netherworld')
                 self.ui_click_until_disappear(self.I_UI_BACK_RED)
                 return
+        else:
+            logger.warning('Netherworld enter battle timeout (90s)')
+            return
         logger.info('Start battle')
         self.run_general_battle(self.config.hunt.netherworld_battle_config)
 
@@ -178,7 +186,8 @@ class ScriptTask(GameUi, GeneralBattle, GeneralInvite, SwitchSoul, HuntAssets):
         stuck_timer = Timer(180)
         stuck_timer.start()
         extensions_left = 3  # 阴界之门 70 轮在低帧率容器下约需 11-12 分钟，最多续期 3 次（总上限 ~14 分钟）
-        while 1:
+        overall_deadline = _time.monotonic() + 1200
+        while _time.monotonic() < overall_deadline:
             self.screenshot()
             if self.appear(self.I_WIN):
                 logger.info('Battle win')
@@ -200,6 +209,8 @@ class ScriptTask(GameUi, GeneralBattle, GeneralInvite, SwitchSoul, HuntAssets):
                 stuck_timer.reset()
                 self.device.stuck_record_clear()
                 self.device.stuck_record_add('BATTLE_STATUS_S')
+        logger.warning('Hunt battle_wait reached 20min hard deadline')
+        return False
 
 
 if __name__ == '__main__':

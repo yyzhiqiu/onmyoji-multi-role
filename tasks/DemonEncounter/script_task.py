@@ -147,9 +147,13 @@ class ScriptTask(GameUi, GeneralBattle, DemonEncounterAssets, SwitchSoul):
         """
         select_best_demon = getattr(self.conf.best_demon_boss_config, f'{self.boss_type}_select', False)
         if select_best_demon:
-            group, team = getattr(self.conf.best_demon_soul_config, self.boss_type).split(",")
+            raw = getattr(self.conf.best_demon_soul_config, self.boss_type, '')
         else:
-            group, team = getattr(self.conf.demon_soul_config, self.boss_type).split(",")
+            raw = getattr(self.conf.demon_soul_config, self.boss_type, '')
+        if not isinstance(raw, str) or ',' not in raw:
+            logger.error(f'Unknown switch soul conf: raw[{raw!r}]')
+            return
+        group, team = (part.strip() for part in raw.split(',', 1))
         if group and team:
             self.run_switch_soul_by_name(group, team)
             return
@@ -165,10 +169,13 @@ class ScriptTask(GameUi, GeneralBattle, DemonEncounterAssets, SwitchSoul):
         def find_boss():
             search_button = self.I_DE_BOSS_BEST if self.best_demon_enable else self.I_DE_BOSS
             boss_name = '极逢魔首领' if self.best_demon_enable else '普通逢魔首领'
+            find_deadline = time.monotonic() + 240
 
             # 每轮搜索前若中央有未购买的宝箱展示, 先点左下角定位(小指针)把它挪开;
             # 一整轮(2次搜索)都没找到则重进逢魔之时清状态, 最多3轮。
             for reenter_round in range(1, 4):
+                if time.monotonic() >= find_deadline:
+                    raise GameStuckError(f'Searching for {boss_name} exceeded 240s deadline')
                 self.screenshot()
                 if self.appear(self.I_DE_BOX_CENTER):
                     logger.info(
@@ -180,15 +187,26 @@ class ScriptTask(GameUi, GeneralBattle, DemonEncounterAssets, SwitchSoul):
 
                 # 最多重新执行三轮“逢魔/极逢魔 -> 地图中央首领”的完整流程。
                 for search_attempt in range(1, 4):
+                    if time.monotonic() >= find_deadline:
+                        raise GameStuckError(f'Searching for {boss_name} exceeded 240s deadline')
                     self.device.click_record_clear()
                     self.screenshot()
                     if self.appear(self.I_BOSS_FIRE) or self.appear(self.I_BEST_BOSS_FIRE):
                         return True
                     # 没找到boss但地图中央出现宝箱, 导致点击宝箱出现50勾玉购买界面(事后补救)
                     if self.appear(self.I_JADE_50):
-                        self.ui_click_until_smt_disappear(self.I_DE_FIND, self.I_JADE_50, interval=1)
+                        self.ui_click_until_smt_disappear(self.I_DE_FIND, self.I_JADE_50, interval=1, timeout=15)
                         continue
-                    if not self.appear_then_click(search_button, interval=2):
+                    search_wait = time.monotonic() + 6
+                    clicked_search = False
+                    while time.monotonic() < search_wait:
+                        if self.appear(search_button):
+                            self.click(search_button)
+                            clicked_search = True
+                            break
+                        time.sleep(0.3)
+                        self.screenshot()
+                    if not clicked_search:
                         raise GameStuckError(f'Cannot find {boss_name} search button')
                     logger.info(
                         f'Finding {boss_name}, attempt {search_attempt}/3 '
@@ -268,7 +286,11 @@ class ScriptTask(GameUi, GeneralBattle, DemonEncounterAssets, SwitchSoul):
     def boss_wait_failed(self, message):
         from pathlib import Path
         from PIL import Image
-        path = Path('config/rotation/diagnostics')
+        try:
+            from module.role_store import D
+            path = D / 'diagnostics'
+        except Exception:
+            path = Path('config/rotation/diagnostics')
         try:
             path.mkdir(parents=True, exist_ok=True, mode=0o700)
             image = path / ('demon-boss-' + datetime.now().strftime('%Y%m%d-%H%M%S-%f') + '.png')
@@ -427,9 +449,12 @@ class ScriptTask(GameUi, GeneralBattle, DemonEncounterAssets, SwitchSoul):
 
     def location_prompt_visible(self):
         from module.ocr.models import get_ocr_model
+        from module.ocr.vision_ocr import prepare_bgr_crop
         # 该提示约一秒后消失；保留当前帧，不能再截图后才识别。
-        text, score = get_ocr_model().ocr_single_line(
-            self.device.image[218:262, 548:736].copy())
+        crop = prepare_bgr_crop(getattr(self.device, 'image', None), (548, 218, 736, 262), color='rgb')
+        if crop is None:
+            return False
+        text, score = get_ocr_model().ocr_single_line(crop)
         return score >= .90 and text.replace(' ', '') == '请打开定位'
 
     def defer_exploration(self, reason, remaining):
@@ -501,7 +526,7 @@ class ScriptTask(GameUi, GeneralBattle, DemonEncounterAssets, SwitchSoul):
         self.screenshot()
         if not self.appear(self.I_DE_AWARD):
             self.ui_get_reward(self.I_DE_RED_DHARMA)
-        self.wait_until_appear(self.I_DE_AWARD)
+        self.wait_until_appear(self.I_DE_AWARD, wait_time=15)
         # 然后到四个灯笼
         match_click = {
             1: self.C_DE_1,
@@ -592,25 +617,34 @@ class ScriptTask(GameUi, GeneralBattle, DemonEncounterAssets, SwitchSoul):
         if not (buy_amulet or box_buy_config.box_buy_sushi):
             logger.info('按本角色配置跳过勾玉宝箱')
             return
+        open_timer = Timer(20).start()
         while 1:
             self.screenshot()
             if self.appear(self.I_JADE_50):
                 break
-            if self.click(target_click, interval=1):
+            if open_timer.reached():
+                logger.warning('Open jade box timeout')
+                return
+            if self.click(target_click, interval=1.5):
                 continue
+        buy_timer = Timer(25).start()
         while 1:
             self.screenshot()
+            if buy_timer.reached():
+                logger.warning('Jade box buy timeout, closing')
+                self.appear_then_click(self.I_DE_FIND, interval=1.5)
+                break
             if not (buy_amulet and self.appear(self.I_MYSTERY_AMULET)) and not (box_buy_config.box_buy_sushi and self.appear(self.I_SUSHI)):
                 if self.appear_then_click(self.I_DE_FIND, interval=2.5):
                     break
             if buy_amulet and self.appear(self.I_MYSTERY_AMULET):
                 logger.info('Buy a mystery amulet for 50 jade')
-                self.click(self.I_JADE_50)
+                self.click(self.I_JADE_50, interval=1.5)
                 continue
             # 可选购买体力
             if box_buy_config.box_buy_sushi and self.appear(self.I_SUSHI):
                 logger.info('Buy one hundred sushi for 50 jade')
-                self.click(self.I_JADE_50)
+                self.click(self.I_JADE_50, interval=1.5)
                 continue
 
     def _mail(self, target_click):
@@ -787,18 +821,20 @@ class ScriptTask(GameUi, GeneralBattle, DemonEncounterAssets, SwitchSoul):
 
     def _boss(self, target_click):
         # 运气爆表，点灯笼出现大鬼王
-        while 1:
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
             self.screenshot()
             if self.appear(self.I_BOSS_KILLED):
                 # 这个大鬼王已经击败
                 logger.warning('Boss already killed')
                 self.ui_click_until_disappear(self.I_UI_BACK_RED)
-                break
+                return
             if self.appear(self.I_BOSS_FIRE):
                 self.execute_boss()
-                break
+                return
             if self.click(target_click, interval=2.3):
                 continue
+        logger.warning('Lantern boss open timeout')
 
     def check_time(self):
         """
@@ -830,7 +866,8 @@ class ScriptTask(GameUi, GeneralBattle, DemonEncounterAssets, SwitchSoul):
         # 战斗过程 随机点击和滑动 防封
         logger.info("Start battle process")
         check_timer = None
-        while 1:
+        deadline = time.monotonic() + 18 * 60
+        while time.monotonic() < deadline:
             self.screenshot()
             if self.appear(self.I_DE_WIN):
                 logger.info('Appear [demon encounter] win button')
@@ -857,6 +894,7 @@ class ScriptTask(GameUi, GeneralBattle, DemonEncounterAssets, SwitchSoul):
             if check_timer and check_timer.reached():
                 logger.warning('Obtain battle timeout')
                 return True
+        raise GameStuckError('逢魔战斗等待超过 18 分钟仍未结束')
 
     @property
     def boss_type(self) -> str:

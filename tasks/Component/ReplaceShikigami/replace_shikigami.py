@@ -1,6 +1,8 @@
 # This Python file uses the following encoding: utf-8
 # @author runhey
 # github https://github.com/runhey
+from functools import lru_cache
+from pathlib import Path
 from module.atom.ocr import RuleOcr
 from module.atom.image import RuleImage
 from module.base.timer import Timer
@@ -11,6 +13,17 @@ from tasks.Utils.config_enum import ShikigamiClass
 from tasks.Component.ReplaceShikigami.assets import ReplaceShikigamiAssets
 import time
 from module.exception import GameStuckError
+
+
+@lru_cache(maxsize=1)
+def _growth_in_use_badge():
+    import cv2
+    badge = cv2.imread(str(Path(__file__).parent / 'rs/growth-roster-in-use.png'))
+    if badge is None:
+        raise GameStuckError('缺少育成中标记图片')
+    return cv2.cvtColor(badge, cv2.COLOR_BGR2RGB)
+
+
 class ReplaceShikigami(BaseTask, ReplaceShikigamiAssets):
 
 
@@ -19,7 +32,7 @@ class ReplaceShikigami(BaseTask, ReplaceShikigamiAssets):
         # 判定的依据是是否出现了 式神录 这个图片
         if screenshot:
             self.screenshot()
-        return self.appear(self.I_RS_RECORDS_SHIKI, interval=0.5)
+        return self.appear(self.I_RS_RECORDS_SHIKI)
 
     filter_all = RuleImage(roi_front=(36,634,56,32), roi_back=(23,620,82,59), threshold=.90,
                            method="Template matching",
@@ -103,11 +116,8 @@ class ReplaceShikigami(BaseTask, ReplaceShikigamiAssets):
     def set_shikigami(self, shikigami_order=7):
         """按指定稀有度补育成空位。以空位减少为准，无合适候选时保留空位。"""
         import cv2
-        from pathlib import Path
-        badge = cv2.imread(str(Path(__file__).parent/'rs/growth-roster-in-use.png'))
-        if badge is None:
-            raise GameStuckError('缺少育成中标记图片')
-        badge = cv2.cvtColor(badge, cv2.COLOR_BGR2RGB)
+        badge = _growth_in_use_badge()
+        confirm_small = getattr(self, 'I_U_CONFIRM_SMALL', None)
         order = list(range(shikigami_order,0,-1)) + list(range(7,shikigami_order,-1))
         attempted = set()
         last_empty = None
@@ -125,14 +135,19 @@ class ReplaceShikigami(BaseTask, ReplaceShikigamiAssets):
             if empty != last_empty:
                 attempted.clear()
                 last_empty = empty
+            img = self.device.image
+            img_h, img_w = (img.shape[:2] if img is not None and getattr(img, 'shape', None) is not None else (0, 0))
             for slot in order:
                 if slot in attempted:
                     continue
                 target = getattr(self, f'C_SHIKIGAMI_LEFT_{slot}')
                 x,y,w,h = target.roi_front
                 center = x + w//2
-                zone = self.device.image[571:648,center+1:center+66]
-                if cv2.matchTemplate(zone,badge,cv2.TM_CCOEFF_NORMED).max() > .78:
+                y1, y2 = max(0, 571), min(img_h, 648)
+                x1, x2 = max(0, center + 1), min(img_w, center + 66)
+                zone = img[y1:y2, x1:x2] if (y2 > y1 and x2 > x1) else None
+                if (zone is not None and zone.shape[0] >= badge.shape[0] and zone.shape[1] >= badge.shape[1]
+                        and cv2.matchTemplate(zone, badge, cv2.TM_CCOEFF_NORMED).max() > .78):
                     continue
                 attempted.add(slot)
                 self.device.click(x=center,y=y+h//2,control_name=f'育成候选第{slot}位')
@@ -140,7 +155,7 @@ class ReplaceShikigami(BaseTask, ReplaceShikigamiAssets):
                 wait = time.monotonic()+6
                 while time.monotonic()<wait:
                     self.screenshot()
-                    if self.appear_then_click(self.I_U_CONFIRM_SMALL,interval=2):
+                    if confirm_small is not None and self.appear_then_click(confirm_small, interval=2):
                         continue
                     if self.empty_growth_slots()!=empty:
                         break

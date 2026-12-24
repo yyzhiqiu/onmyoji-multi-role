@@ -21,7 +21,9 @@ class Medal(FriendshipPoints):
         if not con.enable:
             logger.info('Medal is not enable')
             return
-        self._enter_medal()
+        if self._enter_medal() is False:
+            logger.warning('Enter medal shop timeout')
+            return
         self.screenshot()
         money_ocr = self.resolve_mall_resource_ocr(self.I_MALL_RESOURCE_MEDAL, self.O_MALL_RESOURCE_3)
         notes = getattr(self, '_richman_notes', None)
@@ -74,8 +76,9 @@ class Medal(FriendshipPoints):
         if con.white_daruma:
             self.screenshot()
             if self.appear(self.I_ME_WHITE):
-                self.buy_mall_more(buy_button=self.I_ME_WHITE, remain_number=True, money_ocr=money_ocr,
-                                   buy_number=2, buy_max=2, buy_money=100)
+                if self.buy_mall_more(buy_button=self.I_ME_WHITE, remain_number=True, money_ocr=money_ocr,
+                                      buy_number=2, buy_max=2, buy_money=100):
+                    bought += 1
                 time.sleep(0.6)
             else:
                 not_found.append('white_daruma')
@@ -83,26 +86,29 @@ class Medal(FriendshipPoints):
         if con.challenge_pass:
             self.screenshot()
             if self.appear(self.I_ME_CHALLENGE_PASS):
-                self.buy_mall_more(buy_button=self.I_ME_CHALLENGE_PASS, remain_number=True, money_ocr=money_ocr,
-                                   buy_number=con.challenge_pass, buy_max=10, buy_money=30)
+                if self.buy_mall_more(buy_button=self.I_ME_CHALLENGE_PASS, remain_number=True, money_ocr=money_ocr,
+                                      buy_number=con.challenge_pass, buy_max=10, buy_money=30):
+                    bought += 1
             else:
                 not_found.append('challenge_pass')
         # 红蛋
         if con.red_daruma:
             self.screenshot()
             if self.appear(self.I_ME_RED):
-                self.buy_mall_more(buy_button=self.I_ME_RED, remain_number=False,
-                                   money_ocr=money_ocr,
-                                   buy_number=con.red_daruma, buy_max=99, buy_money=30)
+                if self.buy_mall_more(buy_button=self.I_ME_RED, remain_number=False,
+                                      money_ocr=money_ocr,
+                                      buy_number=con.red_daruma, buy_max=99, buy_money=30):
+                    bought += 1
             else:
                 not_found.append('red_daruma')
         # 破碎的咒符
         if con.broken_amulet:
             self.screenshot()
             if self.appear(self.I_ME_BROKEN):
-                self.buy_mall_more(buy_button=self.I_ME_BROKEN, remain_number=False,
-                                   money_ocr=money_ocr,
-                                   buy_number=con.broken_amulet, buy_max=99, buy_money=20)
+                if self.buy_mall_more(buy_button=self.I_ME_BROKEN, remain_number=False,
+                                      money_ocr=money_ocr,
+                                      buy_number=con.broken_amulet, buy_max=99, buy_money=20):
+                    bought += 1
             else:
                 not_found.append('broken_amulet')
 

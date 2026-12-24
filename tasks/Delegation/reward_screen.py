@@ -1,9 +1,25 @@
 """委派奖励详情既有聊天控制又有完成按钮；动作前核对按钮的完整文字。"""
+import importlib.util
+from pathlib import Path
 import re
+import sys
 
 import numpy as np
 
 from tasks.Delegation.assets import DelegationAssets
+
+try:
+    from module.ocr.vision_ocr import box_bounds, clamp_roi
+except ImportError:
+    _vo_spec = importlib.util.spec_from_file_location(
+        '_delegation_reward_vision_ocr',
+        Path(__file__).resolve().parents[2] / 'module' / 'ocr' / 'vision_ocr.py',
+    )
+    _vo_mod = importlib.util.module_from_spec(_vo_spec)
+    sys.modules[_vo_spec.name] = _vo_mod
+    _vo_spec.loader.exec_module(_vo_mod)
+    box_bounds = _vo_mod.box_bounds
+    clamp_roi = _vo_mod.clamp_roi
 
 DIALOGUE_OCR_CONFIDENCE = 0.72
 DIALOGUE_DETECT_BOX = (290, 605, 980, 695)
@@ -16,26 +32,50 @@ RECALL_RECT = (928, 279, 1160, 390)
 RECALL_INNER_RECT = (955, 298, 1135, 372)
 
 
-def _box_center(box):
-    if box is None:
-        return (0.0, 0.0)
+def _valid_frame_shape(image):
+    if image is None:
+        return None
+    shape = getattr(image, 'shape', getattr(image, '_shape', None))
+    if shape is None:
+        return None
     try:
-        cx, cy = box.mean(axis=0)
-        return (float(cx), float(cy))
-    except AttributeError:
-        xs = [pt[0] for pt in box]
-        ys = [pt[1] for pt in box]
-        return (sum(xs) / len(xs), sum(ys) / len(ys))
+        if len(shape) < 2:
+            return None
+        h, w = int(shape[0]), int(shape[1])
+    except (TypeError, ValueError):
+        return None
+    if (h, w) != (720, 1280):
+        return None
+    return (h, w)
+
+
+def _box_center(box):
+    bounds = box_bounds(box)
+    if bounds is None:
+        return (0.0, 0.0)
+    _, _, _, _, cx, cy = bounds
+    return (cx, cy)
 
 
 def exact_button(image, rect, expected, inner_rect=None):
+    shape = _valid_frame_shape(image)
+    if shape is None:
+        return None
+    clamped = clamp_roi(shape, *rect)
+    if clamped is None:
+        return None
     from module.ocr.models import get_ocr_model
-    x, y, right, bottom = rect
+    x, y, right, bottom = clamped
     crop = np.ascontiguousarray(image[y:bottom, x:right, ::-1])
+    if getattr(crop, 'size', 1) == 0:
+        return None
     words = get_ocr_model().detect_and_ocr(crop) or []
     candidates = []
     for word in words:
-        cx, cy = _box_center(getattr(word, 'box', None))
+        bounds = box_bounds(getattr(word, 'box', None))
+        if bounds is None:
+            continue
+        _, _, _, _, cx, cy = bounds
         ax, ay = x + cx, y + cy
         if inner_rect is not None:
             ix1, iy1, ix2, iy2 = inner_rect
@@ -45,7 +85,7 @@ def exact_button(image, rect, expected, inner_rect=None):
     if len(candidates) != 1:
         return None
     word, ax, ay = candidates[0]
-    if word.score < .88 or word.ocr_text.strip() != expected:
+    if getattr(word, 'score', 0) < .88 or getattr(word, 'ocr_text', '').strip() != expected:
         return None
     return int(ax), int(ay)
 
@@ -90,7 +130,7 @@ def raw_dialogue_ocr(task) -> str:
     """读取对白区原始文本供卡死日志排查，失败时返回空串。"""
     try:
         image = task.device.image
-        if image is None:
+        if _valid_frame_shape(image) is None:
             return ''
         from module.ocr.models import get_ocr_model
         x1, y1, x2, y2 = DIALOGUE_DETECT_BOX
@@ -108,8 +148,12 @@ def dialogue_text(task, *, min_cjk: int = 4, allow_ellipsis: bool = False):
     if not task.appear(DelegationAssets.I_REWARDS_CHAT):
         return None
     image = task.device.image
+    if _valid_frame_shape(image) is None:
+        return None
     # 日常列表、结算按钮没有这个暗色底栏；避免把地图文字当成对白。
     panel = image[600:690, 300:960]
+    if panel is None or getattr(panel, 'size', 1) == 0:
+        return None
     if np.median(panel.max(axis=2)) > 75:
         return None
     from module.ocr.models import get_ocr_model

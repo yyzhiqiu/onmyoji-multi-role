@@ -127,10 +127,14 @@ class BaseTask(GlobalGameAssets, CostumeBase):
                 raise ScriptError(f'Unknown friend invitation type: {invite_type}')
         if not click_button:
             raise ScriptError(f'Unknown click button type: {invite_type}')
+        burst_timer = Timer(20).start()
         while 1:
             self.device.screenshot()
             if not self.appear(target=click_button):
                 logger.info('Deal with invitation done')
+                break
+            if burst_timer.reached():
+                logger.warning('Deal with invitation timeout')
                 break
             if self.appear_then_click(click_button, interval=0.8):
                 continue
@@ -310,7 +314,7 @@ class BaseTask(GlobalGameAssets, CostumeBase):
     def wait_until_appear(self,
                           target: RuleImage | RuleGif | RuleOcr,
                           skip_first_screenshot=False,
-                          wait_time: int = None) -> bool:
+                          wait_time: float = None) -> bool:
         """
         等待直到出现目标
         :param wait_time: 等待时间，单位秒
@@ -318,8 +322,11 @@ class BaseTask(GlobalGameAssets, CostumeBase):
         :param skip_first_screenshot:
         :return:
         """
+        if not isinstance(target, (RuleImage, RuleGif, RuleOcr)):
+            logger.warning(f"Wait until appear received non-matchable target: {target!r}")
+            return False
         wait_timer = None
-        if wait_time:
+        if wait_time is not None:
             wait_timer = Timer(wait_time)
             wait_timer.start()
         while 1:
@@ -327,18 +334,18 @@ class BaseTask(GlobalGameAssets, CostumeBase):
                 skip_first_screenshot = False
             else:
                 self.screenshot()
-            if wait_timer and wait_timer.reached():
-                logger.warning(f"Wait until appear {target.name} timeout")
-                return False
             if isinstance(target, (RuleImage, RuleGif)) and self.appear(target):
                 return True
             if isinstance(target, RuleOcr) and self.ocr_appear(target):
                 return True
+            if wait_timer and wait_timer.reached():
+                logger.warning(f"Wait until appear {target.name} timeout")
+                return False
 
     def wait_until_appear_then_click(self,
                                      target: RuleImage | RuleGif,
                                      action: Union[RuleClick, RuleLongClick] = None,
-                                     wait_time: int = None) -> bool:
+                                     wait_time: float = None) -> bool:
         """
         等待直到出现目标，然后点击
         :param wait_time:
@@ -346,22 +353,28 @@ class BaseTask(GlobalGameAssets, CostumeBase):
         :param target:
         :return:
         """
-        if not self.wait_until_appear(target, wait_time):
+        if not self.wait_until_appear(target, wait_time=wait_time):
             return False
-        click_x, click_y = target.coord()
         if action is None:
+            click_x, click_y = target.coord()
             self.device.click(click_x, click_y, control_name=target.name)
         elif isinstance(action, RuleLongClick):
+            click_x, click_y = action.coord()
             self.device.long_click(click_x, click_y, duration=action.duration / 1000, control_name=target.name)
         elif isinstance(action, RuleClick):
+            click_x, click_y = action.coord()
             self.device.click(click_x, click_y, control_name=target.name)
         return True
 
-    def wait_until_disappear(self, target: RuleImage) -> None:
+    def wait_until_disappear(self, target: RuleImage, timeout: float = 30) -> bool:
+        timer = Timer(timeout).start() if timeout is not None else None
         while 1:
             self.screenshot()
             if not self.appear(target):
-                break
+                return True
+            if timer and timer.reached():
+                logger.warning(f"Wait until disappear {getattr(target, 'name', target)} timeout after {timeout}s")
+                return False
 
     def wait_until_pos_stable(self, target: RuleImage, stable_time: float = 0.3, timeout: float = 7,
                               threshold: float = None, skip_first_screenshot: bool = True) -> bool:
@@ -399,8 +412,8 @@ class BaseTask(GlobalGameAssets, CostumeBase):
 
     def wait_until_stable(self,
                           target: RuleImage,
-                          timer=Timer(0.3, count=1),
-                          timeout=Timer(5, count=10),
+                          timer=None,
+                          timeout=None,
                           skip_first_screenshot=True):
         """
         等待目标稳定，即连续多次匹配成功
@@ -410,7 +423,12 @@ class BaseTask(GlobalGameAssets, CostumeBase):
         :param skip_first_screenshot:
         :return:
         """
+        if timer is None:
+            timer = Timer(0.3, count=1)
+        if timeout is None:
+            timeout = Timer(5, count=10)
         target._match_init = False
+        timer.reset()
         timeout.reset()
         while 1:
             if skip_first_screenshot:
@@ -447,6 +465,10 @@ class BaseTask(GlobalGameAssets, CostumeBase):
         while 1:
             self.screenshot()
 
+            if timeout_timer and timeout_timer.reached():
+                logger.info(f'Wait_animate_stable({rule}) timeout')
+                break
+
             if interval:
                 if rule.name in self.interval_timer:
                     if self.interval_timer[rule.name].limit != interval:
@@ -454,7 +476,7 @@ class BaseTask(GlobalGameAssets, CostumeBase):
                 else:
                     self.interval_timer[rule.name] = Timer(interval)
                 if not self.interval_timer[rule.name].reached():
-                    return False
+                    continue
 
             stable = rule.stable(self.device.image)
             if stable:
@@ -462,19 +484,15 @@ class BaseTask(GlobalGameAssets, CostumeBase):
                     self.interval_timer[rule.name].reset()
                 break
 
-            if timeout_timer and timeout_timer.reached():
-                logger.info(f'Wait_animate_stable({rule}) timeout')
-                break
-
-    def swipe(self, swipe: RuleSwipe, interval: float = None) -> None:
+    def swipe(self, swipe: RuleSwipe, interval: float = None) -> bool:
         """
 
         :param interval:
         :param swipe:
-        :return:
+        :return: True if a swipe was actually dispatched, False otherwise
         """
         if not isinstance(swipe, RuleSwipe):
-            return
+            return False
 
         if interval:
             if swipe.name in self.interval_timer:
@@ -486,7 +504,7 @@ class BaseTask(GlobalGameAssets, CostumeBase):
                 self.interval_timer[swipe.name] = Timer(interval)
             # 如果时间还没到达，则不执行
             if not self.interval_timer[swipe.name].reached():
-                return
+                return False
 
         x1, y1, x2, y2 = swipe.coord()
         self.device.swipe(p1=(x1, y1), p2=(x2, y2), control_name=swipe.name)
@@ -495,6 +513,7 @@ class BaseTask(GlobalGameAssets, CostumeBase):
         if interval:
             # logger.info(f'Swipe {swipe.name}')
             self.interval_timer[swipe.name].reset()
+        return True
 
     def click(self, click: Union[RuleClick, RuleLongClick, RuleImage, RuleOcr] = None, interval: float = None) -> bool:
         """
@@ -656,10 +675,11 @@ class BaseTask(GlobalGameAssets, CostumeBase):
             if not self.interval_timer[target.name].reached():
                 return False
         appear = self.list_find(target, name=target.array[0], max_swipe=max_swipe)
-        if isinstance(appear, tuple) and interval:
+        if isinstance(appear, tuple):
             x, y = appear
             self.device.click(x, y)
-            self.interval_timer[target.name].reset()
+            if interval:
+                self.interval_timer[target.name].reset()
             return True
         return False
 
@@ -726,6 +746,9 @@ class BaseTask(GlobalGameAssets, CostumeBase):
                     if not self.appear(self.I_UI_REWARD, threshold=0.6):
                         logger.info('Get reward success')
                         break
+                    if _timer.reached():
+                        logger.warning('Get reward dismiss timeout')
+                        break
 
                     # 一直点击
                     if self.ui_reward_appear_click():
@@ -771,11 +794,15 @@ class BaseTask(GlobalGameAssets, CostumeBase):
             elif isinstance(click, RuleOcr) and self.ocr_appear_click(click, interval=interval):
                 continue
 
-    def ui_clicks(self, clicks: list[RuleImage | RuleOcr | RuleClick], stop: RuleImage, interval=1):
+    def ui_clicks(self, clicks: list[RuleImage | RuleOcr | RuleClick], stop: RuleImage, interval=1, timeout: float = 30) -> bool:
+        timer = Timer(timeout).start() if timeout is not None else None
         while 1:
             self.screenshot()
             if self.appear(stop):
-                break
+                return True
+            if timer and timer.reached():
+                logger.warning(f'ui_clicks timeout after {timeout}s')
+                return False
             for click in clicks:
                 if isinstance(click, RuleImage) and self.appear_then_click(click, interval=interval):
                     continue
@@ -784,29 +811,38 @@ class BaseTask(GlobalGameAssets, CostumeBase):
                 elif isinstance(click, RuleOcr) and self.ocr_appear_click(click, interval=interval):
                     continue
 
-    def ui_click_until_disappear(self, click, interval: float = 1):
+    def ui_click_until_disappear(self, click, interval: float = 1, timeout: float = 30) -> bool:
         """
         点击一个按钮直到消失
         :param interval:
         :param click:
+        :param timeout:
         :return:
         """
+        timer = Timer(timeout).start() if timeout is not None else None
         while 1:
             self.screenshot()
             if not self.appear(click):
-                break
-            elif self.appear_then_click(click, interval=interval):
+                return True
+            if timer and timer.reached():
+                logger.warning(f'ui_click_until_disappear {getattr(click, "name", click)} timeout after {timeout}s')
+                return False
+            if self.appear_then_click(click, interval=interval):
                 continue
 
-    def ui_click_until_smt_disappear(self, click, stop, interval: float = 1):
+    def ui_click_until_smt_disappear(self, click, stop, interval: float = 1, timeout: float = 30) -> bool:
         """
         点击一个按钮/区域/文字直到stop消失
 
         """
+        timer = Timer(timeout).start() if timeout is not None else None
         while 1:
             self.screenshot()
             if not self.appear(stop):
-                break
+                return True
+            if timer and timer.reached():
+                logger.warning(f'ui_click_until_smt_disappear {getattr(stop, "name", stop)} timeout after {timeout}s')
+                return False
             if isinstance(click, RuleImage) or isinstance(click, RuleGif):
                 self.appear_then_click(click, interval=interval)
                 continue
@@ -814,7 +850,7 @@ class BaseTask(GlobalGameAssets, CostumeBase):
                 self.click(click, interval)
                 continue
             if isinstance(click, RuleOcr):
-                self.click(click)
+                self.click(click, interval)
                 continue
 
     def ui_click_multi_scale(self, click, stop, interval=1, scale_range=None, timeout=None):

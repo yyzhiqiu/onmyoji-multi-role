@@ -1,13 +1,54 @@
 """从网易的已保存账号和游戏的「已有角色」页读取数据。坐标为 1280×720。"""
-import base64, cv2, hashlib, re, struct, subprocess, time, unicodedata, os
+import base64, cv2, hashlib, importlib.util, re, struct, subprocess, time, unicodedata, os
 from pathlib import Path
 import numpy as np
 from functools import lru_cache
 from module.ocr.models import get_ocr_model
 
+try:
+    from module.exception import RotationError, HardStopError
+except ImportError:
+    class RotationError(RuntimeError):
+        pass
+
+    class HardStopError(RotationError):
+        pass
+
+try:
+    from module.ocr.vision_ocr import box_bounds, clamp_roi
+except ImportError:
+    import sys as _sys
+    _vo_spec = importlib.util.spec_from_file_location(
+        '_role_vision_vision_ocr',
+        Path(__file__).resolve().parent / 'ocr' / 'vision_ocr.py',
+    )
+    _vo_mod = importlib.util.module_from_spec(_vo_spec)
+    _sys.modules[_vo_spec.name] = _vo_mod
+    _vo_spec.loader.exec_module(_vo_mod)
+    box_bounds = _vo_mod.box_bounds
+    clamp_roi = _vo_mod.clamp_roi
+
+try:
+    from module.role_vision_parser import (
+        detect_auth_prompt_tokens,
+        parse_profile_identity_tokens,
+        parse_title_fallback,
+    )
+except ImportError:
+    import sys as _sys
+    _rvp_spec = importlib.util.spec_from_file_location(
+        '_role_vision_parser_fallback',
+        Path(__file__).resolve().parent / 'role_vision_parser.py',
+    )
+    _rvp_mod = importlib.util.module_from_spec(_rvp_spec)
+    _sys.modules[_rvp_spec.name] = _rvp_mod
+    _rvp_spec.loader.exec_module(_rvp_mod)
+    detect_auth_prompt_tokens = _rvp_mod.detect_auth_prompt_tokens
+    parse_profile_identity_tokens = _rvp_mod.parse_profile_identity_tokens
+    parse_title_fallback = _rvp_mod.parse_title_fallback
+
 ROOT=Path(__file__).resolve().parents[1]
 REF=ROOT/'rotation_reference'
-class RotationError(RuntimeError): pass
 
 
 class AuthExpiredError(RotationError):
@@ -17,9 +58,17 @@ class AuthExpiredError(RotationError):
         super().__init__(message)
         self.provider = provider
         self.screenshot = screenshot  # BGR 1280x720 ndarray or None
+
+
 ANDROID_SERIAL = os.environ.get('ANDROID_SERIAL', '127.0.0.1:15555')
+
+
+def get_android_serial() -> str:
+    return os.environ.get('ANDROID_SERIAL') or ANDROID_SERIAL
+
+
 def adb(*args, timeout=12):
-    return subprocess.check_output(['adb','-s',ANDROID_SERIAL,*map(str,args)],stderr=subprocess.DEVNULL,timeout=timeout)
+    return subprocess.check_output(['adb','-s',get_android_serial(),*map(str,args)],stderr=subprocess.DEVNULL,timeout=timeout)
 FRAME_TIMEOUT = 25
 
 
@@ -74,19 +123,66 @@ def masked(s):
         a,b=s.split('@',1);return a[:3]+'•••@'+b
     if re.fullmatch(r'\d{11}',s): return s[:3]+'••••'+s[-4:]
     return s
+def _image_hw(im):
+    if im is None:
+        return None
+    shape = getattr(im, 'shape', None)
+    if shape is not None:
+        try:
+            if len(shape) >= 2 and int(shape[0]) > 0 and int(shape[1]) > 0:
+                return int(shape[0]), int(shape[1])
+        except (TypeError, ValueError):
+            return None
+        return None
+    data = getattr(im, 'data', None)
+    if isinstance(data, list) and data and isinstance(data[0], list) and data[0]:
+        return len(data), len(data[0])
+    return None
+
+
 @lru_cache(maxsize=32)
-def ref(n): return cv2.imread(str(REF/(n+'.png')))
+def ref(n):
+    image = cv2.imread(str(REF/(n+'.png')))
+    if image is None:
+        raise RotationError(f'缺少识别参考图: {n}')
+    return image
+
+
 def find(im,n,box,area=None,tol=.025):
-    x,y,X,Y=box; a,b,A,B=area or (max(0,x-3),max(0,y-3),min(1280,X+3),min(720,Y+3))
-    tpl=ref(n)[y:Y,x:X]; res=cv2.matchTemplate(im[b:B,a:A],tpl,cv2.TM_SQDIFF_NORMED)
+    hw = _image_hw(im)
+    if hw is None:
+        return None
+    ih, iw = hw
+    ref_im = ref(n)
+    rhw = _image_hw(ref_im)
+    if rhw is None:
+        return None
+    tbox = clamp_roi(rhw, *box)
+    if tbox is None:
+        return None
+    x, y, X, Y = tbox
+    raw_area = area or (max(0, x-3), max(0, y-3), min(iw, X+3), min(ih, Y+3))
+    sbox = clamp_roi((ih, iw), *raw_area)
+    if sbox is None:
+        return None
+    a, b, A, B = sbox
+    if (B - b) < (Y - y) or (A - a) < (X - x):
+        return None
+    tpl=ref_im[y:Y,x:X]; res=cv2.matchTemplate(im[b:B,a:A],tpl,cv2.TM_SQDIFF_NORMED)
     low,_,pos,_=cv2.minMaxLoc(res)
     return (int(a+pos[0]+(X-x)/2),int(b+pos[1]+(Y-y)/2)) if low<tol else None
+
+
 def is_role_confirmation(im):
+    hw = _image_hw(im)
+    if hw != (720, 1280):
+        return False
     from tasks.Restart.assets import RestartAssets
     if not RestartAssets.I_LOGIN_SPECIFIC_SERVE.match(im[:, :, ::-1].copy()):
         return False
     # 左上角返回图标单独并不唯一，必须同时读到本页底部的提示。
     return any(text == '点击屏幕进入游戏' for text, *_ in boxes(im, (450, 558, 845, 686)))
+
 
 def confirm_entry(im, name, zone, corrected_name=None, ocr_at_edit=None):
     display_name = corrected_name or name
@@ -95,8 +191,10 @@ def confirm_entry(im, name, zone, corrected_name=None, ocr_at_edit=None):
     selected_marker = cv2.imread(str(REF / 'selected-role-check.png'))
     if selected_marker is None:
         raise RotationError('角色勾选标记缺失')
+    mh, mw = selected_marker.shape[:2]
     for attempt in range(3):
-        if not is_role_confirmation(im):
+        hw = _image_hw(im)
+        if hw != (720, 1280) or not is_role_confirmation(im):
             raise RotationError('二次选角页已变化，请查看模拟器预览')
         words = boxes(im, (2, 100, 475, 690))
         hits = [(x,y,zy) for text,x,y,left,sc in words if text in spellings and 105 <= left <= 145
@@ -106,7 +204,10 @@ def confirm_entry(im, name, zone, corrected_name=None, ocr_at_edit=None):
             raise RotationError(f'二次选角页未唯一找到「{zone} · {display_name}」，已停止')
         x,y,zy = hits[0]
         center=(y+zy)//2
-        tile=im[max(0,center-39):center+44,310:410]
+        tbox = clamp_roi(hw, 310, center - 39, 410, center + 44)
+        if tbox is None or (tbox[3] - tbox[1]) < mh or (tbox[2] - tbox[0]) < mw:
+            raise RotationError('二次选角勾选区域越界，已停止')
+        tile = im[tbox[1]:tbox[3], tbox[0]:tbox[2]]
         error=cv2.matchTemplate(tile,selected_marker,cv2.TM_SQDIFF_NORMED).min()
         if error < .035:
             logger.info(f'二次选角 | 已核对勾选「{zone} · {display_name}」，进入游戏')
@@ -117,18 +218,19 @@ def confirm_entry(im, name, zone, corrected_name=None, ocr_at_edit=None):
             tap(x,y);time.sleep(1.8);im=frame()
     raise RotationError('二次选角后未能核实勾选标记，已停止')
 
+
 def _title_ocr_fallback(im):
     """右侧图标因高亮/深色联动壁纸透底得分略低时，用底部「进入游戏」+ 右侧栏文字兜底。"""
     if get_ocr_model() is None:
         return False
-    center = ''.join(t for t, *_ in boxes(im, (480, 540, 780, 645)))
-    if '进入游戏' not in center:
-        return False
+    center = [t for t, *_ in boxes(im, (480, 540, 780, 645))]
     sidebar = [t for t, *_ in boxes(im, (1175, 100, 1278, 660))]
-    return any(t in ('账号', '修复', '公告', '扫码', '用户中心') for t in sidebar)
+    return parse_title_fallback(center, sidebar)
 
 
 def kind(im):
+    if _image_hw(im) != (720, 1280):
+        return 'other'
     from module.sdk_accounts import is_saved_list
     if is_saved_list(im): return 'list'
     if find(im,'sdk-collapsed',(583,419,690,449),(510,342,760,590),.012): return 'login'
@@ -181,7 +283,7 @@ def initial_page():
 
 def detect_auth_prompt(im):
     """识别网易登录后弹出的第三方授权过期 / 扫码授权页面。"""
-    if im is None or getattr(im, 'shape', None) is None or im.shape[:2] != (720, 1280):
+    if _image_hw(im) != (720, 1280):
         return None
     crop = np.ascontiguousarray(im[0:640, 80:1200])
     texts = []
@@ -190,55 +292,7 @@ def detect_auth_prompt(im):
             t = norm(getattr(v, 'ocr_text', '') or '')
             if t:
                 texts.append(t)
-    if not texts:
-        return None
-    loading_tokens = {'loggingin', 'loggingin.', 'loggingin..', 'loggingin...', '正在登录', '正在登录中', '加载中', '加载中...'}
-    if all(t.lower() in loading_tokens for t in texts):
-        return None
-    compact = ''.join(texts)
-    upper = compact.upper()
-    scanned = any(k in compact for k in ('已扫码', '扫描成功', '请在手机上确认', '请在手机端确认', '确认登录'))
-    qr_expired = any(k in compact for k in ('二维码已失效', '二维码已过期', '已失效', '点击刷新'))
-
-    if ('QQ授权登录' in upper or '使用QQ手机版扫码' in upper
-            or ('QQ' in upper and any(k in compact for k in ('扫码授权', '扫码登录', '授权登录', '手机版扫码')))):
-        return {
-            'kind': 'qr',
-            'provider': 'QQ',
-            'message': 'QQ 授权已过期，需要重新扫码授权登录',
-            'scanned': scanned,
-            'qr_expired': qr_expired,
-            'crop': (340, 0, 940, 480),
-        }
-    if '微信' in compact and any(k in compact for k in ('授权登录', '扫码登录', '扫一扫', '二维码')):
-        return {
-            'kind': 'qr',
-            'provider': '微信',
-            'message': '微信授权已过期，需要重新扫码授权登录',
-            'scanned': scanned,
-            'qr_expired': qr_expired,
-            'crop': (0, 0, 1280, 648),
-        }
-    if any(k in compact for k in ('扫码授权登录', '扫码登录', '扫一扫登录', '使用手机扫码')):
-        return {
-            'kind': 'qr',
-            'provider': '扫码',
-            'message': '账号授权已过期，需要重新扫码登录',
-            'scanned': scanned,
-            'qr_expired': qr_expired,
-            'crop': (0, 0, 1280, 648),
-        }
-    if ('维护' not in compact and '更新' not in compact
-            and any(k in compact for k in ('授权已过期', '授权过期', '授权失效', '登录已过期', '登录状态已失效', '重新授权'))):
-        return {
-            'kind': 'expired',
-            'provider': '账号',
-            'message': '账号登录授权已过期，需要重新授权登录',
-            'scanned': False,
-            'qr_expired': False,
-            'crop': (0, 0, 1280, 648),
-        }
-    return None
+    return detect_auth_prompt_tokens(texts)
 
 
 def crop_auth_qr(im, auth_info=None):
@@ -297,6 +351,7 @@ def wait(types,limit=55,*,enter_zone=None,detect_auth=False):
                 while time.monotonic()<watch_until:
                     message=entry_unavailable(frame())
                     if message:raise EntryUnavailable(message)
+                    time.sleep(0.35)
         else:title_since=None
         if 'roles' in types and find(im,'new-zone-offer',(454,245,819,325),tol=.04) and find(im,'new-zone-offer',(463,424,607,480),tol=.025):tap(528,450);time.sleep(1)
         time.sleep(.7)
@@ -318,9 +373,23 @@ def wait(types,limit=55,*,enter_zone=None,detect_auth=False):
             pass
     raise RotationError(f'{limit} 秒内未到达{wanted}，当前为{labels.get(last,last)}{evidence}')
 def boxes(im,rect):
-    x,y,X,Y=rect
-    return [(norm(v.ocr_text),int(v.box[:,0].mean())+x,int(v.box[:,1].mean())+y,int(v.box[:,0].min())+x,float(v.score))
-            for v in get_ocr_model().detect_and_ocr(im[y:Y,x:X]) if v.score>.72]
+    hw = _image_hw(im)
+    if hw is None:
+        return []
+    clamped = clamp_roi(hw, *rect)
+    if clamped is None:
+        return []
+    x, y, X, Y = clamped
+    out = []
+    for v in get_ocr_model().detect_and_ocr(im[y:Y, x:X]) or ():
+        if getattr(v, 'score', 0) <= .72:
+            continue
+        bounds = box_bounds(getattr(v, 'box', None))
+        if bounds is None:
+            continue
+        left, _, _, _, cx, cy = bounds
+        out.append((norm(v.ocr_text), int(cx) + x, int(cy) + y, int(left) + x, float(v.score)))
+    return out
 def roles(im, require_name=True, target=None, target_names=None, known_names_by_zone=None):
     if kind(im)!='roles':raise RotationError('未确认是「已有角色」页')
     words=boxes(im,(417,120,1065,620));grouped={}
@@ -334,7 +403,10 @@ def roles(im, require_name=True, target=None, target_names=None, known_names_by_
         if score < .83:
             # 先确认卡片的日期和布局，再独立识别区名这一行。两次读数必须一致。
             right = min(left + 200, 730 if side == 0 else 1064)
-            crop = np.ascontiguousarray(im[y-21:y+20, left-8:right])
+            cbox = clamp_roi(_image_hw(im), left - 8, y - 21, right, y + 20)
+            if cbox is None:
+                continue
+            crop = np.ascontiguousarray(im[cbox[1]:cbox[3], cbox[0]:cbox[2]])
             checked, confidence = get_ocr_model().ocr_single_line(crop)
             if confidence < .90 or norm(checked) != s:
                 continue
@@ -371,10 +443,10 @@ def roles(im, require_name=True, target=None, target_names=None, known_names_by_
                 out[zone] = matches[0]
                 continue
             if len(matches) > 1:
-                raise RotationError(
+                raise HardStopError(
                     f'「{zone}」出现重复角色卡片（同名「{matches[0]["name"]}」），位置 {matches[0]["point"]} 与 {matches[1]["point"]}，不能唯一选择'
                 )
-        raise RotationError(
+        raise HardStopError(
             f'「{zone}」出现重复角色卡片，位置 {group[0]["point"]} 与 {group[1]["point"]}，不能仅凭区名选择'
         )
     if not out: raise RotationError('此账号没有识别到有效的已有角色卡片')
@@ -510,7 +582,7 @@ def select_account(s):
     if normalize_login(s) != row[0]:
         from module.logger import logger
         logger.warning(f'登录账号核验未通过，所选「{masked(s)}」，确认页读到「{masked(row[0])}」')
-        raise RotationError('登录确认页显示的账号与所选账号不一致，已停止')
+        raise HardStopError('登录确认页显示的账号与所选账号不一致，已停止')
     from module.role_displacement import before_login
     before_login(s)
     tap(640,432);_,im=wait({'title'},100,detect_auth=True)
@@ -531,24 +603,30 @@ def select_account(s):
     raise RotationError('标题页未打开已有角色列表')
 def verify_profile(im, expected_name=None, corrected_name=None, ocr_at_edit=None):
     words=boxes(im,(150,274,505,450))
-    uid=next((m.group(1) for t,*_ in words if (m:=re.search(r'(?:编号)?(\d{6,12})',t))),None)
-    s=next((t for t,x,y,*_ in words if 276<y<332 and x>=226 and '生日' not in t and t!='昵称'),None)
-    s=re.sub(r'^.*?昵称','',s or '')
+    s, uid = parse_profile_identity_tokens(words)
     if not s or s not in (expected_name, corrected_name, ocr_at_edit):
         # 高亮边框可能把「昵称」和名字粘成同一段，直接读取输入框内部。
-        value,score=get_ocr_model().ocr_single_line(np.ascontiguousarray(im[288:321,235:459]))
-        if value and score>=.80:s=norm(value)
+        cbox = clamp_roi(_image_hw(im), 235, 288, 459, 321)
+        if cbox is not None:
+            value,score=get_ocr_model().ocr_single_line(np.ascontiguousarray(im[cbox[1]:cbox[3],cbox[0]:cbox[2]]))
+            if value and score>=.80:s=norm(value)
     if not uid or not s:raise RotationError('进入游戏后未读到角色名或编号')
     return s,uid
 
 def wait_profile_identity(expected_name=None, corrected_name=None, ocr_at_edit=None, limit=150):
     """设置页标题出现后，等待姓名和编号连续两帧一致；不以缓存身份代替实读。"""
     from module.logger import logger
+    from module.login_notices import LoginNotices
+    notices = LoginNotices()
     end = time.monotonic() + limit
     previous = None
     announced = False
     while time.monotonic() < end:
         image = frame()
+        if notices.handle(image, tap):
+            previous = None
+            time.sleep(.8)
+            continue
         identity = None
         if kind(image) == 'profile':
             try:
@@ -588,12 +666,18 @@ def activate(s,zone,stored_uid=None,*,before_verify=None):
     name,uid=wait_profile_identity(expected_name,corrected_name,ocr_at_edit)
     # 已核验的角色始终按实际编号校验；显示名只补充同一区服的 OCR 读法。
     if (stored_uid and stored_uid!=uid) or (not stored_uid and name not in (expected_name,corrected_name,ocr_at_edit)):
-        raise RotationError('角色身份二次核对不一致，未执行日常')
+        raise HardStopError('角色身份二次核对不一致，未执行日常')
     # 弱性能设备可能在设置页动画尚未结束时吞掉关闭点击。只在仍看得到设置页时重试。
+    from module.login_notices import LoginNotices
+    notices = LoginNotices()
     end = time.monotonic() + 65
     next_tap = 0
     while time.monotonic() < end:
-        page = kind(frame())
+        image = frame()
+        if notices.handle(image, tap):
+            time.sleep(0.8)
+            continue
+        page = kind(image)
         if page == 'yard':
             return name, uid
         if page == 'profile' and time.monotonic() >= next_tap:

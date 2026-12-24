@@ -76,7 +76,10 @@ def enter_realworld_if_prompted(task) -> bool:
         return False
     # 只跳过首次进入时的彼世介绍，避免在其他对白或玩法中点击跳过。
     from module.ocr.models import get_ocr_model
-    crop = task.device.image[410:495, 742:1059, ::-1].copy()
+    from module.ocr.vision_ocr import prepare_bgr_crop
+    crop = prepare_bgr_crop(task.device.image, (742, 410, 1059, 495), color='rgb')
+    if crop is None:
+        return False
     words = get_ocr_model().detect_and_ocr(crop)
     if any(w.score >= .85 and w.ocr_text.strip() == '开启「彼世逢魔」' for w in words):
         return task.appear_then_click(ActivityShikigamiAssets.I_SKIP_BUTTON, interval=6)
@@ -91,8 +94,11 @@ def leave_realworld_if_prompted(task) -> bool:
         return False
     # 只确认当前导航操作触发的退出弹窗，不能把购买等其他确认按钮当成退出。
     from module.ocr.models import get_ocr_model
+    from module.ocr.vision_ocr import prepare_bgr_crop
     from module.logger import logger
-    crop = task.device.image[299:338, 480:809].copy()
+    crop = prepare_bgr_crop(task.device.image, (480, 299, 809, 338), color='rgb')
+    if crop is None:
+        return False
     text, score = get_ocr_model().ocr_single_line(crop)
     text = text.replace(' ', '').strip('？?')
     if score < .90 or text != '确认退出集结场景吗':
@@ -222,7 +228,8 @@ page_daily.add_enter_failure_hooks(
     conditional_action(condition=page_main_or_courtyard, action=RestartAssets.C_LOGIN_SCROLL_CLOSE_AREA),
     conditional_action(condition=lambda task: not page_main_or_courtyard.evaluate(task),
                        action=lambda task: task.ui_click(click=random_click(ltrb=(False, False, False, True)),
-                                                         stop=GlobalGameAssets.I_UI_BACK_YELLOW)))
+                                                         stop=GlobalGameAssets.I_UI_BACK_YELLOW,
+                                                         timeout=15)))
 page_daily.connect(page_main, GlobalGameAssets.I_UI_BACK_YELLOW, key="page_daily->page_main")
 page_main.connect(page_daily, GameUiAssets.I_MAIN_GOTO_DAILY, key="page_main->page_daily")
 
@@ -256,7 +263,10 @@ page_own_growth = Page(all_of(my_foster_title, ReplaceShikigamiAssets.I_RS_RECOR
                        category="global", priority=80)
 def friend_realm_title(task) -> bool:
     from module.ocr.models import get_ocr_model
-    title = task.device.image[12:59, 450:835, ::-1].copy()
+    from module.ocr.vision_ocr import prepare_bgr_crop
+    title = prepare_bgr_crop(task.device.image, (450, 12, 835, 59), color='rgb')
+    if title is None:
+        return False
     text, score = get_ocr_model().ocr_single_line(title)
     return score >= .72 and '的结界' in text
 
@@ -462,6 +472,7 @@ page_area_boss = Page(GameUiAssets.I_CHECK_AREA_BOSS, category="global")
 page_area_boss.connect(page_exploration, GlobalGameAssets.I_UI_BACK_YELLOW, key="page_area_boss->page_exploration")
 page_exploration.connect(page_area_boss, GameUiAssets.I_EXPLORATION_GOTO_AREA_BOSS, key="page_exploration->page_area_boss")
 
+# I_CHECK_HEIAN_KITAN 为平安奇谭左上角返回箭头图标 (27,48,47,39)，兼具页标与返回按钮作用。
 page_heian_kitan = Page(GameUiAssets.I_CHECK_HEIAN_KITAN, category="global")
 page_heian_kitan.connect(page_exploration, GameUiAssets.I_CHECK_HEIAN_KITAN, key="page_heian_kitan->page_exploration")
 page_exploration.connect(page_heian_kitan, GameUiAssets.I_EXPLORATION_GOTO_HEIAN_KITAN, key="page_exploration->page_heian_kitan")

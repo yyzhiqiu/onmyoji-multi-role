@@ -23,7 +23,9 @@ class Special(Buy, MallNavbar):
             logger.info('Special room is not enable')
             return
 
-        self._enter_special()
+        if self._enter_special() is False:
+            logger.warning('Enter special shop timeout')
+            return
         notes = getattr(self, '_richman_notes', None)
         need_totem = bool(con.totem_pass)
         need_medium = con.medium_bondling_discs > 0
@@ -34,8 +36,9 @@ class Special(Buy, MallNavbar):
         totem_ok = False
         max_swipes = 6
         swipe_count = 0
+        loop_deadline = time.monotonic() + 60
         # 向下滑找到购买的物品
-        while 1:
+        while time.monotonic() < loop_deadline:
             self.screenshot()
             if not totem_done and self.appear(self.I_SP_BUY_TOTEM):
                 totem_ok = self._special_totom(con.totem_pass)
@@ -58,9 +61,9 @@ class Special(Buy, MallNavbar):
                 logger.info('Swipe to bottom')
                 break
 
-            self.swipe(self.S_SP_DOWN, interval=2)
-            swipe_count += 1
-            time.sleep(1.2)
+            if self.swipe(self.S_SP_DOWN, interval=2):
+                swipe_count += 1
+                time.sleep(1.2)
         if notes is not None:
             notes.append('特殊买御灵券' if totem_ok else '特殊已巡检')
 
@@ -167,10 +170,11 @@ class Special(Buy, MallNavbar):
         :return:
         """
         upper_midpoint = target.roi_front[0] + target.roi_front[2] // 2, target.roi_front[1]
-        # 重设roi
+        # 重设roi并钳制到画面合法范围内
         roi = self.O_SP_RES_NUMBER.roi
-        self.O_SP_RES_NUMBER.roi[0] = upper_midpoint[0] - roi[2] // 2
-        self.O_SP_RES_NUMBER.roi[1] = upper_midpoint[1] - roi[3]
+        rx = max(0, int(upper_midpoint[0] - roi[2] // 2))
+        ry = max(0, int(upper_midpoint[1] - roi[3]))
+        self.O_SP_RES_NUMBER.roi = [rx, ry, int(roi[2]), int(roi[3])]
         # logger.info(f'图片的ROI是: {target.roi_front}')
         # logger.info(f'上中点是：{upper_midpoint}')
         # logger.info(f'数字的ROI是: {self.O_SP_RES_NUMBER.roi}')

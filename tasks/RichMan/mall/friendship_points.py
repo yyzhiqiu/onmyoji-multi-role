@@ -19,7 +19,9 @@ class FriendshipPoints(Special):
         if not con.enable:
             logger.info('Friendship points is not enable')
             return
-        self._enter_friendship()
+        if self._enter_friendship() is False:
+            logger.warning('Enter friendship shop timeout')
+            return
         self.screenshot()
         notes = getattr(self, '_richman_notes', None)
         money_ocr = self.resolve_mall_resource_ocr(self.I_MALL_RESOURCE_FRIENDS, self.O_MALL_RESOURCE_5)
@@ -31,11 +33,13 @@ class FriendshipPoints(Special):
                                  money_ocr=money_ocr, buy_money=1000):
                 bought += 1
         if con.red_daruma != 0:
-            self.buy_mall_more(buy_button=self.I_FS_RED, remain_number=False, money_ocr=money_ocr,
-                               buy_number=con.red_daruma, buy_max=99, buy_money=150)
+            if self.buy_mall_more(buy_button=self.I_FS_RED, remain_number=False, money_ocr=money_ocr,
+                                  buy_number=con.red_daruma, buy_max=99, buy_money=150):
+                bought += 1
         if con.broken_amulet != 0:
-            self.buy_mall_more(buy_button=self.I_FS_BROKEN, remain_number=False, money_ocr=money_ocr,
-                               buy_number=con.broken_amulet, buy_max=99, buy_money=100)
+            if self.buy_mall_more(buy_button=self.I_FS_BROKEN, remain_number=False, money_ocr=money_ocr,
+                                  buy_number=con.broken_amulet, buy_max=99, buy_money=100):
+                bought += 1
         if notes is not None:
             notes.append(f'友情点买{bought}项' if bought else '友情点已巡检')
 
@@ -98,58 +102,64 @@ class FriendshipPoints(Special):
         :return:
         """
         logger.hr(buy_button.name, 3)
-        if buy_number == 0:
+        if buy_number <= 0:
             logger.info('Buy number is 0')
-            return
+            return False
         self.screenshot()
         # 检查是否出现了购买按钮
         if not self.appear(buy_button):
             logger.warning('Buy button is not appear')
-            return
+            return False
         # 是否检查剩余数量
         if remain_number:
             _remain = self._special_check_remain(buy_button)
-            if _remain == 0:
+            if _remain <= 0:
                 logger.warning('Remain number is 0')
-                return
+                return False
             if _remain < buy_number:
                 logger.warning(f'Remain number is {_remain}, buy number is {buy_number}')
                 buy_number = _remain
         # 检查钱够不够
         if money_ocr is None:
             logger.warning('Money ocr is None')
-            return
+            return None
         current_money = money_ocr.ocr(self.device.image)
         if not isinstance(current_money, int):
             logger.warning('Money ocr failed')
-            return
+            return False
         money_enough = current_money >= buy_money * buy_number
         if not money_enough:
             logger.warning(f'Money is not enough {current_money}')
             # 至少够买 1 个
             if current_money < buy_money:
                 logger.warning('Money is not enough for 1')
-                return
+                return False
             buy_number = current_money // buy_money
         # 购买
         logger.info(f'Buy number is {buy_number}')
         if buy_number == 1:
-            self.buy_one_or_more(buy_button, buy_button, number=1)
+            ok = bool(self.buy_one_or_more(buy_button, buy_button, number=1))
             time.sleep(0.5)
-            return
+            return ok
         if buy_number >= buy_max:
             buy_cycles_number = buy_number // buy_max
             buy_res_number = buy_number % buy_max
         else:
             buy_cycles_number = None
             buy_res_number = buy_number
+        purchased = False
         if buy_cycles_number:
-            for i in range(buy_cycles_number):
-                self.buy_more(buy_button)
+            for _ in range(buy_cycles_number):
+                if self.buy_more(buy_button):
+                    purchased = True
+                else:
+                    return purchased
                 time.sleep(0.5)
         if buy_res_number:
-            self.buy_more(buy_button, buy_res_number)
+            if self.buy_more(buy_button, buy_res_number):
+                purchased = True
             time.sleep(0.5)
+        return purchased
 
 
 

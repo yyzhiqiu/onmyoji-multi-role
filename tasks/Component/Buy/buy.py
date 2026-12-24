@@ -119,12 +119,13 @@ class Buy(BaseTask, BuyAssets):
         :return:
         """
         try_click_count = 0
+        open_timer = Timer(15).start()
         while 1:
             self.screenshot()
 
             if self.appear(self.I_BUY_PLUS):
                 break
-            if try_click_count >= 5:
+            if try_click_count >= 5 or open_timer.reached():
                 logger.warning(f'Buy_more failed, try_click_count: {try_click_count}')
                 logger.warning('Close the purchase')
                 return False
@@ -333,7 +334,13 @@ class Buy(BaseTask, BuyAssets):
             self.screenshot()
         x, y, w, h = self.I_BUY_JADE.roi_front
         # 只取图标右边, 裁剪框碰到图标会把图标读成 1, 例如 90 读成 190
-        self.O_BUY_PRICE.roi = [x + w, y, 60, h]
+        img_shape = getattr(self.device.image, 'shape', None)
+        img_h, img_w = (int(img_shape[0]), int(img_shape[1])) if img_shape and len(img_shape) >= 2 else (720, 1280)
+        rx = max(0, min(img_w - 1, int(x + w)))
+        ry = max(0, min(img_h - 1, int(y)))
+        rw = max(1, min(60, img_w - rx))
+        rh = max(1, min(int(h), img_h - ry))
+        self.O_BUY_PRICE.roi = [rx, ry, rw, rh]
         price = self.O_BUY_PRICE.ocr(self.device.image)
         try:
             price = int(price)
@@ -380,14 +387,16 @@ class Buy(BaseTask, BuyAssets):
                 return self.buy_more(start_click, 1)
             self.screenshot()
         logger.info('Buy window with number selector, buy one with default number')
+        confirm_timer = Timer(15).start()
         while 1:
             self.screenshot()
 
             if self.ui_reward_appear_click():
+                reward_timer = Timer(10).start()
                 while 1:
                     self.screenshot()
                     # 等待动画结束
-                    if not self.appear(self.I_UI_REWARD, threshold=0.6):
+                    if not self.appear(self.I_UI_REWARD, threshold=0.6) or reward_timer.reached():
                         logger.info('Get reward success')
                         break
                     # 一直点击
@@ -396,8 +405,13 @@ class Buy(BaseTask, BuyAssets):
                 return True
 
             if self.appear(self.I_UI_CONFIRM_SAMLL):
-                self.ui_click_until_disappear(self.I_UI_CONFIRM_SAMLL, interval=1)
+                self.ui_click_until_disappear(self.I_UI_CONFIRM_SAMLL, interval=1, timeout=15)
                 logger.warning('Buy number limit')
+                return False
+
+            if confirm_timer.reached():
+                logger.warning('_buy_more_default confirm/reward timeout')
+                self._buy_cancel(self.I_BUY_PLUS)
                 return False
 
             if self.click(self.C_BUY_MORE, interval=2):

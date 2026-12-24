@@ -1,13 +1,28 @@
 """识别切号时覆盖庭院的游戏公告，只操作已确认的具体弹窗。输入为 1280×720 BGR 截图。"""
 from functools import lru_cache
+import importlib.util
 from pathlib import Path
 import time
 
 import cv2
 import numpy as np
 
+try:
+    from module.ocr.vision_ocr import box_bounds, clamp_roi
+except ImportError:
+    import sys as _sys
+    _vo_spec = importlib.util.spec_from_file_location(
+        '_login_notices_vision_ocr',
+        Path(__file__).resolve().parent / 'ocr' / 'vision_ocr.py',
+    )
+    _vo_mod = importlib.util.module_from_spec(_vo_spec)
+    _sys.modules[_vo_spec.name] = _vo_mod
+    _vo_spec.loader.exec_module(_vo_mod)
+    box_bounds = _vo_mod.box_bounds
+    clamp_roi = _vo_mod.clamp_roi
 
-@lru_cache(maxsize=2)
+
+@lru_cache(maxsize=None)
 def _marker(name):
     path = Path(__file__).resolve().parents[1] / 'rotation_reference' / (name + '.png')
     marker = cv2.imread(str(path))
@@ -17,9 +32,17 @@ def _marker(name):
 
 
 def _matches(im, name, x, y):
+    if im is None or getattr(im, 'shape', None) is None or len(im.shape) < 2:
+        return False
     marker = _marker(name)
     h, w = marker.shape[:2]
-    region = im[y-4:y+h+4, x-4:x+w+4]
+    clamped = clamp_roi(im.shape, x - 4, y - 4, x + w + 4, y + h + 4)
+    if clamped is None:
+        return False
+    x1, y1, x2, y2 = clamped
+    if (y2 - y1) < h or (x2 - x1) < w:
+        return False
+    region = im[y1:y2, x1:x2]
     return cv2.matchTemplate(region, marker, cv2.TM_SQDIFF_NORMED).min() < .035
 
 
@@ -138,8 +161,11 @@ def _button_center(kept, labels, *, min_y=360):
     """从 OCR 词列表中按顺序查找位于弹窗下半区的按钮中心坐标。"""
     for label in labels:
         for w in kept:
-            if w.ocr_text.replace(' ', '') == label:
-                cx, cy = w.box.mean(axis=0)
+            if getattr(w, 'ocr_text', '').replace(' ', '') == label:
+                bounds = box_bounds(getattr(w, 'box', None))
+                if bounds is None:
+                    continue
+                _, _, _, _, cx, cy = bounds
                 if cy > min_y:
                     return int(cx), int(cy)
     return None
@@ -150,12 +176,8 @@ class LoginNotices:
         self.last = None
         self.attempts = 0
         self.next_click = 0.
-        self.next_battle_scan = 0.
-        self.next_bonus_scan = 0.
-        self.next_busy_scan = 0.
-        self.next_fortune_scan = 0.
-        self.next_update_scan = 0.
-        self.next_expansion_scan = 0.
+        self.next_ocr_scan = 0.
+        self._last_was_ocr = False
         self._in_handle = False
         self._frame_ocr = None
 
@@ -166,10 +188,21 @@ class LoginNotices:
         from module.ocr.models import get_ocr_model
         model = get_ocr_model()
         words = model.detect_and_ocr(np.ascontiguousarray(image))
-        kept = [w for w in words if w.score >= .72]
+        kept = [w for w in words if getattr(w, 'score', 0) >= .72]
         if self._in_handle:
             self._frame_ocr = kept
         return kept
+
+    def _get_ocr_words_for_detector(self, image):
+        if image is None or getattr(image, 'shape', None) is None or image.shape[:2] != (720, 1280):
+            return None
+        if not self._in_handle:
+            if time.monotonic() < self.next_ocr_scan:
+                return None
+            kept = self._scan_words(image)
+            self.next_ocr_scan = time.monotonic() + 5
+            return kept
+        return self._scan_words(image)
 
     def _fortune_slip(self, image):
         """运签面板（每日一签）：出现时点面板外空白处关掉。
@@ -179,13 +212,9 @@ class LoginNotices:
         路数：每 5 秒最多扫一次全帧 OCR，认到“点击空白处关闭”才点空白处；
         找不到不点。点击点 (80, 360) 在画面最左侧中部，远离居中面板，不会
         误点面板里的“解签”。节流时间在 OCR 扫完后再定。"""
-        now = time.monotonic()
-        if now < self.next_fortune_scan:
+        kept = self._get_ocr_words_for_detector(image)
+        if kept is None:
             return None
-        if image is None or image.shape[:2] != (720, 1280):
-            return None
-        kept = self._scan_words(image)
-        self.next_fortune_scan = time.monotonic() + 5
         text = ''.join(w.ocr_text.replace(' ', '') for w in kept)
         if '点击空白处关闭' not in text:
             return None
@@ -196,13 +225,9 @@ class LoginNotices:
         2026-12-02 实测：停留在标题入口页前弹出“客户端版本已更新，需要下载额外资源
         / 资源大小：128.7MB / 建议在wifi环境下下载”[取消][确定]。排除需要跳应用商店
         下载整包的情况；每 5 秒最多扫一次，且只点“确定/确认”，绝不误点“取消”。"""
-        now = time.monotonic()
-        if now < self.next_update_scan:
+        kept = self._get_ocr_words_for_detector(image)
+        if kept is None:
             return None
-        if image is None or image.shape[:2] != (720, 1280):
-            return None
-        kept = self._scan_words(image)
-        self.next_update_scan = time.monotonic() + 5
         text = ''.join(w.ocr_text.replace(' ', '') for w in kept)
         if any(k in text for k in ('应用商店', '安装包', '重新安装')):
             return None
@@ -232,13 +257,9 @@ class LoginNotices:
         出现时点“确认”，让流程立刻继续/重试。与未完成战斗同一路数：每 5 秒最多
         扫一次全帧 OCR（单次 handle 内共用 _scan_words），认到正文且在画面下半
         部分找到“确认/确定”按钮才点；找不到按钮不点。节流时间在 OCR 扫完后再定。"""
-        now = time.monotonic()
-        if now < self.next_busy_scan:
+        kept = self._get_ocr_words_for_detector(image)
+        if kept is None:
             return None
-        if image is None or image.shape[:2] != (720, 1280):
-            return None
-        kept = self._scan_words(image)
-        self.next_busy_scan = time.monotonic() + 5
         text = ''.join(w.ocr_text.replace(' ', '') for w in kept)
         label = None
         if '服务器压力过大' in text:
@@ -259,13 +280,9 @@ class LoginNotices:
         加成（用户 2026-11-26 定）。与未完成战斗同一路数：每 5 秒最多扫一次
         全帧 OCR，认到“被自动关闭的加成”正文、且在画面下半部分找到“取消”
         按钮才点；找不到按钮不点。节流时间在 OCR 扫完后再定（同未完成战斗）。"""
-        now = time.monotonic()
-        if now < self.next_bonus_scan:
+        kept = self._get_ocr_words_for_detector(image)
+        if kept is None:
             return None
-        if image is None or image.shape[:2] != (720, 1280):
-            return None
-        kept = self._scan_words(image)
-        self.next_bonus_scan = time.monotonic() + 5
         text = ''.join(w.ocr_text.replace(' ', '') for w in kept)
         if '被自动关闭的加成' not in text:
             return None
@@ -280,13 +297,9 @@ class LoginNotices:
         “未完成”与“继续”的正文，且在画面下半部分找到“否”或“取消”按钮才点；
         找不到按钮不点，由等待超时走原有流程。注意：节流时间要在 OCR 扫完后
         再定——扫一帧本身就可能超过 5 秒，扫前定会让节流失效。"""
-        now = time.monotonic()
-        if now < self.next_battle_scan:
+        kept = self._get_ocr_words_for_detector(image)
+        if kept is None:
             return None
-        if image is None or image.shape[:2] != (720, 1280):
-            return None
-        kept = self._scan_words(image)
-        self.next_battle_scan = time.monotonic() + 5
         text = ''.join(w.ocr_text.replace(' ', '') for w in kept)
         if '未完成' not in text or '继续' not in text:
             return None
@@ -297,13 +310,9 @@ class LoginNotices:
 
     def _expansion_download(self, image):
         """可选扩展包下载提示（例如万华卡集扩展包）：自动点击「取消」，不下载可选包。"""
-        now = time.monotonic()
-        if now < self.next_expansion_scan:
+        kept = self._get_ocr_words_for_detector(image)
+        if kept is None:
             return None
-        if image is None or image.shape[:2] != (720, 1280):
-            return None
-        kept = self._scan_words(image)
-        self.next_expansion_scan = time.monotonic() + 5
         text = ''.join(w.ocr_text.replace(' ', '') for w in kept)
         if not (
             '扩展包下载' in text
@@ -320,26 +329,47 @@ class LoginNotices:
         notice = _notice(image)
         if notice is None and allow_login_close:
             notice = _login_close(image)
+        from_ocr = False
+        ocr_ran = False
         if notice is None:
-            self._in_handle = True
-            self._frame_ocr = None
-            try:
-                for detector in (
-                    self._resource_update,
-                    self._expansion_download,
-                    self._unfinished_battle,
-                    self._auto_bonus_off,
-                    self._server_busy,
-                    self._fortune_slip,
-                ):
-                    notice = detector(image)
-                    if notice is not None:
-                        break
-            finally:
-                self._in_handle = False
+            valid_shape = (
+                image is not None
+                and getattr(image, 'shape', None) is not None
+                and image.shape[:2] == (720, 1280)
+            )
+            if valid_shape and time.monotonic() >= self.next_ocr_scan:
+                self._in_handle = True
                 self._frame_ocr = None
+                try:
+                    self._scan_words(image)
+                    ocr_ran = True
+                    # 所有 OCR 弹窗共享单一节流时间戳，并在 OCR 完成后设定，避免重复全图推理。
+                    self.next_ocr_scan = time.monotonic() + 5
+                    for detector in (
+                        self._resource_update,
+                        self._expansion_download,
+                        self._unfinished_battle,
+                        self._auto_bonus_off,
+                        self._server_busy,
+                        self._fortune_slip,
+                    ):
+                        notice = detector(image)
+                        if notice is not None:
+                            from_ocr = True
+                            break
+                finally:
+                    self._in_handle = False
+                    self._frame_ocr = None
+            else:
+                # 本帧因 OCR 节流未执行 OCR 检测：保留上一次 OCR 弹窗的熔断计数，
+                # 避免节流帧把 attempts 清零导致熔断器永远不触发。
+                if self.last is not None and not self._last_was_ocr:
+                    self.last, self.attempts, self.next_click = None, 0, 0.
+                return False
+
         if (notice and notice[0]) != (self.last and self.last[0]):
             self.last, self.attempts, self.next_click = notice, 0, 0.
+        self._last_was_ocr = bool(notice and from_ocr)
         if notice is None:
             return False
         now = time.monotonic()

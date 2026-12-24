@@ -21,7 +21,9 @@ class Scales(Buy, MallNavbar):
         if not con.enable:
             logger.info('Scales is not enable')
             return
-        self._enter_scales()
+        if self._enter_scales() is False:
+            logger.warning('Enter scales shop timeout')
+            return
 
         # 朴素的御魂
         self._scales_orochi_new(con.orochi_scales)
@@ -31,15 +33,19 @@ class Scales(Buy, MallNavbar):
         self._scales_sea(con.picture_book_scrap, con.picture_book_rule)
 
 
-    def _scales_buy_confirm(self, start_click, number: int = None):
-        while 1:
+    def _scales_buy_confirm(self, start_click, number: int = None) -> bool:
+        open_deadline = time.monotonic() + 20
+        while time.monotonic() < open_deadline:
             self.screenshot()
             if self.appear(self.I_BUY_PLUS):
                 break
             if self.appear(self.I_SCA_SELECT_1) and self.appear(self.I_SCA_SELECT_2):
-                return
+                return True
             if self.appear_then_click(start_click, interval=1):
                 continue
+        else:
+            logger.warning('Scales buy open dialog timeout')
+            return False
         # 设置购买的数量
         if number is None:
             self.appear_then_click(self.I_BUY_PLUS, interval=0.4)
@@ -48,7 +54,8 @@ class Scales(Buy, MallNavbar):
         else:
             # 四次截图数字都一样，就可以退出了
             number_record = []
-            while 1:
+            adjust_deadline = time.monotonic() + 20
+            while time.monotonic() < adjust_deadline:
                 self.screenshot()
                 current = self.O_BUY_NUMBER.ocr(self.device.image)
                 if current >= number:
@@ -61,18 +68,25 @@ class Scales(Buy, MallNavbar):
 
                 if self.appear_then_click(self.I_BUY_ADD, interval=0.6):
                     continue
+            else:
+                logger.warning('Scales buy adjust number timeout')
+                return False
+        return True
 
-    def _scales_buy_more(self, start_click, number: int = None):
+    def _scales_buy_more(self, start_click, number: int = None) -> bool:
         # 重写
-        self._scales_buy_confirm(start_click, number)
+        if not self._scales_buy_confirm(start_click, number):
+            return False
 
         # 购买确认
-        while 1:
+        confirm_deadline = time.monotonic() + 25
+        while time.monotonic() < confirm_deadline:
             self.screenshot()
             if self.appear(self.I_SCA_SIX_STAR) or self.appear(self.I_SCA_REWARD):
                 logger.info('Scales buy success')
                 time.sleep(1)
-                while 1:
+                dismiss_deadline = time.monotonic() + 15
+                while time.monotonic() < dismiss_deadline:
                     self.screenshot()
                     if not self.appear(self.I_SCA_SIX_STAR):
                         break
@@ -80,27 +94,36 @@ class Scales(Buy, MallNavbar):
                         continue
                 # 收获购买的东西
                 logger.info('Scales get success')
-                break
+                return True
 
             if self.click(self.C_BUY_MORE, interval=5):
                 continue
+        logger.warning('Scales buy confirm timeout')
+        return False
 
-    def _scales_buy_sea_more(self, start_click, number: int = None):
-        self._scales_buy_confirm(start_click, number)
-        while 1:
+    def _scales_buy_sea_more(self, start_click, number: int = None) -> bool:
+        if not self._scales_buy_confirm(start_click, number):
+            return False
+        select_deadline = time.monotonic() + 25
+        while time.monotonic() < select_deadline:
             self.screenshot()
             if self.appear(self.I_SCA_SELECT_1):
                 break
             if self.click(self.C_BUY_MORE, interval=3):
                 continue
+        else:
+            logger.warning('Scales sea buy confirm timeout')
+            return False
         logger.info('Scales start select souls')
         # 选择魂
-        while 1:
+        pick_deadline = time.monotonic() + 25
+        while time.monotonic() < pick_deadline:
             self.screenshot()
             if self.appear(self.I_SCA_SIX_STAR):
                 logger.info('Scales buy success')
                 time.sleep(1.8)
-                while 1:
+                dismiss_deadline = time.monotonic() + 15
+                while time.monotonic() < dismiss_deadline:
                     self.screenshot()
                     if not self.appear(self.I_SCA_SIX_STAR):
                         break
@@ -108,10 +131,12 @@ class Scales(Buy, MallNavbar):
                         continue
                 # 收获购买的东西
                 logger.info('Scales get success')
-                break
+                return True
 
             if self.appear_then_click(self.I_SCA_SELECT_1, interval=1.6):
                 continue
+        logger.warning('Scales sea select soul timeout')
+        return False
 
     def _scales_orochi_new(self, buy_number: int):
         """
@@ -128,7 +153,8 @@ class Scales(Buy, MallNavbar):
         if not self.appear(self.I_SCA_OROCHI_SCALES):
             logger.warning('Scales orochi is not appear')
             return
-        while True:
+        ocr_errors = 0
+        for _ in range(30):
             self.screenshot()
             # 检查剩余数量
             remain_number = self.O_SCA_NUMBER_OROCHI.ocr(self.device.image)
@@ -138,13 +164,18 @@ class Scales(Buy, MallNavbar):
             # 检查钱是否够
             cu, res, total = self.O_SCA_RES_OROCHI.ocr(self.device.image)
             if cu + res != total:
-                logger.warning('OCR error')
+                ocr_errors += 1
+                logger.warning(f'OCR error ({ocr_errors}/5)')
+                if ocr_errors >= 5:
+                    return
                 continue
+            ocr_errors = 0
             if cu < 50:
                 logger.warning(f'紫色蛇皮不足,数量:{cu}')
                 return
             # 购买
-            self._scales_buy_more(self.I_SCA_OROCHI_SCALES)
+            if not self._scales_buy_more(self.I_SCA_OROCHI_SCALES):
+                return
             time.sleep(0.5)
     def _scales_orochi(self, buy_number: int):
         """
@@ -257,16 +288,23 @@ class Scales(Buy, MallNavbar):
         target_class = match_class[buy_class]
         target_position = match_position[buy_position]
         target_number = match_number[buy_position]
-        self.ui_click(self.I_SCA_DEMON_SOULS, target_class)
-        self.ui_click(target_class, self.I_SCA_DEMON_BUY)
+        if not self.ui_click(self.I_SCA_DEMON_SOULS, target_class, timeout=15):
+            logger.warning('Scales demon open class timeout')
+            return
+        if not self.ui_click(target_class, self.I_SCA_DEMON_BUY, timeout=15):
+            logger.warning('Scales demon select class timeout')
+            return
         # self.ui_click(target_position, self.I_SCA_DEMON_BUY)
-        while 1:
+        pos_deadline = time.monotonic() + 20
+        while time.monotonic() < pos_deadline:
             self.screenshot()
             result = self.O_SCA_DEMON_POSTION.ocr(self.device.image)
             if target_number in result:
                 break
             if self.click(target_position, interval=0.7):
                 continue
+        else:
+            logger.warning('Scales demon select position timeout')
         # 购买
         # 一次最多可以买20个所以要分开来
         if buy_number >= 20:
@@ -276,15 +314,17 @@ class Scales(Buy, MallNavbar):
             buy_cycles_number = None
             buy_res_number = buy_number
         if buy_cycles_number:
-            for i in range(buy_cycles_number):
-                self._scales_buy_more(self.I_SCA_DEMON_BUY)
+            for _ in range(buy_cycles_number):
+                if not self._scales_buy_more(self.I_SCA_DEMON_BUY):
+                    break
                 time.sleep(0.5)
         if buy_res_number:
             self._scales_buy_more(self.I_SCA_DEMON_BUY, buy_res_number)
             time.sleep(0.5)
 
         # 回到御魂礼盒界面
-        while 1:
+        back_deadline = time.monotonic() + 20
+        while time.monotonic() < back_deadline:
             self.screenshot()
             if self.appear(self.I_SCA_DEMON_SOULS):
                 break

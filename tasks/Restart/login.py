@@ -2,6 +2,7 @@
 # @author runhey
 # github https://github.com/runhey
 import random
+from module.atom.click import RuleClick
 from module.base.timer import Timer
 from module.exception import RequestHumanTakeover, GameTooManyClickError, GameStuckError
 from module.logger import logger
@@ -61,7 +62,8 @@ class LoginHandler(BaseTask, RestartAssets, GameUiAssets, GeneralBuffAssets):
                 raise GameStuckError('Desktop MPay login popup cannot be closed')
             return True
 
-        while 1:
+        login_deadline = time.monotonic() + 300
+        while time.monotonic() < login_deadline:
             # MPay 可能在启动后、重登时或登录中途反复出现，每轮都要处理
             if handle_desktop_login_popup():
                 continue
@@ -87,6 +89,8 @@ class LoginHandler(BaseTask, RestartAssets, GameUiAssets, GeneralBuffAssets):
                 from module.role_vision import is_role_confirmation, confirm_entry
                 if PATTERN.fullmatch(self.config.config_name) and is_role_confirmation(image):
                     row = role_profile(self.config.config_name)
+                    if row is None:
+                        raise GameStuckError(f'二次选角页缺少角色档案：{self.config.config_name}')
                     confirm_entry(image, row['recognized_name'], row['zone'], row['manual_name'], row['ocr_at_edit'])
                     time.sleep(2)
                     continue
@@ -109,10 +113,10 @@ class LoginHandler(BaseTask, RestartAssets, GameUiAssets, GeneralBuffAssets):
                 # 加成图标存在，确认在庭院页面
                 if self.appear(self.I_MAIN_GOTO_SHIKIGAMI_RECORDS, interval=0.2):
                     # 式神录图标存在，认为已在庭院
+                    login_success = True
                     if confirm_timer.reached():
                         logger.info('Login to main confirm (buff and shikigami records button appears)')
                         break
-                    login_success = True
                 else:
                     # 式神录图标不存在，点击展开卷轴
                     if self.click(self.C_LOGIN_SCROLL_CLOSE_AREA, interval=2):
@@ -147,10 +151,14 @@ class LoginHandler(BaseTask, RestartAssets, GameUiAssets, GeneralBuffAssets):
                 continue
             # 绑定手机号弹窗
             if self.appear_then_click(self.I_LOGIN_LOGIN_GOTO_BIND_PHONE):
+                bind_timer = Timer(15).start()
                 while 1:
                     self.screenshot()
                     if self.appear_then_click(self.I_UI_CANCEL_SAMLL):
                         logger.info("Close bind phone")
+                        break
+                    if bind_timer.reached():
+                        logger.warning("Close bind phone timeout")
                         break
                 continue
             # 关闭各种邀请弹窗(主要时结界卡寄养邀请)
@@ -165,9 +173,13 @@ class LoginHandler(BaseTask, RestartAssets, GameUiAssets, GeneralBuffAssets):
             # 点击屏幕进入游戏
             if self.appear(self.I_LOGIN_SPECIFIC_SERVE, interval=0.6) \
                     and self.ocr_appear_click(self.O_LOGIN_SPECIFIC_SERVE, interval=0.6):
+                serve_timer = Timer(20).start()
                 while True:
                     self.screenshot()
                     if self.appear(self.I_LOGIN_SPECIFIC_SERVE):
+                        if serve_timer.reached():
+                            logger.warning('Login specific user confirm timeout')
+                            break
                         self.click(self.C_LOGIN_ENSURE_LOGIN_CHARACTER_IN_SAME_SVR, interval=2)
                         continue
                     break
@@ -198,6 +210,8 @@ class LoginHandler(BaseTask, RestartAssets, GameUiAssets, GeneralBuffAssets):
             if self.ocr_appear_click(self.O_LOGIN_ENTER_GAME_ORIGIN, interval=3) or self.ocr_appear_click(self.O_LOGIN_ENTER_GAME, interval=3):
                 self.wait_until_appear(self.I_LOGIN_SPECIFIC_SERVE, True, wait_time=5)
                 continue
+        else:
+            raise GameStuckError('登录流程超时（300 秒），未进入庭院')
 
         return login_success
 
@@ -230,9 +244,10 @@ class LoginHandler(BaseTask, RestartAssets, GameUiAssets, GeneralBuffAssets):
         """
         logger.hr('Harvest')
         timer_harvest = Timer(5)  # 如果连续5秒没有发现任何奖励，退出
+        harvest_deadline = time.monotonic() + 180
         skip_default = False
         courtyard_affairs_done = False  # 庭院事务只执行一次
-        while 1:
+        while time.monotonic() < harvest_deadline:
             self.device.screenshot()
             # https://github.com/runhey/OnmyojiAutoScript/pull/1761
             if not self.device.check_screen_size_sample():
@@ -268,12 +283,18 @@ class LoginHandler(BaseTask, RestartAssets, GameUiAssets, GeneralBuffAssets):
                 skip_default = True
                 logger.info('Soul overflow')
                 continue
-            # 关闭姿度出现的蒙版
+            # 关闭姿度出现的蒙版（构造局部点击目标，禁止修改共享资源 roi_front）
             if self.appear(self.I_HARVEST_ZIDU, interval=1):
                 timer_harvest.reset()
-                self.I_HARVEST_ZIDU.roi_front[0] -= 200
-                self.I_HARVEST_ZIDU.roi_front[1] -= 200
-                if self.click(self.I_HARVEST_ZIDU, interval=2):
+                zx, zy, zw, zh = self.I_HARVEST_ZIDU.roi_front
+                click_x = max(0, int(zx - 200 + zw // 2))
+                click_y = max(0, int(zy - 200 + zh // 2))
+                zidu_click = RuleClick(
+                    roi_front=(click_x, click_y, 1, 1),
+                    roi_back=(click_x, click_y, 1, 1),
+                    name='harvest_zidu_close',
+                )
+                if self.click(zidu_click, interval=2):
                     logger.info('Close zidu')
                 continue
 
@@ -325,9 +346,9 @@ class LoginHandler(BaseTask, RestartAssets, GameUiAssets, GeneralBuffAssets):
             # 自选御魂
             if not skip_default and self.appear(self.I_HARVEST_SOUL_1):
                 logger.info('Select soul 2')
-                self.ui_click(self.I_HARVEST_SOUL_1, stop=self.I_HARVEST_SOUL_2)
-                self.ui_click(self.I_HARVEST_SOUL_2, stop=self.I_HARVEST_SOUL_3, interval=3)
-                self.ui_click_until_disappear(click=self.I_HARVEST_SOUL_3)
+                self.ui_click(self.I_HARVEST_SOUL_1, stop=self.I_HARVEST_SOUL_2, timeout=15)
+                self.ui_click(self.I_HARVEST_SOUL_2, stop=self.I_HARVEST_SOUL_3, interval=3, timeout=15)
+                self.ui_click_until_disappear(click=self.I_HARVEST_SOUL_3, timeout=15)
                 timer_harvest.reset()
 
             # 红色的关闭
@@ -343,6 +364,7 @@ class LoginHandler(BaseTask, RestartAssets, GameUiAssets, GeneralBuffAssets):
                 if timer_harvest.reached():
                     logger.info('No more reward')
                     return
+        logger.warning('Harvest reached 180s hard deadline, exiting')
 
     def set_specific_usr(self, character: str):
         self.character = character
@@ -354,10 +376,14 @@ class LoginHandler(BaseTask, RestartAssets, GameUiAssets, GeneralBuffAssets):
             if not self.appear(self.I_READ_ALL_MAIL):
                 return False
         logger.info('Harvest mail')
+        open_mail_timer = Timer(15).start()
         while 1:
             self.screenshot()
             if self.appear(self.I_READ_ALL_MAIL):
                 break
+            if open_mail_timer.reached():
+                logger.warning('Open mail timeout')
+                return False
             if self.appear_then_click_multi_scale(self.I_HARVEST_MAIL, interval=1.5, scale_range=(0.8, 1.1)):
                 continue
             if self.appear_then_click(self.I_HARVEST_MAIL_COPY, interval=1.5):
@@ -377,7 +403,7 @@ class LoginHandler(BaseTask, RestartAssets, GameUiAssets, GeneralBuffAssets):
                 continue
             if self.appear_then_click(self.I_MAIL_RED_POINT, interval=4):
                 continue
-        self.ui_click_until_disappear(self.I_LOGIN_RED_CLOSE)
+        self.ui_click_until_disappear(self.I_LOGIN_RED_CLOSE, timeout=15)
         return True
     
     def harvest_courtyard_affairs(self) -> bool:
@@ -385,10 +411,14 @@ class LoginHandler(BaseTask, RestartAssets, GameUiAssets, GeneralBuffAssets):
             logger.warning('courtyard affairs timeout!')
             return False
         count_success = 0
+        affairs_timer = Timer(45).start()
         while 1:
             self.screenshot()
             if self.appear(self.I_NO_TASKS):
                 logger.info('courtyard affairs completed！')
+                break
+            if affairs_timer.reached():
+                logger.warning('courtyard affairs overall timeout (45s)')
                 break
             # 每日六星御魂
             if self.appear_then_click(self.I_HARVEST_SOUL_2, interval=1) \

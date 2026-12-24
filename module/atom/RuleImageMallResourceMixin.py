@@ -44,22 +44,29 @@ class RuleImageMallResourceMixin:
         """
         mall_resource 专用：
         - 定位 icon
-        - 推导文本 OCR ROI
+        - 推导文本 OCR ROI（匹配失败时返回 None，让上层回退到固定位置 OCR）
 
         return: roi or None
         """
         try:
             icon_roi = self.match_and_get_roi(image, threshold)
             if icon_roi is None:
-                # 回退 roi_front
-                ix, iy, iw, ih = self.roi_front
-            else:
-                ix, iy, iw, ih = icon_roi
+                return None
+            ix, iy, iw, ih = icon_roi
 
-            x = int(ix) + self.MALL_RESOURCE_X_OFFSET
-            y = int(iy)
-            w = int(iw) + self.MALL_RESOURCE_RIGHT_EXTEND
-            h = int(ih)
+            x = max(0, int(ix) + self.MALL_RESOURCE_X_OFFSET)
+            y = max(0, int(iy))
+            w = max(1, int(iw) + self.MALL_RESOURCE_RIGHT_EXTEND)
+            h = max(1, int(ih))
+            shape = getattr(image, "shape", None)
+            if shape is not None and len(shape) >= 2:
+                img_h, img_w = int(shape[0]), int(shape[1])
+                if x >= img_w or y >= img_h:
+                    return None
+                w = min(w, img_w - x)
+                h = min(h, img_h - y)
+                if w <= 0 or h <= 0:
+                    return None
 
             return (x, y, w, h)
         except Exception:

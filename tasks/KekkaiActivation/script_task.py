@@ -1,6 +1,9 @@
 # This Python file uses the following encoding: utf-8
 # @author runhey
 # github https://github.com/runhey
+import importlib.util
+from pathlib import Path
+import sys
 import time
 
 import random
@@ -15,6 +18,45 @@ from module.atom.image import RuleImage
 from module.base.utils import point2str
 from module.logger import logger
 from module.exception import TaskEnd, GameStuckError
+
+try:
+    from module.ocr.vision_ocr import box_bounds, clamp_roi
+except ImportError:
+    _vo_spec = importlib.util.spec_from_file_location(
+        '_kekkai_activation_vision_ocr',
+        Path(__file__).resolve().parents[2] / 'module' / 'ocr' / 'vision_ocr.py',
+    )
+    _vo_mod = importlib.util.module_from_spec(_vo_spec)
+    sys.modules[_vo_spec.name] = _vo_mod
+    _vo_spec.loader.exec_module(_vo_mod)
+    box_bounds = _vo_mod.box_bounds
+    clamp_roi = _vo_mod.clamp_roi
+
+try:
+    from tasks.KekkaiActivation.planner import (
+        card_search_plan as _plan_cards,
+        duration_matches_star as _plan_duration_matches_star,
+        exp_matches_star as _plan_exp_matches_star,
+        parse_preview_exp as _plan_parse_preview_exp,
+        parse_preview_hours as _plan_parse_preview_hours,
+        star_rule_label as _plan_star_rule_label,
+        star_search_plan as _plan_stars,
+    )
+except ImportError:
+    _pl_spec = importlib.util.spec_from_file_location(
+        '_kekkai_activation_planner_fallback',
+        Path(__file__).resolve().parent / 'planner.py',
+    )
+    _pl_mod = importlib.util.module_from_spec(_pl_spec)
+    sys.modules[_pl_spec.name] = _pl_mod
+    _pl_spec.loader.exec_module(_pl_mod)
+    _plan_cards = _pl_mod.card_search_plan
+    _plan_duration_matches_star = _pl_mod.duration_matches_star
+    _plan_exp_matches_star = _pl_mod.exp_matches_star
+    _plan_parse_preview_exp = _pl_mod.parse_preview_exp
+    _plan_parse_preview_hours = _pl_mod.parse_preview_hours
+    _plan_star_rule_label = _pl_mod.star_rule_label
+    _plan_stars = _pl_mod.star_search_plan
 
 from tasks.KekkaiUtilize.script_task import ScriptTask as KU
 from tasks.KekkaiUtilize.utils import CardClass
@@ -43,7 +85,8 @@ class ScriptTask(KU, KekkaiActivationAssets):
         self.harvest_card()
         # 开始挂卡
         self.run_activation(con)
-        while 1:
+        exit_deadline = time.monotonic() + 60
+        while time.monotonic() < exit_deadline:
             # 关闭到结界界面
             self.screenshot()
             if page_own_realm.recognizer.evaluate(self):
@@ -52,6 +95,8 @@ class ScriptTask(KU, KekkaiActivationAssets):
                 continue
             if self.appear_then_click(self.I_UI_BACK_RED, interval=1):
                 continue
+        else:
+            raise GameStuckError('结界卡页退出超时，未能返回结界界面')
 
         if con.exchange_max:
             self.check_max_lv(con.shikigami_class)
@@ -80,13 +125,23 @@ class ScriptTask(KU, KekkaiActivationAssets):
         if img is not None:
             try:
                 from module.ocr.models import get_ocr_model
-                modal = img[220:480, 380:900]
+                shape = getattr(img, 'shape', None)
+                if shape is not None:
+                    mbox = clamp_roi(shape, 380, 220, 900, 480)
+                    if mbox is None:
+                        return False
+                    mx1, my1, mx2, my2 = mbox
+                else:
+                    mx1, my1, mx2, my2 = 380, 220, 900, 480
+                modal = img[my1:my2, mx1:mx2]
                 lines = get_ocr_model().detect_and_ocr(modal[:, :, ::-1].copy())
                 for item in lines:
-                    if getattr(item, 'ocr_text', '').replace(' ', '') == '取消' and getattr(item, 'box', None) is not None:
-                        cx = sum(float(pt[0]) for pt in item.box) / len(item.box)
-                        cy = sum(float(pt[1]) for pt in item.box) / len(item.box)
-                        px, py = int(round(380 + cx)), int(round(220 + cy))
+                    if getattr(item, 'ocr_text', '').replace(' ', '') == '取消':
+                        bounds = box_bounds(getattr(item, 'box', None))
+                        if bounds is None:
+                            continue
+                        _, _, _, _, cx, cy = bounds
+                        px, py = int(round(mx1 + cx)), int(round(my1 + cy))
                         self.device.click(x=px, y=py, control_name='取消卸下结界卡')
                         logger.warning('结界卡页检测到卸下/删除确认框，已点击取消防止误删结界卡')
                         time.sleep(0.8)
@@ -101,7 +156,7 @@ class ScriptTask(KU, KekkaiActivationAssets):
                 logger.warning(f'识别结界卡确认弹窗取消按钮失败：{exc}')
 
         time.sleep(0.5)
-        return True
+        return False
 
     @cached_property
     def dict_card_image(self) -> dict:
@@ -129,41 +184,23 @@ class ScriptTask(KU, KekkaiActivationAssets):
 
     @staticmethod
     def _card_search_plan(card_type) -> list[CardType]:
-        val = getattr(card_type, 'value', card_type)
-        if card_type == CardType.TAIKO or val == CardType.TAIKO.value:
-            return [CardType.TAIKO]
-        if card_type == CardType.FISH or val == CardType.FISH.value:
-            return [CardType.FISH]
-        if card_type == CardType.TAIKO_THEN_FISH or val == CardType.TAIKO_THEN_FISH.value:
-            return [CardType.TAIKO, CardType.FISH]
-        if card_type == CardType.FISH_THEN_TAIKO or val == CardType.FISH_THEN_TAIKO.value:
-            return [CardType.FISH, CardType.TAIKO]
-        logger.error(f'未知的结界卡筛选规则: {card_type}')
-        raise ValueError('未知的结界卡筛选规则')
+        try:
+            return _plan_cards(card_type, card_type_enum=CardType)
+        except ValueError:
+            logger.error(f'未知的结界卡筛选规则: {card_type}')
+            raise
 
     @staticmethod
     def _star_search_plan(star_rule) -> list[int]:
-        val = getattr(star_rule, 'value', star_rule)
-        if star_rule == CardStarRule.STAR_6_ONLY or val == CardStarRule.STAR_6_ONLY.value:
-            return [6]
-        if star_rule == CardStarRule.STAR_6_THEN_5 or val == CardStarRule.STAR_6_THEN_5.value:
-            return [6, 5]
-        if star_rule == CardStarRule.STAR_5_THEN_6 or val == CardStarRule.STAR_5_THEN_6.value:
-            return [5, 6]
-        if star_rule == CardStarRule.STAR_5_ONLY or val == CardStarRule.STAR_5_ONLY.value:
-            return [5]
-        logger.error(f'未知的结界卡星级规则: {star_rule}')
-        raise ValueError('未知的结界卡星级规则')
+        try:
+            return _plan_stars(star_rule)
+        except ValueError:
+            logger.error(f'未知的结界卡星级规则: {star_rule}')
+            raise
 
     @staticmethod
     def _star_rule_label(star_rule) -> str:
-        val = getattr(star_rule, 'value', star_rule)
-        return {
-            CardStarRule.STAR_6_ONLY.value: '仅挂 6★',
-            CardStarRule.STAR_6_THEN_5.value: '先 6★ 后 5★',
-            CardStarRule.STAR_5_THEN_6.value: '先 5★ 后 6★',
-            CardStarRule.STAR_5_ONLY.value: '仅挂 5★',
-        }.get(str(val), str(val))
+        return _plan_star_rule_label(star_rule)
 
     def _star_templates_for(self, single_type) -> list[tuple[int, RuleImage]]:
         if single_type == CardType.TAIKO or getattr(single_type, 'value', single_type) == CardType.TAIKO.value:
@@ -211,7 +248,10 @@ class ScriptTask(KU, KekkaiActivationAssets):
         logger.hr('开始上卡（激活结界卡）')
         time.sleep(0.5)
         selection_verified = False
-        while 1:
+        outer_deadline = time.monotonic() + 180
+        for _ in range(60):
+            if time.monotonic() >= outer_deadline:
+                break
             self.screenshot()
             card_status = self.check_card_status()
             card_effect = self.check_card_effect()
@@ -234,7 +274,8 @@ class ScriptTask(KU, KekkaiActivationAssets):
             # 如果已经选中这张卡了， 那就激活这张卡
             if card_status and not card_effect and selection_verified:
                 logger.info('结界卡已选中，准备激活')
-                while 1:
+                activate_deadline = time.monotonic() + 45
+                while time.monotonic() < activate_deadline:
                     self.screenshot()
                     if self.appear(self.I_A_INVITE, threshold=0.8):
                         logger.info('游戏已显示邀请按钮，结界卡已激活')
@@ -243,6 +284,8 @@ class ScriptTask(KU, KekkaiActivationAssets):
                         continue
                     if self.appear_then_click(self.I_A_ACTIVATE_YELLOW, interval=2.5):
                         continue
+                else:
+                    raise GameStuckError('激活结界卡 45 秒内未确认生效')
                 self.schedule_active_card(newly_activated=True)
                 return True
             # 如果是什么都没有，那就是可以开始挂卡了
@@ -250,13 +293,15 @@ class ScriptTask(KU, KekkaiActivationAssets):
                 logger.info('按当前配置选择卡片并核对收益')
                 self.screening_card(_config.card_type)
                 selection_verified = True
+        raise GameStuckError('结界挂卡流程超时，未能完成激活')
 
     def goto_cards(self):
         """
         寮结界,前往挂卡界面
         :return:
         """
-        while 1:
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline:
             self.screenshot()
 
             if self.appear(self.I_A_CHECK_CARD):
@@ -265,6 +310,8 @@ class ScriptTask(KU, KekkaiActivationAssets):
                 break
             if self.appear_then_click_multi_scale(self.I_SHI_CARD, interval=1):
                 continue
+        else:
+            raise GameStuckError('60 秒内未能进入结界卡页面')
         logger.info('已进入结界卡页面')
 
     def check_card_status(self, screenshot=False) -> bool:
@@ -290,7 +337,8 @@ class ScriptTask(KU, KekkaiActivationAssets):
         elif self.appear(self.I_A_ACTIVATE_YELLOW):
             return False
         logger.info('等待识别卡片的激活状态')
-        while 1:
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
             self.screenshot()
             if self.appear(self.I_A_INVITE, threshold=0.7):
                 return True
@@ -298,6 +346,7 @@ class ScriptTask(KU, KekkaiActivationAssets):
                 return False
             elif self.appear(self.I_A_ACTIVATE_GRAY):
                 return False
+        raise GameStuckError('30 秒内未能识别结界卡激活状态')
 
     def schedule_active_card(self, newly_activated):
         # 游戏已显示邀请按钮，此后即使 OCR 暂时失败也只应复查，不能再次激活。
@@ -322,7 +371,8 @@ class ScriptTask(KU, KekkaiActivationAssets):
             card_class = CardClass.FISH
             target_class = self.I_A_CARD_FISH
 
-        while 1:
+        open_deadline = time.monotonic() + 30
+        while time.monotonic() < open_deadline:
             self.screenshot()
             if self.appear(target_class):
                 time.sleep(0.3)
@@ -331,44 +381,36 @@ class ScriptTask(KU, KekkaiActivationAssets):
                     break
             if self.click(self.C_A_SELECT_CARD_LIST, interval=2.5):
                 continue
+        else:
+            raise GameStuckError(f'30 秒内未能展开卡片筛选菜单（{card_class}）')
         logger.info('出现卡片类型：{}'.format(card_class))
-        while 1:
+        pick_deadline = time.monotonic() + 30
+        while time.monotonic() < pick_deadline:
             self.screenshot()
             if not self.appear(target_class):
                 break
             if self.appear_then_click(target_class, interval=1):
                 continue
+        else:
+            raise GameStuckError(f'30 秒内未能选中卡片类型（{card_class}）')
         logger.info('已选卡片类型：{}'.format(card_class))
         time.sleep(0.8)
 
     @staticmethod
     def _parse_preview_hours(text: str):
-        m = re.search(r'(\d{1,2})\s*小时', text)
-        if m:
-            return int(m.group(1))
-        m = re.search(r'(\d{1,2}):\d{2}:\d{2}', text)
-        return int(m.group(1)) if m else None
+        return _plan_parse_preview_hours(text)
 
     @staticmethod
     def _parse_preview_exp(text: str):
-        m = re.search(r'经验\D{0,3}(\d{3,4})', text)
-        return int(m.group(1)) if m else None
+        return _plan_parse_preview_exp(text)
 
     @staticmethod
     def _duration_matches_star(delta: timedelta, target_star: int) -> bool:
-        if target_star == 6:
-            return delta >= timedelta(hours=25)
-        if target_star == 5:
-            return timedelta(hours=16) <= delta < timedelta(hours=25)
-        return True
+        return _plan_duration_matches_star(delta, target_star)
 
     @staticmethod
     def _exp_matches_star(exp: int, target_star: int) -> bool:
-        if target_star == 6:
-            return exp >= 2200
-        if target_star == 5:
-            return exp >= 1800
-        return True
+        return _plan_exp_matches_star(exp, target_star)
 
     def _card_type_params(self, active_type):
         con = self.config.kekkai_activation.activation_config
@@ -403,54 +445,84 @@ class ScriptTask(KU, KekkaiActivationAssets):
             self.push_notify(content='Unknown card rule')
             return
 
+        self._rejected_preview_cards = set()
         for single_type in plan:
             norm_type, kind, _, star_rule, order = self._card_type_params(single_type)
             star_plan = self._star_search_plan(star_rule)
             self._select_card_type_filter(norm_type)
 
             for idx, target_star in enumerate(star_plan):
-                selection, did_swipe = self._find_card_of_star(norm_type, target_star, order)
-                if selection is None:
-                    logger.info(f'{kind}页未找到 {target_star}★ 卡片')
-                    if idx + 1 < len(star_plan) and did_swipe:
-                        logger.info(f'重选{kind}筛选以回到列表顶部，继续查找 {star_plan[idx + 1]}★')
-                        self._select_card_type_filter(norm_type)
-                    continue
+                did_swipe_any = False
+                for _preview_try in range(3):
+                    selection, did_swipe = self._find_card_of_star(norm_type, target_star, order)
+                    did_swipe_any = did_swipe_any or did_swipe
+                    if selection is None:
+                        logger.info(f'{kind}页未找到 {target_star}★ 卡片')
+                        break
 
-                target, resource, rate, matched_star = selection
-                self.click(target)
-                deadline = time.monotonic() + 45
-                while time.monotonic() < deadline:
-                    self.screenshot()
-                    if not self.appear(self.I_A_ACTIVATE_YELLOW):
-                        continue
-                    from module.ocr.models import get_ocr_model
-                    detail = self.device.image[240:397, 668:1050]
-                    lines = get_ocr_model().detect_and_ocr(detail[:, :, ::-1].copy())
-                    text = ''.join(item.ocr_text.replace(' ', '') for item in lines)
-                    if not (kind in text and re.search(resource + r'\D{0,3}' + str(rate) + r'(?!\d)', text)):
-                        time.sleep(0.8)
-                        continue
-                    hours = self._parse_preview_hours(text)
-                    if hours is not None and hours >= 1:
-                        if not self._duration_matches_star(timedelta(hours=hours), matched_star):
-                            logger.warning(
-                                f'上卡预览总时长 {hours}小时 与目标 {matched_star}★ 不符，继续核对'
-                            )
+                    target, resource, rate, matched_star = selection
+                    card_sig = (
+                        str(getattr(norm_type, 'value', norm_type)),
+                        matched_star,
+                        rate,
+                        round(target.roi_front[1] / 24),
+                    )
+                    if card_sig in self._rejected_preview_cards:
+                        logger.warning(f'跳过已校验不符的候选卡：{matched_star}★{kind} {resource}+{rate}/H')
+                        break
+
+                    self.click(target)
+                    deadline = time.monotonic() + 45
+                    mismatch_count = 0
+                    rejected = False
+                    while time.monotonic() < deadline:
+                        self.screenshot()
+                        if not self.appear(self.I_A_ACTIVATE_YELLOW):
+                            continue
+                        from module.ocr.models import get_ocr_model
+                        detail = self.device.image[240:397, 668:1050]
+                        lines = get_ocr_model().detect_and_ocr(detail[:, :, ::-1].copy())
+                        text = ''.join(item.ocr_text.replace(' ', '') for item in lines)
+                        if not (kind in text and re.search(resource + r'\D{0,3}' + str(rate) + r'(?!\d)', text)):
                             time.sleep(0.8)
                             continue
-                    exp = self._parse_preview_exp(text)
-                    if exp is not None:
-                        if not self._exp_matches_star(exp, matched_star):
-                            logger.warning(
-                                f'上卡预览式神经验 +{exp}/h 与目标 {matched_star}★ 不符，继续核对'
-                            )
-                            time.sleep(0.8)
-                            continue
-                    suffix = f'，时长 {hours}小时' if hours else ''
-                    logger.info(f'上卡预览已核对：{matched_star}★{kind}，{resource}每小时 +{rate}{suffix}')
-                    return
-                raise GameStuckError('45 秒内未能确认所选卡片的预览，已停止激活')
+                        hours = self._parse_preview_hours(text)
+                        if hours is not None and hours >= 1:
+                            if not self._duration_matches_star(timedelta(hours=hours), matched_star):
+                                mismatch_count += 1
+                                logger.warning(
+                                    f'上卡预览总时长 {hours}小时 与目标 {matched_star}★ 不符（第 {mismatch_count} 次）'
+                                )
+                                if mismatch_count >= 2:
+                                    self._rejected_preview_cards.add(card_sig)
+                                    rejected = True
+                                    break
+                                time.sleep(0.8)
+                                continue
+                        exp = self._parse_preview_exp(text)
+                        if exp is not None:
+                            if not self._exp_matches_star(exp, matched_star):
+                                mismatch_count += 1
+                                logger.warning(
+                                    f'上卡预览式神经验 +{exp}/h 与目标 {matched_star}★ 不符（第 {mismatch_count} 次）'
+                                )
+                                if mismatch_count >= 2:
+                                    self._rejected_preview_cards.add(card_sig)
+                                    rejected = True
+                                    break
+                                time.sleep(0.8)
+                                continue
+                        suffix = f'，时长 {hours}小时' if hours else ''
+                        logger.info(f'上卡预览已核对：{matched_star}★{kind}，{resource}每小时 +{rate}{suffix}')
+                        return
+                    if rejected:
+                        logger.warning(f'候选卡 {matched_star}★{kind} {resource}+{rate}/H 连续预览不符，跳过并继续查找')
+                        continue
+                    raise GameStuckError('45 秒内未能确认所选卡片的预览，已停止激活')
+
+                if idx + 1 < len(star_plan) and did_swipe_any:
+                    logger.info(f'重选{kind}筛选以回到列表顶部，继续查找 {star_plan[idx + 1]}★')
+                    self._select_card_type_filter(norm_type)
 
         self._card_not_found()
 
@@ -529,12 +601,16 @@ class ScriptTask(KU, KekkaiActivationAssets):
         return max(eligible, key=lambda item: (item[1], -item[2].box[0][1]))
 
     def _make_card_click(self, result, check_card: str, rate: int, star: int):
-        box = result.box
-        x_min = self.O_CHECK_CARD_NUMBER.roi[0] + box[0][0]
-        y_min = self.O_CHECK_CARD_NUMBER.roi[1] + box[0][1]
-        width = box[1][0] - box[0][0]
-        height = box[2][1] - box[1][1]
-        roi = int(x_min), int(y_min), int(width), int(height)
+        bounds = box_bounds(getattr(result, 'box', None))
+        if bounds is not None:
+            left, top, right, bottom, _, _ = bounds
+        else:
+            left, top, right, bottom = 0.0, 0.0, 1.0, 1.0
+        x_min = self.O_CHECK_CARD_NUMBER.roi[0] + left
+        y_min = self.O_CHECK_CARD_NUMBER.roi[1] + top
+        width = max(1, int(round(right - left)))
+        height = max(1, int(round(bottom - top)))
+        roi = max(0, int(round(x_min))), max(0, int(round(y_min))), width, height
         target = RuleClick(roi_front=roi, roi_back=roi, name="tmpclick")
         logger.info(f"选择挂卡: {star}★ [{getattr(result, 'ocr_text', '')}] {roi}")
         return target, check_card, rate, star
@@ -587,6 +663,19 @@ class ScriptTask(KU, KekkaiActivationAssets):
             star_icons,
         )
         eligible = [item for item in paired if item[0] == target_star]
+        rejected = getattr(self, '_rejected_preview_cards', None)
+        if rejected:
+            roi_y = self.O_CHECK_CARD_NUMBER.roi[1]
+            type_key = str(getattr(single_type, 'value', single_type))
+            filtered = []
+            for item in eligible:
+                star, rate, res = item
+                bounds = box_bounds(getattr(res, 'box', None))
+                top = bounds[1] if bounds is not None else 0.0
+                sig = (type_key, star, rate, round((roi_y + top) / 24))
+                if sig not in rejected:
+                    filtered.append(item)
+            eligible = filtered
         all_stars = {item[0] for item in paired} | {icon[0] for icon in star_icons}
         logger.info(
             f"星级配对: {[f'{s}★{check_card}+{r}/H' for s, r, _ in paired]} "

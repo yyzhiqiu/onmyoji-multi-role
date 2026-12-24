@@ -110,7 +110,7 @@ class ScriptTask(GameUi, WeeklyTriflesAssets):
         # 保存次数，后续做了也会邮件返还福运御守
         self.goto_page(page_touch_fish)
         self.ui_click_until_smt_disappear(
-            random_click(ltrb=(True, False, False, False)), self.I_WT_LAST_SAVE
+            random_click(ltrb=(True, False, False, False)), self.I_WT_LAST_SAVE, timeout=15
         )
         sleep(0.5)  # 等待动画
         if self.appear(self.I_WT_SAVE_ALL):
@@ -119,15 +119,15 @@ class ScriptTask(GameUi, WeeklyTriflesAssets):
             cost_tickts = self.O_WT_SAVE_COST.ocr(self.device.image)
             logger.info(f"全部存储需要花费的福运御守数量：{cost_tickts}")
             not_save_flag = True
-            get_timer = Timer(7)
+            get_timer = Timer(15)
             get_timer.start()
             while 1:
                 self.screenshot()
                 if self.appear_then_click(self.I_WT_HAPPY_GET, interval=1):
                     continue
                 if cu_tickts >= cost_tickts and not_save_flag:
-                    self.appear_then_click(self.I_WT_SAVE_ALL, interval=1)
-                    not_save_flag = False
+                    if self.appear_then_click(self.I_WT_SAVE_ALL, interval=1):
+                        not_save_flag = False
                     continue
                 if self.appear_then_click(self.I_WT_TF_CONFIRM, interval=1):
                     continue
@@ -335,29 +335,39 @@ class ScriptTask(GameUi, WeeklyTriflesAssets):
 
         def exit_amulet():
             self.wait_until_appear(self.I_BM_CONFIRM, wait_time=3)
+            exit_timer = Timer(15).start()
             while 1:
                 self.screenshot()
                 if not self.appear(self.I_BM_CONFIRM):
                     break
-                else:
-                    self.appear_then_click(self.I_BM_CONFIRM, interval=1)
+                if exit_timer.reached():
+                    logger.warning('Exit broken amulet timeout')
+                    break
+                self.appear_then_click(self.I_BM_CONFIRM, interval=1)
             logger.info('Exit broken amulet')
 
         logger.hr('Broken amulet')
         self.goto_page(page_summon)
         self.screenshot()
         real_num = self.O_BA_AMOUNT_1.ocr(self.device.image)
-        if real_num <= 0:
+        if not isinstance(real_num, int) or real_num <= 0:
             logger.warning('No broken amulet')
             return
         logger.info(f'Broken amulet: {real_num}')
         count = 0
-        self.wait_until_appear(self.I_BM_ENTER)
+        if not self.wait_until_appear(self.I_BM_ENTER, wait_time=15):
+            logger.warning('Wait broken amulet enter button timeout')
+            return
         logger.info('Enter broken amulet')
+        loop_deadline = time.monotonic() + 180
         while count < dest_num:
+            if time.monotonic() >= loop_deadline:
+                logger.warning(f'Broken amulet overall timeout: Count[{count}]')
+                exit_amulet()
+                return
             self.screenshot()
             real_num = self.O_BA_AMOUNT_1.ocr(self.device.image)
-            if real_num <= 0:
+            if not isinstance(real_num, int) or real_num <= 0:
                 exit_amulet()
                 return
             if self.appear_then_click(
@@ -382,9 +392,17 @@ class ScriptTask(GameUi, WeeklyTriflesAssets):
                 # 既没有出现召唤破碎符咒也没有出现再次召唤, 则退出(一般不会出现这种情况, 只是为了异常处理)
                 exit_amulet()
                 return
-            x_10, _, _, _ = self.O_BA_TIMES.ocr(self.device.image, '10次')
-            x_50, _, _, _ = self.O_BA_TIMES.ocr(self.device.image, '50次')
-            self.I_BMT_CHECK.match(self.device.image)
+            rect_10 = self.O_BA_TIMES.ocr(self.device.image, '10次')
+            rect_50 = self.O_BA_TIMES.ocr(self.device.image, '50次')
+            valid_10 = isinstance(rect_10, (tuple, list)) and len(rect_10) >= 4 and tuple(rect_10[:4]) != (0, 0, 0, 0) and rect_10[0] > 0
+            valid_50 = isinstance(rect_50, (tuple, list)) and len(rect_50) >= 4 and tuple(rect_50[:4]) != (0, 0, 0, 0) and rect_50[0] > 0
+            check_matched = self.I_BMT_CHECK.match(self.device.image)
+            if not (valid_10 and valid_50 and check_matched):
+                logger.warning(f'Broken amulet times OCR miss: 10={rect_10}, 50={rect_50}, check={check_matched}')
+                count += 10
+                continue
+            x_10 = rect_10[0]
+            x_50 = rect_50[0]
             x_check, y_check, width_check, height_check = self.I_BMT_CHECK.roi_front
             selected_10 = min(abs(x_10 - x_check), abs(x_50 - x_check)) == abs(
                 x_10 - x_check
@@ -396,8 +414,8 @@ class ScriptTask(GameUi, WeeklyTriflesAssets):
             if count + 50 < dest_num and selected_10:
                 logger.hr('Switch to 50 amulet')
                 self.device.click(
-                    x=x_50 - width_check // 2,
-                    y=y_check + height_check // 2,
+                    x=max(0, int(x_50 - width_check // 2)),
+                    y=max(0, int(y_check + height_check // 2)),
                     control_name='Click_50',
                 )
                 self.device.click_record_clear()
@@ -405,8 +423,8 @@ class ScriptTask(GameUi, WeeklyTriflesAssets):
             if count + 50 >= dest_num and not selected_10:
                 logger.hr('Switch to 10 amulet')
                 self.device.click(
-                    x=x_10 - width_check // 2,
-                    y=y_check + height_check // 2,
+                    x=max(0, int(x_10 - width_check // 2)),
+                    y=max(0, int(y_check + height_check // 2)),
                     control_name='Click_10',
                 )
                 self.device.click_record_clear()

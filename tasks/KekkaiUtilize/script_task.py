@@ -1,7 +1,10 @@
 # This Python file uses the following encoding: utf-8
 # @author runhey
 # github https://github.com/runhey
+import importlib.util
+from pathlib import Path
 import re
+import sys
 import time
 from cached_property import cached_property
 from datetime import timedelta, datetime, timezone
@@ -11,6 +14,53 @@ from module.atom.image import RuleImage
 from module.atom.image_grid import ImageGrid
 from module.logger import logger
 from module.exception import FosterPreflightUnclear, GamePageUnknownError, GameStuckError, GameTooManyClickError, TaskEnd
+
+try:
+    from module.exception import CRITICAL_TASK_EXCEPTIONS
+except ImportError:
+    CRITICAL_TASK_EXCEPTIONS = (TaskEnd,)
+
+try:
+    from module.ocr.vision_ocr import box_bounds, clamp_roi, prepare_bgr_crop
+except ImportError:
+    _vo_spec = importlib.util.spec_from_file_location(
+        '_kekkai_utilize_vision_ocr',
+        Path(__file__).resolve().parents[2] / 'module' / 'ocr' / 'vision_ocr.py',
+    )
+    _vo_mod = importlib.util.module_from_spec(_vo_spec)
+    sys.modules[_vo_spec.name] = _vo_mod
+    _vo_spec.loader.exec_module(_vo_mod)
+    box_bounds = _vo_mod.box_bounds
+    clamp_roi = _vo_mod.clamp_roi
+    prepare_bgr_crop = _vo_mod.prepare_bgr_crop
+
+try:
+    from tasks.KekkaiUtilize.rules import (
+        MAX_RESOURCE_INDEX,
+        RESOURCE_PRESETS,
+        choose_foster_candidate as _choose_foster_candidate,
+        decide_optimal_resource,
+        is_taiko_first_rule,
+        order_targets as _order_targets_list,
+        parse_card_num_text,
+        should_early_stop,
+    )
+except ImportError:
+    _ru_spec = importlib.util.spec_from_file_location(
+        '_kekkai_utilize_rules_fallback',
+        Path(__file__).resolve().parent / 'rules.py',
+    )
+    _ru_mod = importlib.util.module_from_spec(_ru_spec)
+    sys.modules[_ru_spec.name] = _ru_mod
+    _ru_spec.loader.exec_module(_ru_mod)
+    MAX_RESOURCE_INDEX = _ru_mod.MAX_RESOURCE_INDEX
+    RESOURCE_PRESETS = _ru_mod.RESOURCE_PRESETS
+    _choose_foster_candidate = _ru_mod.choose_foster_candidate
+    decide_optimal_resource = _ru_mod.decide_optimal_resource
+    is_taiko_first_rule = _ru_mod.is_taiko_first_rule
+    _order_targets_list = _ru_mod.order_targets
+    parse_card_num_text = _ru_mod.parse_card_num_text
+    should_early_stop = _ru_mod.should_early_stop
 
 from tasks.GameUi.game_ui import GameUi
 from tasks.Utils.config_enum import ShikigamiClass
@@ -66,6 +116,10 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
     ap_max_num = 0
     jade_max_num = 0
 
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.excluded_friends = set()
+
     def run(self):
         self._register_unknown_closers()
         self._checkin_note = self.maybe_daily_checkin()
@@ -114,7 +168,7 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
         """
         try:
             return self._daily_checkin()
-        except TaskEnd:
+        except CRITICAL_TASK_EXCEPTIONS:
             raise
         except Exception as exc:
             logger.warning(f'每日签到未完成，继续寄养：{exc}')
@@ -134,10 +188,15 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
         try:
             from module.ocr.models import get_ocr_model
             self.screenshot()
-            words = get_ocr_model().detect_and_ocr(self.device.image)
+            bgr = prepare_bgr_crop(self.device.image, color='rgb')
+            if bgr is None:
+                return
+            words = get_ocr_model().detect_and_ocr(bgr)
             if any('点击任意位置继续' in v.ocr_text for v in words):
                 self.device.click(x=640, y=480, control_name='关闭庭院事务引导')
                 time.sleep(1)
+        except CRITICAL_TASK_EXCEPTIONS:
+            raise
         except Exception as exc:
             logger.warning(f'每日签到：引导气泡检查失败，继续：{exc}')
 
@@ -171,15 +230,18 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
 
     def _find_max_level_extract_cancel(self):
         """识别“您在结界中放置的式神已满级，请确认是否提取？”弹窗，返回「取消」按钮中心。"""
-        if self.device.image is None:
+        bgr = prepare_bgr_crop(getattr(self.device, 'image', None), color='rgb')
+        if bgr is None:
             return None
         try:
             from module.ocr.models import get_ocr_model
-            words = get_ocr_model().detect_and_ocr(self.device.image)
+            words = get_ocr_model().detect_and_ocr(bgr)
+        except CRITICAL_TASK_EXCEPTIONS:
+            raise
         except Exception as exc:
             logger.warning(f'每日签到：满级提取确认弹窗 OCR 检查失败：{exc}')
             return None
-        kept = [w for w in words if w.score >= 0.72]
+        kept = [w for w in words if getattr(w, 'score', 0) >= 0.72]
         joined = ''.join(w.ocr_text.replace(' ', '') for w in kept)
         if not (
             ('式神已满' in joined and '提取' in joined)
@@ -189,7 +251,10 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
             return None
         for w in kept:
             if w.ocr_text.replace(' ', '') == '取消':
-                cx, cy = w.box.mean(axis=0)
+                bounds = box_bounds(getattr(w, 'box', None))
+                if bounds is None:
+                    continue
+                _, _, _, _, cx, cy = bounds
                 if 350 <= cy <= 500:
                     return int(cx), int(cy)
         return None
@@ -214,28 +279,37 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
     def _find_modal_cancel_point(self, kept=None):
         """仅依据 OCR 明确识别的「取消/否」按钮定位顶层确认弹窗，避免 I_UI_CANCEL 模板误匹配万华牌纹理。"""
         if kept is None:
-            if self.device.image is None:
+            bgr = prepare_bgr_crop(getattr(self.device, 'image', None), color='rgb')
+            if bgr is None:
                 return None
             try:
                 from module.ocr.models import get_ocr_model
-                words = get_ocr_model().detect_and_ocr(self.device.image)
+                words = get_ocr_model().detect_and_ocr(bgr)
                 kept = [w for w in words if getattr(w, 'score', 0) >= 0.72]
+            except CRITICAL_TASK_EXCEPTIONS:
+                raise
             except Exception:
                 return None
         for w in kept:
             if w.ocr_text.replace(' ', '') in ('取消', '否'):
-                cx, cy = w.box.mean(axis=0)
+                bounds = box_bounds(getattr(w, 'box', None))
+                if bounds is None:
+                    continue
+                _, _, _, _, cx, cy = bounds
                 if 340 <= cy <= 550 and cx < 640:
                     return int(cx), int(cy)
         return None
 
     def _detect_expansion_or_wanhua(self):
         """单次 OCR 识别「扩展包下载」弹窗、「获得万华牌」顶层确认框（均优先点取消）或结算页（点右上角 X）。"""
-        if self.device.image is None:
+        bgr = prepare_bgr_crop(getattr(self.device, 'image', None), color='rgb')
+        if bgr is None:
             return None
         try:
             from module.ocr.models import get_ocr_model
-            words = get_ocr_model().detect_and_ocr(self.device.image)
+            words = get_ocr_model().detect_and_ocr(bgr)
+        except CRITICAL_TASK_EXCEPTIONS:
+            raise
         except Exception as exc:
             logger.warning(f'每日签到：扩展包/万华牌弹窗 OCR 检查失败：{exc}')
             return None
@@ -331,9 +405,14 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
         或“解签”。X 按钮模板认不出的那版面板就靠这个认。"""
         try:
             from module.ocr.models import get_ocr_model
-            words = get_ocr_model().detect_and_ocr(self.device.image)
-            joined = ''.join(w.ocr_text.replace(' ', '') for w in words if w.score >= 0.72)
+            bgr = prepare_bgr_crop(getattr(self.device, 'image', None), color='rgb')
+            if bgr is None:
+                return False
+            words = get_ocr_model().detect_and_ocr(bgr)
+            joined = ''.join(w.ocr_text.replace(' ', '') for w in words if getattr(w, 'score', 0) >= 0.72)
             return '点击空白处关闭' in joined or '解签' in joined
+        except CRITICAL_TASK_EXCEPTIONS:
+            raise
         except Exception:
             return False
 
@@ -406,6 +485,8 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
             if self.appear_then_click(DC_AFFAIRS_BACK):
                 time.sleep(1)
             self.goto_page(page_main)
+        except CRITICAL_TASK_EXCEPTIONS:
+            raise
         except Exception as exc:
             logger.warning(f'每日签到：关闭庭院事务面板失败：{exc}')
 
@@ -436,10 +517,20 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
         try:
             from module.ocr.models import get_ocr_model
             self.screenshot()
-            words = get_ocr_model().detect_and_ocr(self.device.image)
-            hits = [v.box.mean(axis=0) for v in words
-                    if v.box.mean(axis=0)[0] > 1120
-                    and ('一键' in v.ocr_text or '完成' in v.ocr_text)]
+            bgr = prepare_bgr_crop(getattr(self.device, 'image', None), color='rgb')
+            if bgr is None:
+                return False
+            words = get_ocr_model().detect_and_ocr(bgr)
+            hits = []
+            for v in words:
+                if '一键' not in v.ocr_text and '完成' not in v.ocr_text:
+                    continue
+                bounds = box_bounds(getattr(v, 'box', None))
+                if bounds is None:
+                    continue
+                _, _, _, _, cx, cy = bounds
+                if cx > 1120:
+                    hits.append((cx, cy))
             if not hits:
                 return False
             xs = [p[0] for p in hits]
@@ -448,6 +539,8 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
                               control_name='庭院事务一键完成')
             time.sleep(2)
             return True
+        except CRITICAL_TASK_EXCEPTIONS:
+            raise
         except Exception as exc:
             logger.warning(f'每日签到：一键完成查找失败，回退逐行领取：{exc}')
             return False
@@ -500,12 +593,14 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
             from module.ocr.models import get_ocr_model
             y1 = max(0, int(row_y) - 45)
             y2 = min(720, int(row_y) + 45)
-            crop = img[y1:y2, 900:1160]
-            if crop is None or getattr(crop, 'size', 0) == 0:
+            crop = prepare_bgr_crop(img, (900, y1, 1160, y2), color='rgb')
+            if crop is None:
                 return False
             words = get_ocr_model().detect_and_ocr(crop)
             joined = ''.join(w.ocr_text.replace(' ', '') for w in words if getattr(w, 'score', 0) >= 0.65)
             return any(k in joined for k in ('已完成', '已领取', '已签到')) and '未完成' not in joined
+        except CRITICAL_TASK_EXCEPTIONS:
+            raise
         except Exception:
             return False
 
@@ -526,86 +621,88 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
         if not self._wait_appear(DC_AFFAIRS_TITLE, timeout=10):
             logger.warning('每日签到：庭院事务面板未打开，跳过')
             return None
-        self._dismiss_affairs_guide()
-        # 3. 面板可能默认停在“特殊”页签，显式点“日常”再找行。
-        self.device.click(x=1155, y=180, control_name='庭院事务日常页签')
-        time.sleep(1.5)
-        # 4. 优先点右下角“一键完成”：改版后它会顺带领掉每日一签，不用再逐行找行；
-        #    同时会把面板里其他可完成的行（如每日首抽免费、宠物喂养）一起做了。
-        #    先记下签到行在不在、是否已显示“已完成”，点完行消失或变为“已完成”才算完成。
-        self.screenshot()
-        row_before = self.appear(DC_SIGN_ROW)
-        row_already_done = False
-        if row_before:
-            _, pre_y = DC_SIGN_ROW.coord()
-            if self._match_complete_button(pre_y) is None and self._sign_row_already_completed(pre_y):
-                row_already_done = True
-        if self._click_onekey_complete():
-            # 结界满级式神提取确认框、万华牌扩展包下载弹窗会直接压在列表上；先清理再等运签面板。
-            self._dismiss_max_level_extract_prompt()
-            self._dismiss_expansion_download_prompt()
-            # 运签面板可能在“一键完成”处理完一串奖励后才弹出；若此前已显示已完成则仅短暂探查。
-            slip_timeout = 3 if row_already_done else 15
-            slip_closed = self._close_fortune_slip(timeout=slip_timeout)
-            if not slip_closed:
-                self.screenshot()
-                if self.appear(DC_FORTUNE_CLOSE):
-                    logger.warning('每日签到：一键完成后运签面板关不掉，签到不认领')
-                    return None
+
+        aborting = False
+        try:
+            self._dismiss_affairs_guide()
+            # 3. 面板可能默认停在“特殊”页签，显式点“日常”再找行。
+            self.device.click(x=1155, y=180, control_name='庭院事务日常页签')
+            time.sleep(1.5)
+            # 4. 优先点右下角“一键完成”：改版后它会顺带领掉每日一签，不用再逐行找行；
+            #    同时会把面板里其他可完成的行（如每日首抽免费、宠物喂养）一起做了。
+            #    先记下签到行在不在、是否已显示“已完成”，点完行消失或变为“已完成”才算完成。
             self.screenshot()
-            row_after = self.appear(DC_SIGN_ROW)
-            after_done = not row_after
-            if row_after:
-                _, post_y = DC_SIGN_ROW.coord()
-                if self._match_complete_button(post_y) is None and (
-                    slip_closed or self._sign_row_already_completed(post_y)
-                ):
-                    after_done = True
-            if after_done:
+            row_before = self.appear(DC_SIGN_ROW)
+            row_already_done = False
+            if row_before:
+                _, pre_y = DC_SIGN_ROW.coord()
+                if self._match_complete_button(pre_y) is None and self._sign_row_already_completed(pre_y):
+                    row_already_done = True
+            if self._click_onekey_complete():
+                # 结界满级式神提取确认框、万华牌扩展包下载弹窗会直接压在列表上；先清理再等运签面板。
+                self._dismiss_max_level_extract_prompt()
+                self._dismiss_expansion_download_prompt()
+                # 运签面板可能在“一键完成”处理完一串奖励后才弹出；若此前已显示已完成则仅短暂探查。
+                slip_timeout = 3 if row_already_done else 15
+                slip_closed = self._close_fortune_slip(timeout=slip_timeout)
+                if not slip_closed:
+                    self.screenshot()
+                    if self.appear(DC_FORTUNE_CLOSE):
+                        logger.warning('每日签到：一键完成后运签面板关不掉，签到不认领')
+                        return None
+                self.screenshot()
+                row_after = self.appear(DC_SIGN_ROW)
+                after_done = not row_after
+                if row_after:
+                    _, post_y = DC_SIGN_ROW.coord()
+                    if self._match_complete_button(post_y) is None and (
+                        slip_closed or self._sign_row_already_completed(post_y)
+                    ):
+                        after_done = True
+                if after_done:
+                    self._mark_daily_checkin_done_today()
+                    if row_before and not row_already_done:
+                        logger.info('每日签到：一键完成已领取')
+                        return '每日签到已完成'
+                    logger.info('每日签到：一键完成已执行（今日签到此前已完成）')
+                    return None
+                logger.info('每日签到：一键完成后“每日一签”行还在，回退逐行领取')
+            # 5. 回退：找“每日一签”行，点同行的完成按钮。行不在或已盖“已完成”章就是已签到。
+            self.screenshot()
+            if not self.appear(DC_SIGN_ROW):
+                logger.info('每日签到：庭院事务里没有“每日一签”，可能已签到')
                 self._mark_daily_checkin_done_today()
-                self._close_affairs()
-                if row_before and not row_already_done:
-                    logger.info('每日签到：一键完成已领取')
-                    return '每日签到已完成'
-                logger.info('每日签到：一键完成已执行（今日签到此前已完成）')
                 return None
-            logger.info('每日签到：一键完成后“每日一签”行还在，回退逐行领取')
-        # 5. 回退：找“每日一签”行，点同行的完成按钮。行不在或已盖“已完成”章就是已签到。
-        self.screenshot()
-        if not self.appear(DC_SIGN_ROW):
-            logger.info('每日签到：庭院事务里没有“每日一签”，可能已签到')
+            row_x, row_y = DC_SIGN_ROW.coord()
+            button = self._match_complete_button(row_y)
+            if button is None:
+                if row_already_done or self._sign_row_already_completed(row_y):
+                    logger.info('每日签到：“每日一签”行显示已完成，记录今日已签到')
+                    self._mark_daily_checkin_done_today()
+                    return None
+                logger.warning('每日签到：未找到“每日一签”行的完成按钮')
+                return None
+            self.device.click(x=button[0], y=button[1], control_name='每日一签完成')
+            # 6. 运签面板弹出即已领取（无单独领取按钮），点右上角 X 关闭并复查。
+            if not self._close_fortune_slip(timeout=15):
+                logger.warning('每日签到：运签面板未出现或关不掉，签到结果未确认')
+                return None
+            # 7. 回到庭院事务，确认“每日一签”行已消失或已变为“已完成”。
+            self.screenshot()
+            if self.appear(DC_SIGN_ROW):
+                _, end_y = DC_SIGN_ROW.coord()
+                if self._match_complete_button(end_y) is not None or not self._sign_row_already_completed(end_y):
+                    logger.warning('每日签到：领取后“每日一签”行还在，结果未确认')
+                    return None
             self._mark_daily_checkin_done_today()
-            self._close_affairs()
-            return None
-        row_x, row_y = DC_SIGN_ROW.coord()
-        button = self._match_complete_button(row_y)
-        if button is None:
-            if row_already_done or self._sign_row_already_completed(row_y):
-                logger.info('每日签到：“每日一签”行显示已完成，记录今日已签到')
-                self._mark_daily_checkin_done_today()
+            logger.info('每日签到：已完成')
+            return '每日签到已完成'
+        except CRITICAL_TASK_EXCEPTIONS:
+            aborting = True
+            raise
+        finally:
+            if not aborting:
                 self._close_affairs()
-                return None
-            logger.warning('每日签到：未找到“每日一签”行的完成按钮')
-            self._close_affairs()
-            return None
-        self.device.click(x=button[0], y=button[1], control_name='每日一签完成')
-        # 6. 运签面板弹出即已领取（无单独领取按钮），点右上角 X 关闭并复查。
-        if not self._close_fortune_slip(timeout=15):
-            logger.warning('每日签到：运签面板未出现或关不掉，签到结果未确认')
-            self._close_affairs()
-            return None
-        # 7. 回到庭院事务，确认“每日一签”行已消失或已变为“已完成”。
-        self.screenshot()
-        if self.appear(DC_SIGN_ROW):
-            _, end_y = DC_SIGN_ROW.coord()
-            if self._match_complete_button(end_y) is not None or not self._sign_row_already_completed(end_y):
-                logger.warning('每日签到：领取后“每日一签”行还在，结果未确认')
-                self._close_affairs()
-                return None
-        self._mark_daily_checkin_done_today()
-        self._close_affairs()
-        logger.info('每日签到：已完成')
-        return '每日签到已完成'
 
     def recive_guild_ap_or_assets(self, max_tries: int = 3):
         conf = self.config.kekkai_utilize.utilize_config
@@ -744,7 +841,9 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
             if not page_own_growth.recognizer.evaluate(self):
                 continue
             # 去除图标边缘，避免识别器把背景当成倒计时的一部分。
-            image = self.device.image[y+2:y+h-1, x+4:x+w, ::-1].copy()
+            image = prepare_bgr_crop(self.device.image, (x + 4, y + 2, x + w, y + h - 1), color='rgb')
+            if image is None:
+                continue
             raw, confidence = get_ocr_model().ocr_single_line(image)
             value = self.parse_foster_countdown(raw) if confidence > .65 else None
             if value is None:
@@ -1026,40 +1125,18 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
     @cached_property
     def order_targets(self) -> ImageGrid:
         rule = self.config.kekkai_utilize.utilize_config.utilize_rule
-        if rule == UtilizeRule.DEFAULT:
-            return ImageGrid([self.I_U_FISH_6, self.I_U_TAIKO_6, self.I_U_FISH_5, self.I_U_TAIKO_5])
-        elif rule == getattr(UtilizeRule, 'TAIKO_FIRST', 'taiko_first'):
-            return ImageGrid([self.I_U_TAIKO_6, self.I_U_FISH_6, self.I_U_TAIKO_5, self.I_U_FISH_5])
-        elif rule == UtilizeRule.FISH:
-            return ImageGrid([self.I_U_FISH_6, self.I_U_FISH_5])
-        elif rule == UtilizeRule.TAIKO:
-            return ImageGrid([self.I_U_TAIKO_6, self.I_U_TAIKO_5])
-        else:
+        try:
+            items = _order_targets_list(
+                rule,
+                fish_6=self.I_U_FISH_6,
+                fish_5=self.I_U_FISH_5,
+                taiko_6=self.I_U_TAIKO_6,
+                taiko_5=self.I_U_TAIKO_5,
+            )
+        except ValueError:
             logger.error('未知的结界卡筛选规则')
-            raise ValueError('未知的结界卡筛选规则')
-
-    @cached_property
-    def order_cards(self) -> list[CardClass]:
-        rule = self.config.kekkai_utilize.utilize_config.utilize_rule
-        result = []
-        if rule == UtilizeRule.DEFAULT:
-            result = [CardClass.FISH6, CardClass.TAIKO6, CardClass.FISH5, CardClass.TAIKO5,
-                      CardClass.TAIKO4, CardClass.FISH4, CardClass.TAIKO3, CardClass.FISH3]
-        elif rule == getattr(UtilizeRule, 'TAIKO_FIRST', 'taiko_first'):
-            result = [CardClass.TAIKO6, CardClass.FISH6, CardClass.TAIKO5, CardClass.FISH5,
-                      CardClass.TAIKO4, CardClass.FISH4, CardClass.TAIKO3, CardClass.FISH3]
-        elif rule == UtilizeRule.FISH:
-            result = [CardClass.FISH6, CardClass.FISH5,
-                      CardClass.TAIKO6, CardClass.TAIKO5, CardClass.FISH4, CardClass.TAIKO4, CardClass.FISH3,
-                      CardClass.TAIKO3]
-        elif rule == UtilizeRule.TAIKO:
-            result = [CardClass.TAIKO6, CardClass.TAIKO5,
-                      CardClass.FISH6, CardClass.FISH5, CardClass.TAIKO4, CardClass.FISH4, CardClass.TAIKO3,
-                      CardClass.FISH3]
-        else:
-            logger.error('未知的结界卡筛选规则')
-            raise ValueError('未知的结界卡筛选规则')
-        return result
+            raise
+        return ImageGrid(items)
 
     def run_utilize(self, friend: SelectFriendList = SelectFriendList.SAME_SERVER,
                     shikigami_class: ShikigamiClass = ShikigamiClass.N,
@@ -1071,6 +1148,8 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
         :param rule:
         :return:
         """
+        if not isinstance(getattr(self, 'excluded_friends', None), set):
+            self.excluded_friends = set()
         logger.hr('开始蹭卡（好友寄养）')
         # 游戏保留列表滚动位置；每次扫描（包括换好友后）都通过切换标签回到开头。
         other = (SelectFriendList.DIFFERENT_SERVER if friend == SelectFriendList.SAME_SERVER
@@ -1178,8 +1257,15 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
     @staticmethod
     def _slot_is_empty(image, x, w):
         import cv2
-        body_gray = cv2.cvtColor(image[505:630, x:x+w], cv2.COLOR_BGR2GRAY)
-        card_edges = cv2.Canny(cv2.cvtColor(image[505:668, x:x+w], cv2.COLOR_BGR2GRAY), 50, 150)
+        shape = getattr(image, 'shape', None)
+        body_box = clamp_roi(shape, x, 505, x + w, 630)
+        edge_box = clamp_roi(shape, x, 505, x + w, 668)
+        if body_box is None or edge_box is None:
+            return False
+        bx1, by1, bx2, by2 = body_box
+        ex1, ey1, ex2, ey2 = edge_box
+        body_gray = cv2.cvtColor(image[by1:by2, bx1:bx2], cv2.COLOR_BGR2GRAY)
+        card_edges = cv2.Canny(cv2.cvtColor(image[ey1:ey2, ex1:ex2], cv2.COLOR_BGR2GRAY), 50, 150)
         return float((card_edges > 0).mean()) < 0.11 and float(body_gray.std()) < 28.0
 
     def foster_candidate_states(self):
@@ -1187,7 +1273,11 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
         import cv2
         import numpy as np
         maximum, frame, busy = self.foster_roster_templates
-        image = cv2.cvtColor(self.device.image, cv2.COLOR_RGB2BGR)
+        raw_img = getattr(self.device, 'image', None)
+        if raw_img is None or getattr(raw_img, 'shape', None) is None or len(raw_img.shape) != 3:
+            return {slot: 'unknown' for slot in range(1, 8)}
+        image = cv2.cvtColor(raw_img, cv2.COLOR_RGB2BGR)
+        img_shape = image.shape
         edges = cv2.Canny(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), 40, 110)
         yy, xx = np.indices(edges.shape)
         # 等级数字随式神变化，只比较菱形边框，随后确认内部确有白色等级文字。
@@ -1195,7 +1285,16 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
         states = {}
         for slot in range(1, 8):
             x, y, w, h = getattr(self, f'C_SHIKIGAMI_LEFT_{slot}').roi_front
-            level = image[474:534, x-24:x+58]
+            lvl_box = clamp_roi(img_shape, x - 24, 474, x + 58, 534)
+            if lvl_box is None:
+                states[slot] = 'unknown'
+                continue
+            lx1, ly1, lx2, ly2 = lvl_box
+            level = image[ly1:ly2, lx1:lx2]
+            if (level.shape[0] < maximum.shape[0] or level.shape[1] < maximum.shape[1]
+                    or level.shape[0] < edges.shape[0] or level.shape[1] < edges.shape[1]):
+                states[slot] = 'unknown'
+                continue
             max_score = float(cv2.matchTemplate(level, maximum, cv2.TM_CCOEFF_NORMED).max())
             if max_score >= .82:
                 states[slot] = 'max'
@@ -1205,15 +1304,20 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
                 edges, cv2.TM_CCORR_NORMED, mask=mask)
             found = np.nan_to_num(found, nan=0, posinf=0, neginf=0)
             _, score, _, pos = cv2.minMaxLoc(found)
-            cx, cy = x-24+pos[0]+19, 474+pos[1]+19
-            colour = cv2.cvtColor(image[cy-10:cy+10, cx-10:cx+10], cv2.COLOR_BGR2HSV)
+            cx, cy = lx1 + pos[0] + 19, ly1 + pos[1] + 19
+            col_box = clamp_roi(img_shape, cx - 10, cy - 10, cx + 10, cy + 10)
+            if col_box is None:
+                states[slot] = 'unknown'
+                continue
+            colour = cv2.cvtColor(image[col_box[1]:col_box[3], col_box[0]:col_box[2]], cv2.COLOR_BGR2HSV)
             white = int(((colour[:, :, 1] < 95) & (colour[:, :, 2] > 145)).sum())
+            dig_box = clamp_roi(img_shape, cx - 10, cy - 8, cx + 11, cy + 12)
             # 2026-11-25 角色丙现场帧：3 张 1 级 N 卡边框分 0.489–0.545、白像素 31，
             # 单字“1”笔画细，白像素本来就少；0.50/30 的门槛刚好卡住。放宽后仍由
             # 下面的 OCR 双读数一致把关，不会把非等级区域认成可用。
-            if score >= .45 and white < 20 and max_score >= .65:
+            if score >= .45 and white < 20 and max_score >= .65 and dig_box is not None:
                 from module.ocr.models import get_ocr_model
-                digits = image[cy-8:cy+12, cx-10:cx+11]
+                digits = image[dig_box[1]:dig_box[3], dig_box[0]:dig_box[2]]
                 model = get_ocr_model()
                 level_text, confidence = model.ocr_single_line(digits)
                 enlarged = cv2.resize(digits, None, fx=3, fy=3, interpolation=cv2.INTER_CUBIC)
@@ -1225,9 +1329,12 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
             if score < .45 or white < 20:
                 states[slot] = 'empty' if self._slot_is_empty(image, x, w) else 'unknown'
                 continue
+            if dig_box is None:
+                states[slot] = 'unknown'
+                continue
             # 边框受动画和压缩影响，不能仅凭边缘分数认定可用。读取框内真实等级。
             from module.ocr.models import get_ocr_model
-            digits = image[cy-8:cy+12, cx-10:cx+11]
+            digits = image[dig_box[1]:dig_box[3], dig_box[0]:dig_box[2]]
             model = get_ocr_model()
             level_text, confidence = model.ocr_single_line(digits)
             enlarged = cv2.resize(digits, None, fx=3, fy=3, interpolation=cv2.INTER_CUBIC)
@@ -1242,17 +1349,22 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
                     or not re.fullmatch(r'(?:[1-9]|[1-5][0-9])', level_text)):
                 states[slot] = 'unknown'
                 continue
-            centre = x + w//2
-            label = image[571:648, centre+1:centre+66]
+            centre = x + w // 2
+            lbl_box = clamp_roi(img_shape, centre + 1, 571, centre + 66, 648)
+            if lbl_box is None:
+                states[slot] = 'unknown'
+                continue
+            label = image[lbl_box[1]:lbl_box[3], lbl_box[0]:lbl_box[2]]
+            if label.shape[0] < busy.shape[0] or label.shape[1] < busy.shape[1]:
+                states[slot] = 'unknown'
+                continue
             states[slot] = ('busy' if cv2.matchTemplate(
                 label, busy, cv2.TM_CCOEFF_NORMED).max() > .78 else 'available')
         return states
 
     @staticmethod
     def choose_foster_candidate(preferred, states):
-        # 保留配置的首选位置；不可用时沿现有育成候选顺序选同稀有度式神。
-        order = list(range(preferred, 0, -1)) + list(range(7, preferred, -1))
-        return next((slot for slot in order if states.get(slot) == 'available'), None)
+        return _choose_foster_candidate(preferred, states)
 
     def defer_foster_no_candidate(self, reason):
         self.result_message = reason + '，已安排一天后复查'
@@ -1358,15 +1470,12 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
             raise GameStuckError(f'未能稳定识别 {shikigami_class.value} 卡候选等级，未选择式神')
         return bool(selected)
 
-    RESOURCE_PRESETS = {
-        '斗鱼': [151, 143, 134, 126, 101, 84],
-        '太鼓': [76, 76, 67, 67, 59, 50],
-    }
-    MAX_RESOURCE_INDEX = 99
+    RESOURCE_PRESETS = RESOURCE_PRESETS
+    MAX_RESOURCE_INDEX = MAX_RESOURCE_INDEX
 
     @staticmethod
     def _is_taiko_first_rule(rule) -> bool:
-        return rule == getattr(UtilizeRule, 'TAIKO_FIRST', 'taiko_first') or str(getattr(rule, 'value', rule)) == 'taiko_first'
+        return is_taiko_first_rule(rule)
 
     def _current_utilize_rule(self):
         cfg = getattr(getattr(getattr(self, 'config', None), 'kekkai_utilize', None), 'utilize_config', None)
@@ -1375,70 +1484,47 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
     @classmethod
     def _pick_optimal_resource(cls, rule, ap_max: int, jade_max: int):
         """按收益档位选出最佳结界卡；同档位时依规则偏好决定斗鱼或太鼓优先。"""
-        def get_resource_index(resource_name, current_value, preset_values):
-            if current_value <= 0:
-                return cls.MAX_RESOURCE_INDEX
-            for idx, val in enumerate(preset_values):
-                if current_value >= val:
-                    logger.info(f'📊 {resource_name}区间匹配: {current_value} ≥ {val} (档位{idx})')
-                    return idx
-            logger.warning(f'⚠️ {resource_name}值[{current_value}]低于所有预设')
-            return cls.MAX_RESOURCE_INDEX
-
-        ap_index = get_resource_index('斗鱼', ap_max, cls.RESOURCE_PRESETS['斗鱼'])
-        jade_index = get_resource_index('太鼓', jade_max, cls.RESOURCE_PRESETS['太鼓'])
-        if ap_index == cls.MAX_RESOURCE_INDEX and jade_index == cls.MAX_RESOURCE_INDEX:
-            return None
-        if cls._is_taiko_first_rule(rule):
-            return ('太鼓', jade_max) if jade_index <= ap_index else ('斗鱼', ap_max)
-        return ('斗鱼', ap_max) if ap_index <= jade_index else ('太鼓', jade_max)
+        return decide_optimal_resource(rule, ap_max, jade_max, log=logger)
 
     @classmethod
     def _should_early_stop(cls, rule, card_type: str, card_value: int, current_max: int) -> bool:
         """同档优先太鼓时遇到 151 斗鱼不提前截断，继续寻找可能存在的 76 太鼓。"""
-        if card_value < current_max:
-            return False
-        if cls._is_taiko_first_rule(rule):
-            return card_type == '太鼓'
-        return True
+        return should_early_stop(rule, card_type, card_value, current_max)
 
     def _select_optimal_resource_card(self):
         """整合后的智能选卡主逻辑（无嵌套函数版）"""
         rule = self._current_utilize_rule()
+        self.screenshot()
 
-        while True:
-            self.screenshot()
-
-            # 第一阶段：初始记录获取
-            if self.ap_max_num == 0 and self.jade_max_num == 0:
-                logger.hr('第一阶段：初始记录获取', 2)
-                if self._current_select_best():
-                    logger.info(f'已识别最高档候选卡，准备进入好友结界')
-                    self.ap_max_num, self.jade_max_num = 0, 0
-                    return True
-                logger.info(f'📝 记录最佳值 | 斗鱼:{self.ap_max_num} 太鼓:{self.jade_max_num}')
-                return False
-
-            logger.hr('第二阶段：资源优先级判断', 2)
-            picked = self._pick_optimal_resource(rule, self.ap_max_num, self.jade_max_num)
-            if picked is None:
-                logger.warning('🔄 斗鱼和太鼓均低于预设，重置初始记录')
-                self.ap_max_num, self.jade_max_num = 0, 0
-                return False
-
-            res_type, target = picked
-            logger.info(f'⚖️ 选择{res_type}卡 | 目标: {target}')
-
-            # 第三阶段：执行选卡操作
-            logger.hr('第三阶段：执行选卡操作', 2)
-            if self._current_select_best(res_type, target, selected_card=True):
-                logger.info(f'✅ {res_type}卡确认成功，重置状态')
+        # 第一阶段：初始记录获取
+        if self.ap_max_num == 0 and self.jade_max_num == 0:
+            logger.hr('第一阶段：初始记录获取', 2)
+            if self._current_select_best():
+                logger.info(f'已识别最高档候选卡，准备进入好友结界')
                 self.ap_max_num, self.jade_max_num = 0, 0
                 return True
-            else:
-                logger.warning(f'❌ {res_type}卡确认失败，重置状态')
-                self.ap_max_num, self.jade_max_num = 0, 0
-                return False
+            logger.info(f'📝 记录最佳值 | 斗鱼:{self.ap_max_num} 太鼓:{self.jade_max_num}')
+            return False
+
+        logger.hr('第二阶段：资源优先级判断', 2)
+        picked = self._pick_optimal_resource(rule, self.ap_max_num, self.jade_max_num)
+        if picked is None:
+            logger.warning('🔄 斗鱼和太鼓均低于预设，重置初始记录')
+            self.ap_max_num, self.jade_max_num = 0, 0
+            return False
+
+        res_type, target = picked
+        logger.info(f'⚖️ 选择{res_type}卡 | 目标: {target}')
+
+        # 第三阶段：执行选卡操作
+        logger.hr('第三阶段：执行选卡操作', 2)
+        if self._current_select_best(res_type, target, selected_card=True):
+            logger.info(f'✅ {res_type}卡确认成功，重置状态')
+            self.ap_max_num, self.jade_max_num = 0, 0
+            return True
+        logger.warning(f'❌ {res_type}卡确认失败，重置状态')
+        self.ap_max_num, self.jade_max_num = 0, 0
+        return False
 
     def _current_select_best(self, best_card_type=None, best_card_num=0, selected_card=False):
         """结界卡选择核心逻辑（集成版）
@@ -1451,6 +1537,8 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
         :param selected_card:  是否处于确认选择模式
         :return: 找到符合条件返回True，否则None
         """
+        if not isinstance(getattr(self, 'excluded_friends', None), set):
+            self.excluded_friends = set()
         # ============== 配置常量 ==============#
         RESOURCE_CONFIG = {
             '斗鱼': {'max': 151, 'record_attr': 'ap_max_num'},
@@ -1502,11 +1590,15 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
                 import numpy as np
                 self.screenshot()
                 y = int(area[1] + area[3] / 2)
-                avatar = self.device.image[max(0,y-16):y+16,244:274]
-                grey = cv2.resize(cv2.cvtColor(avatar, cv2.COLOR_RGB2GRAY),(8,8))
-                self.candidate_friend = np.packbits(grey > grey.mean()).tobytes()
-                if self.candidate_friend in self.excluded_friends:
-                    continue
+                av_box = clamp_roi(getattr(self.device.image, 'shape', None), 244, y - 16, 274, y + 16)
+                if av_box is not None:
+                    avatar = self.device.image[av_box[1]:av_box[3], av_box[0]:av_box[2]]
+                    grey = cv2.resize(cv2.cvtColor(avatar, cv2.COLOR_RGB2GRAY), (8, 8))
+                    self.candidate_friend = np.packbits(grey > grey.mean()).tobytes()
+                    if self.candidate_friend in self.excluded_friends:
+                        continue
+                else:
+                    self.candidate_friend = None
                 # 设置点击区域并获取结界卡详情
                 self.C_SELECT_CARD.roi_front = area
                 self.click(self.C_SELECT_CARD)
@@ -1571,33 +1663,13 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
         self.screenshot()
         # OCR识别
         raw_text = self.O_CARD_NUM.ocr(self.device.image)
-        # logger.info(f'OCR原始结果: {raw_text}')
-
-        # 判断结界卡类型
-        if any(c in raw_text for c in ['体', 'カ', '力']):
-            card_type = '斗鱼'
-        elif any(c in raw_text for c in ['勾', '玉']):
-            card_type = '太鼓'
-        else:
+        card_type, value = parse_card_num_text(raw_text)
+        if card_type == 'unknown':
             logger.warning(f'结界卡类型识别失败，原始内容: {raw_text}')
-            # self.push_notify(content=f'结界卡类型识别失败: {raw_text}')
-            return 'unknown', 0  # 未知类型返回0
-
-        # 提取纯数字部分（兼容带+号的情况，如+100）
-        cleaned = re.sub(r'[^\d+]', '', raw_text)  # 保留数字和加号
-        match = re.search(r'\d+', cleaned)  # 匹配连续数字
-
-        try:
-            value = int(match.group()) if match else 0
-        except ValueError:
-            logger.warning(f'数值转换异常，清理后文本: {cleaned}')
-            value = 0
-
+            return 'unknown', 0
         if value <= 0:
             self.push_notify(content=f'数值异常: {raw_text} -> 解析值: {value}')
             return card_type, 0
-
-        # logger.info(f'识别成功: 卡类型: {card_type}, 数值: {value}')
         return card_type, value
 
     def back_guild(self):

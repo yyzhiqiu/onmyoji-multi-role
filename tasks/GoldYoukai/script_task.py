@@ -1,6 +1,7 @@
 # This Python file uses the following encoding: utf-8
 # @author runhey
 # github https://github.com/runhey
+import time
 from cached_property import cached_property
 
 from module.exception import TaskEnd
@@ -43,9 +44,16 @@ class ScriptTask(GameUi, GeneralBattle, GeneralRoom, GeneralInvite, SwitchSoul, 
             self.close_buff()
         count = 0
         create_fails = 0
-        while count < 2:
+        attempts = 0
+        while count < 2 and attempts < 6:
+            attempts += 1
             self.goto_page(page_team)
-            self.check_zones('金币妖怪')
+            if not self.check_zones('金币妖怪'):
+                create_fails += 1
+                logger.warning('Failed to select GoldYoukai zone')
+                if create_fails >= 3:
+                    self.gold_exit(con)
+                continue
             # 开始
             if not self.create_room():
                 self.gold_exit(con)
@@ -60,10 +68,12 @@ class ScriptTask(GameUi, GeneralBattle, GeneralRoom, GeneralInvite, SwitchSoul, 
             wait_timer.start()
             enter_timer = Timer(15).start()
             settle_timer = None
+            teammate_frames = 0
+            fire_cooldown = Timer(5)
             while 1:
                 self.screenshot()
 
-                if not self.is_in_room():
+                if not self.is_in_room(is_screenshot=False):
                     if enter_timer.reached() or wait_timer.reached():
                         logger.warning('Failed to enter GoldYoukai room in time')
                         create_fails += 1
@@ -74,22 +84,49 @@ class ScriptTask(GameUi, GeneralBattle, GeneralRoom, GeneralInvite, SwitchSoul, 
                 if settle_timer is None:
                     settle_timer = Timer(2.5).start()
                 if wait_timer.reached():
-                    # 超过时间依然挑战
+                    if self.appear(self.I_ADD_5_1):
+                        logger.warning('Wait for too long with no teammates in GoldYoukai room, exiting room')
+                        self.exit_room()
+                        create_fails += 1
+                        if create_fails >= 3:
+                            self.gold_exit(con)
+                        break
                     logger.warning('Wait for too long and start the challenge')
-                    self.click_fire()
-                    count += 1
-                    self.run_general_battle()
+                    if self._try_click_fire(max_clicks=2):
+                        count += 1
+                        self.run_general_battle()
+                    else:
+                        self.exit_room()
                     break
-                if settle_timer.reached() and not self.appear(self.I_ADD_5_1):
+                if not settle_timer.reached():
+                    continue
+                if self.appear(self.I_ADD_5_1):
+                    teammate_frames = 0
+                    continue
+                teammate_frames += 1
+                if teammate_frames >= 2 and (not fire_cooldown.started() or fire_cooldown.reached()):
                     # 有人进来了，可以进行挑战
                     logger.info('There is someone in the room and start the challenge')
-                    self.click_fire()
-                    count += 1
-                    self.run_general_battle()
-                    break
+                    if self._try_click_fire(max_clicks=2):
+                        count += 1
+                        self.run_general_battle()
+                        break
+                    teammate_frames = 0
+                    fire_cooldown.reset()
         # 退出 (要么是在组队界面要么是在庭院)
         self.gold_exit(con)
 
+    def _try_click_fire(self, max_clicks: int = 2) -> bool:
+        clicks = 0
+        check_timer = Timer(4.5).start()
+        while not check_timer.reached():
+            self.screenshot()
+            if not self.is_in_room(is_screenshot=False):
+                return True
+            if clicks < max_clicks and self.appear_then_click(self.I_FIRE, interval=1.5, threshold=0.7):
+                clicks += 1
+                continue
+        return not self.is_in_room(is_screenshot=False)
 
     def battle_wait(self, random_click_swipt_enable: bool) -> bool:
         # 重写
@@ -97,7 +134,8 @@ class ScriptTask(GameUi, GeneralBattle, GeneralRoom, GeneralInvite, SwitchSoul, 
         self.device.click_record_clear()
         # 战斗过程 随机点击和滑动 防封
         logger.info("Start battle process")
-        while 1:
+        deadline = time.monotonic() + 600
+        while time.monotonic() < deadline:
             self.screenshot()
             if self.appear_then_click(self.I_PREPARE_HIGHLIGHT, interval=1):
                 logger.info('click prepare')
@@ -114,6 +152,8 @@ class ScriptTask(GameUi, GeneralBattle, GeneralRoom, GeneralInvite, SwitchSoul, 
                 logger.warning('False battle')
                 self.ui_click_until_disappear(self.I_FALSE)
                 return False
+        logger.warning('GoldYoukai battle_wait timeout (10m)')
+        return False
 
     def gold_exit(self, con):
         self.goto_page(page_main)

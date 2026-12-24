@@ -27,24 +27,28 @@ class Consignment(Buy, MallNavbar):
         if not con.buy_sale_ticket:
             logger.info('Consignment buy_sale_ticket is not enable')
             return
-        self._enter_consignment()
+        if self._enter_consignment() is False:
+            logger.warning('Enter consignment timeout')
+            return
         # 等待页面加载
         time.sleep(0.5)
         self.screenshot()
         # 进入寄售屋兑换页面
-        self.ui_click(self.I_CON_ENTER, self.I_CON_ENTER_CHECK)
+        if not self.ui_click(self.I_CON_ENTER, self.I_CON_ENTER_CHECK, timeout=15):
+            logger.warning('Enter consignment exchange page timeout')
+            return
         #检查勾玉是否足够
         if not self.mall_check_money_legacy(1, 100):
             logger.warning('Consignment money is not enough')
             return
         remain_number = self.O_CON_NUMBER.ocr(self.device.image)
-        if remain_number == 0:
-            logger.warning('Consignment number is 0')
+        if not isinstance(remain_number, int) or remain_number <= 0:
+            logger.warning(f'Consignment number is invalid or 0: {remain_number}')
             return
         if remain_number == 10:
             self.buy_more(self.I_CON_TICKET)
         else:
-            self.buy_one(self.I_CON_TICKET, remain_number)
+            self.buy_more(self.I_CON_TICKET, remain_number)
         logger.info('Consignment buy_sale_ticket is success')
 
 

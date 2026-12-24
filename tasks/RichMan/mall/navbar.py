@@ -15,74 +15,80 @@ from tasks.RichMan.assets import RichManAssets
 
 class MallNavbar(GameUi, RichManAssets):
 
-    def _enter_consignment(self):
+    def _enter_consignment(self) -> bool:
         """
         进入寄售屋
         :return:
         """
-        self.ui_click(self.I_MALL_CONSIGNMENT, self.I_MALL_CONSIGNMENT_CHECK)
+        return bool(self.ui_click(self.I_MALL_CONSIGNMENT, self.I_MALL_CONSIGNMENT_CHECK, timeout=15))
 
-    def _enter_scales(self):
+    def _enter_scales(self) -> bool:
         """
         进入密卷屋 蛇皮
         :return:
         """
-        self.ui_click(self.I_MALL_SCCALES, self.I_MALL_SCCALES_CHECK)
+        return bool(self.ui_click(self.I_MALL_SCCALES, self.I_MALL_SCCALES_CHECK, timeout=15))
 
-    def _enter_bondlings(self):
+    def _enter_bondlings(self) -> bool:
         """
         进入契灵
         :return:
         """
-        self._enter_scales()
-        self.ui_click(self.I_MALL_BONDLINGS_SURE, self.I_MALL_BONDLINGS_ON)
+        if not self._enter_scales():
+            return False
+        return bool(self.ui_click(self.I_MALL_BONDLINGS_SURE, self.I_MALL_BONDLINGS_ON, timeout=15))
 
-    def _enter_sundry(self):
+    def _enter_sundry(self) -> bool:
         """
         进入杂货铺
         :return:
         """
-        self.ui_click(self.I_MALL_SUNDRY, self.I_MALL_SUNDRY_CHECK, timeout=15)
+        return bool(self.ui_click(self.I_MALL_SUNDRY, self.I_MALL_SUNDRY_CHECK, timeout=15))
 
-    def _enter_special(self):
+    def _enter_special(self) -> bool:
         """
         进入特殊
         :return:
         """
-        self._enter_sundry()
-        self.ui_click(self.I_SIDE_SURE_SPECIAL, self.I_SIDE_CHECK_SPECIAL, timeout=15)
+        if not self._enter_sundry():
+            return False
+        return bool(self.ui_click(self.I_SIDE_SURE_SPECIAL, self.I_SIDE_CHECK_SPECIAL, timeout=15))
 
-    def _enter_honor(self):
+    def _enter_honor(self) -> bool:
         """
         进入荣誉 屋
         :return:
         """
-        self._enter_sundry()
-        self.ui_click(self.I_SIDE_SUER_HONOR, self.I_SIDE_CHECK_HONOR, timeout=15)
+        if not self._enter_sundry():
+            return False
+        return bool(self.ui_click(self.I_SIDE_SUER_HONOR, self.I_SIDE_CHECK_HONOR, timeout=15))
 
-    def _enter_friendship(self):
+    def _enter_friendship(self) -> bool:
         """
         友情点
         :return:
         """
-        self._enter_sundry()
-        self.ui_click(self.I_SIDE_SURE_FRIENDS, self.I_SIDE_CHECK_FRIENDS, timeout=15)
+        if not self._enter_sundry():
+            return False
+        return bool(self.ui_click(self.I_SIDE_SURE_FRIENDS, self.I_SIDE_CHECK_FRIENDS, timeout=15))
 
-    def _enter_medal(self):
+    def _enter_medal(self) -> bool:
         """
         勋章
         :return:
         """
-        self._enter_sundry()
-        self.ui_click(self.I_SIDE_SURE_MEDAL, self.I_SIDE_CHECK_MEDAL, interval=3, timeout=15)
+        if not self._enter_sundry():
+            return False
+        return bool(self.ui_click(self.I_SIDE_SURE_MEDAL, self.I_SIDE_CHECK_MEDAL, interval=3, timeout=15))
 
-    def _enter_charisma(self):
+    def _enter_charisma(self) -> bool:
         """
         魅力
         :return:
         """
-        self._enter_sundry()
-        self.ui_click(self.I_SIDE_SURE_CHARISMA, self.I_SIDE_CHECK_CHARISMA, timeout=15)
+        if not self._enter_sundry():
+            return False
+        return bool(self.ui_click(self.I_SIDE_SURE_CHARISMA, self.I_SIDE_CHECK_CHARISMA, timeout=15))
 
     def resolve_mall_resource_ocr(self, icon_asset, fallback_ocr=None):
         """定位商城顶部货币图标构造动态 OCR，失败时回退到固定位置 OCR。"""

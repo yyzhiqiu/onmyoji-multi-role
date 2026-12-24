@@ -9,6 +9,10 @@ from pathlib import Path
 
 from module.logger import logger
 from module.exception import GameStuckError, GameTooManyClickError, TaskEnd
+try:
+    from module.exception import CRITICAL_TASK_EXCEPTIONS
+except ImportError:
+    CRITICAL_TASK_EXCEPTIONS = (TaskEnd,)
 from tasks.Delegation.reward_screen import result_buttons, dialogue_text, raw_dialogue_ocr
 from module.base.timer import Timer
 
@@ -112,6 +116,7 @@ class ScriptTask(GameUi, DelegationAssets):
         if before is None:
             before = self._list_names()
         self.device.swipe_adb((1020, 550), (1020, 220), duration=0.8)
+        time.sleep(0.35)
         self.screenshot()
         return before != self._list_names()
 
@@ -122,6 +127,7 @@ class ScriptTask(GameUi, DelegationAssets):
             if before is None:
                 before = self._list_names()
             self.device.swipe_adb((1020, 220), (1020, 550), duration=0.8)
+            time.sleep(0.35)
             self.screenshot()
             if before == self._list_names():
                 return
@@ -150,6 +156,8 @@ class ScriptTask(GameUi, DelegationAssets):
             return False
         deadline = Timer(55).start()
         waiting_for_team = False
+        confirm_retries = 0
+        next_confirm_retry = 0.0
         next_card_click = 0.0
         while True:
             self.screenshot()
@@ -167,12 +175,20 @@ class ScriptTask(GameUi, DelegationAssets):
                 self.goto_page(page_delegation, skip_first_screenshot=False, timeout=65)
                 return False
             if waiting_for_team:
+                now = time.monotonic()
+                if confirm_retries < 2 and now >= next_confirm_retry and self.appear(self.I_D_CONFIRM):
+                    self.click(self.I_D_CONFIRM)
+                    confirm_retries += 1
+                    next_confirm_retry = now + 3.0
+                    logger.info(f'委派「{name}」重试点击「委派式神」（第 {confirm_retries}/2 次）')
                 continue
             if self.appear_then_click(self.I_D_SKIP, interval=0.8):
                 continue
             if self.appear_then_click(self.I_D_CONFIRM, interval=0.8):
-                # 选人页单独计时，同一确认画面停留时不重复点击或续期。
+                # 选人页单独计时，同一确认画面停留时不续期，但允许对吞掉的点击重试最多 2 次。
                 waiting_for_team = True
+                confirm_retries = 0
+                next_confirm_retry = time.monotonic() + 3.0
                 deadline = Timer(35).start()
                 logger.info(f'委派「{name}」已点「委派式神」，开始等待选人页（35 秒）')
                 continue
@@ -326,6 +342,8 @@ class ScriptTask(GameUi, DelegationAssets):
                 logger.warning(f'委派奖励复查时画面长时间无可识别变化，本轮已处理 {claimed} 项，继续派新委派')
                 try:
                     self.goto_page(page_delegation)
+                except CRITICAL_TASK_EXCEPTIONS:
+                    raise
                 except Exception as err:
                     logger.warning(f'卡住后返回委派列表失败：{err}')
                 return claimed

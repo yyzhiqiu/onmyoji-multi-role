@@ -89,6 +89,7 @@ from cached_property import cached_property
 
 from module.logger import logger
 from module.base.timer import Timer
+from module.exception import GameStuckError
 from module.atom.click import RuleClickExclude
 from module.atom.image import RuleImage
 from module.base.utils import get_color, color_similar
@@ -695,34 +696,37 @@ class battle_wait_strategy:
         return self
 
     def __call__(self, func: Callable[P, T]) -> Callable[P, T]:
-        # 跨任务重置配置和策略，但是不重置状态
-        battle_wait_strategy.battle_wait_plan = self._battle_wait_plan
+        decorator_plan = self._battle_wait_plan
 
         @wraps(func)
         def inner(owner, *args: P.args, **kwargs: P.kwargs) -> T:
+            previous_plan = battle_wait_strategy.battle_wait_plan
+            base_plan = previous_plan if previous_plan is not None else decorator_plan
             # 兼容性处理
-            #-----------------------------------------------------------------------
+            # -----------------------------------------------------------------------
             if kwargs:
-                override_kwargs = {}
-                override_args = list()
+                override_args = []
                 for key, value in kwargs.items():
                     if key == 'random_click_swipt_enable' and value:
-                        override_kwargs['randomclick'] = 'default'
                         override_args.append('randomclick_default')
-                current_plan = copy.deepcopy(battle_wait_strategy.battle_wait_plan)
-                current_plan = current_plan.override(*override_args)
+                current_plan = copy.deepcopy(base_plan)
+                if override_args:
+                    current_plan = current_plan.override(*override_args)
             else:
-                current_plan = battle_wait_strategy.battle_wait_plan
+                current_plan = copy.deepcopy(base_plan)
             # -----------------------------------------------------------------------
-            # kwargs.setdefault(
-            #     'battle_wait_plan',
-            #     self.battle_wait_plan,
-            # )
-            options = battle_wait_options.options or None
-            runtime.reset_per_battle()
-            runtime.update_options(options, plan=current_plan)
-            return func(owner, battle_wait_plan=current_plan, options=options) \
-                if options else func(owner, battle_wait_plan=current_plan)
+            battle_wait_strategy.battle_wait_plan = current_plan
+            try:
+                options = (
+                    battle_wait_options.options
+                    if isinstance(battle_wait_options.options, dict) and battle_wait_options.options
+                    else {event: cls() for event, cls in _OPTION_CLASSES.items()}
+                )
+                runtime.reset_per_battle()
+                runtime.update_options(options, plan=current_plan)
+                return func(owner, battle_wait_plan=current_plan, options=options)
+            finally:
+                battle_wait_strategy.battle_wait_plan = previous_plan
 
         return inner
 
@@ -740,6 +744,7 @@ class battle_wait_options:
              task.battle_wait()
     """
     options: dict = {event: cls() for event, cls in _OPTION_CLASSES.items()}
+    _with_stack: list[dict] = []
 
     def __init__(self, *arg, **kwargs):
         self._scope = 'decorator'
@@ -748,12 +753,17 @@ class battle_wait_options:
     def __enter__(self):
         self._scope = 'temporary'
         self._prev = type(self).options
-        merged = deepcopy(self._prev) or {}
-        merged.update(self._overrides)
+        merged = deepcopy(self._prev) if isinstance(self._prev, dict) else {
+            event: cls() for event, cls in _OPTION_CLASSES.items()
+        }
+        merged.update(deepcopy(self._overrides))
         type(self).options = merged
+        type(self)._with_stack.append(self._overrides)
         return self
 
     def __exit__(self, *exc):
+        if type(self)._with_stack:
+            type(self)._with_stack.pop()
         type(self).options = self._prev
         return False
 
@@ -770,16 +780,22 @@ class battle_wait_options:
         return self.__str__()
 
     def __call__(self, func: Callable[P, T]) -> Callable[P, T]:
-        # 装饰器 = 永久覆盖（任务级）; 调用结束后还原，避免跨任务污染
-        self._options_saved = type(self).options
+        decorator_overrides = self._overrides
 
         @wraps(func)
         def inner(owner, *args: P.args, **kwargs: P.kwargs) -> T:
-            type(self).options = deepcopy(self._overrides)
+            prev = type(self).options
+            merged = deepcopy(prev) if isinstance(prev, dict) else {
+                event: cls() for event, cls in _OPTION_CLASSES.items()
+            }
+            merged.update(deepcopy(decorator_overrides))
+            for with_overrides in type(self)._with_stack:
+                merged.update(deepcopy(with_overrides))
+            type(self).options = merged
             try:
                 return func(owner, *args, **kwargs)
             finally:
-                type(self).options = self._options_saved
+                type(self).options = prev
 
         return inner
 
@@ -885,8 +901,9 @@ class runtime:
 
     @classmethod
     def hook2event(cls, func_name: str) -> str:
-        # '_bw_success_soul'    -> 'success'（strategy 名里带下划线也能正确切出事件名）
-        return func_name[len('_bw_'):].rsplit('_', 1)[0]
+        # '_bw_success_soul' / '_bw_success_my_custom' -> 'success'
+        body = func_name[len('_bw_'):] if func_name.startswith('_bw_') else func_name
+        return body.split('_', 1)[0]
 
     @classmethod
     def event2hook(cls, event_name: str, strategy_name: str) -> str:
@@ -912,7 +929,7 @@ class runtime:
         """
         cls._ensure_pub_default()
         if not isinstance(options, dict):
-            raise
+            raise ValueError(f'battle_wait options must be a dict, got {type(options)!r}')
         cls.pub_ctx.options = options
         if plan is not None:
             for hook in [plan.function_setup_name] + plan.sequence_function_names():
@@ -928,9 +945,10 @@ class runtime:
 
     @classmethod
     def hook_enabled(cls) -> set:
+        cls._ensure_pub_default()
         _hook_enabled = cls.pub_ctx.per_battle.hook_enabled
         if not _hook_enabled:
-            raise
+            raise RuntimeError('battle_wait hook_enabled set is empty')
         return _hook_enabled
 
     @classmethod
@@ -1122,14 +1140,16 @@ class BattleWait(BaseTask, GeneralBattleAssets):
         state: PerBattleCompletion = pri.per_battle
         options: OptionCompletionDefault = pri.options
         if not isinstance(state, PerBattleCompletion) or not isinstance(options, OptionCompletionDefault):
-            raise
+            raise ValueError(
+                f'Invalid completion context: state={type(state)!r}, options={type(options)!r}'
+            )
         if options.check_imgs is None:
             pub.per_task.count += 1
             # self.current_count += 1  # 兼容旧的计数
             return HookSignal.DONE
         # 如果需要进一步确认
         if not isinstance(options.check_imgs, list):
-            raise
+            raise ValueError(f'completion.check_imgs must be a list or None, got {type(options.check_imgs)!r}')
         appears = [self.appear(check) for check in options.check_imgs]
         if any(appears):
             pub.per_task.count += 1
@@ -1143,7 +1163,7 @@ class BattleWait(BaseTask, GeneralBattleAssets):
             logger.info('Fallback timer expired')
             return HookSignal.DONE
         if not isinstance(state.fallback_timer, Timer):
-            raise
+            raise RuntimeError(f'completion fallback_timer must be Timer, got {type(state.fallback_timer)!r}')
         if not state.fallback_timer.reached():
             return HookSignal.CONTINUE
         state.fallback_timer.reset()
@@ -1167,7 +1187,9 @@ class BattleWait(BaseTask, GeneralBattleAssets):
         state: PerBattleSuccess = pri.per_battle
         options: OptionSuccessDefault = pri.options
         if not isinstance(state, PerBattleSuccess) or not isinstance(options, OptionSuccessDefault):
-            raise
+            raise ValueError(
+                f'Invalid success context: state={type(state)!r}, options={type(options)!r}'
+            )
         if state.click_stage_1 is None:
             state.click_stage_1 = PerBattleSuccess.reward_exclude_click(self, pri.options.excludes_1, name='reward_exclude_click_1')
         if state.click_stage_2 is None:
@@ -1218,15 +1240,15 @@ class BattleWait(BaseTask, GeneralBattleAssets):
                     enable=('completion',),
                     disable=tuple(['success', 'failure']),
                 )
-            if timer.reached_and_reset():
-                logger.warning('battle')
+            if timer.reached():
+                logger.warning('Battle success reward dismiss timeout')
                 break
         return HookSignal.CONTINUE
 
     def _bw_failure_default(self, pub: PublicContext, pri: PrivateContext) -> HookSignal:
         if self.appear(self.I_FALSE, threshold=0.8):
             logger.warning('False battle')
-            self.ui_click_until_disappear(self.I_FALSE)
+            self.ui_click_until_disappear(self.I_FALSE, timeout=20)
             pub.per_battle.success = BattleResult.FAILURE
             return runtime.hook_enabled_update(
                 enable=('completion', ),
@@ -1294,6 +1316,7 @@ class BattleWait(BaseTask, GeneralBattleAssets):
             return HookSignal.CONTINUE
         logger.info("Preset is enable")
         # 点击预设按钮
+        open_timer = Timer(15).start()
         while 1:
             self.screenshot()
             if self.appear(self.I_PRESET_ENSURE):
@@ -1301,6 +1324,10 @@ class BattleWait(BaseTask, GeneralBattleAssets):
             # 首个队伍没有满足5个式神，未出现预设按钮的情况下跳出循环
             if self.appear(self.I_PRESENT_LESS_THAN_5):
                 break
+            if open_timer.reached():
+                logger.warning("Open preset panel timeout, skipping preset")
+                state.done = True
+                return runtime.hook_enabled_update(enable=(), disable=('preset',))
             if self.appear_then_click(self.I_PRESET, threshold=0.8, interval=1):
                 continue
             if self.appear_then_click(self.I_PRESET_WIT_NUMBER, threshold=0.8, interval=1):
@@ -1331,14 +1358,18 @@ class BattleWait(BaseTask, GeneralBattleAssets):
             return color_3
 
         # 选择预设组
-        tmp = self.__getattribute__("C_PRESET_GROUP_" + str(pri_options.preset_group))
+        tmp = getattr(self, "C_PRESET_GROUP_" + str(pri_options.preset_group), None)
         if tmp is None:
             tmp = self.C_PRESET_GROUP_1
         color_size = [self.C_PRESET_GROUP_1.roi_back[2],
                       self.C_PRESET_GROUP_1.roi_back[3]]
         unselected_color = (224.9, 208.3, 187.4)
+        group_timer = Timer(10).start()
         while True:
             self.screenshot()
+            if group_timer.reached():
+                logger.warning("Select preset group timeout")
+                break
             color_tmp = get_color(self.device.image,
                                   (tmp.roi_back[0], tmp.roi_back[1], tmp.roi_back[0] + color_size[0],
                                    tmp.roi_back[1] + color_size[1]))
@@ -1350,13 +1381,17 @@ class BattleWait(BaseTask, GeneralBattleAssets):
 
         # 选择预设的队伍
         time.sleep(0.5)
-        tmp = self.__getattribute__("C_PRESET_TEAM_" + str(pri_options.preset_team))
+        tmp = getattr(self, "C_PRESET_TEAM_" + str(pri_options.preset_team), None)
         if tmp is None:
             tmp = self.C_PRESET_TEAM_1
         color_size = [5, 5]
         unselected_color = (216.8, 185.0, 146.8)
+        team_timer = Timer(10).start()
         while True:
             self.screenshot()
+            if team_timer.reached():
+                logger.warning("Select preset team timeout")
+                break
             color_tmp = get_color(self.device.image,
                                   (tmp.roi_back[0], tmp.roi_back[1], tmp.roi_back[0] + color_size[0],
                                    tmp.roi_back[1] + color_size[1]))
@@ -1374,6 +1409,7 @@ class BattleWait(BaseTask, GeneralBattleAssets):
             self.screenshot()
             if click_timer.reached():
                 logger.warning("Switch preset failure")
+                break
             if not self.appear(self.I_PRESET_ENSURE):
                 break
             if self.appear_then_click(self.I_PRESET_ENSURE, threshold=0.8, interval=1):
@@ -1400,9 +1436,13 @@ class BattleWait(BaseTask, GeneralBattleAssets):
             )
 
         # 等待那个准备的消失
+        prep_timer = Timer(15).start()
         while 1:
             self.screenshot()
             if not self.appear(self.I_PREPARE_HIGHLIGHT):
+                break
+            if prep_timer.reached():
+                logger.warning("Green mark wait prepare disappear timeout")
                 break
 
         if pri_options.green_mark_type == GreenMarkEnum.NAME:
@@ -1472,12 +1512,15 @@ class BattleWait(BaseTask, GeneralBattleAssets):
                 case GreenMarkType.GREEN_MAIN:
                     x, y = self.C_GREEN_MAIN.coord()
                     logger.info("Green main")
+                case _:
+                    logger.warning(f"Unknown green_mark option: {pri_options.green_mark!r}")
 
-            # 判断有无坐标的偏移
-            self.appear_then_click(self.I_LOCAL)
-            time.sleep(0.3)
-            # 点击绿标
-            self.device.click(x, y)
+            if x is not None and y is not None:
+                # 判断有无坐标的偏移
+                self.appear_then_click(self.I_LOCAL)
+                time.sleep(0.3)
+                # 点击绿标
+                self.device.click(x, y)
         state.done = True
         self.refresh_long_time()
         return runtime.hook_enabled_update(
@@ -1561,8 +1604,8 @@ class BattleWait(BaseTask, GeneralBattleAssets):
                     enable=('completion',),
                     disable=tuple(['success', 'failure']),
                 )
-            if timer.reached_and_reset():
-                logger.warning('battle ')
+            if timer.reached():
+                logger.warning('Battle soul reward dismiss timeout')
                 break
         return HookSignal.CONTINUE
 
@@ -1616,8 +1659,8 @@ class BattleWait(BaseTask, GeneralBattleAssets):
                     disable=tuple(['success', 'failure']),
                 )
 
-            if timer.reached_and_reset():
-                logger.warning('battle ')
+            if timer.reached():
+                logger.warning('Battle activity reward dismiss timeout')
                 break
         return HookSignal.CONTINUE
 
@@ -1658,10 +1701,20 @@ class BattleWait(BaseTask, GeneralBattleAssets):
             enable=(),
             disable=('setup',),
         )
-        handlers = [getattr(self, func_name, None) for func_name in battle_wait_plan.sequence_function_names()]
+        handlers = []
+        for func_name in battle_wait_plan.sequence_function_names():
+            handler = getattr(self, func_name, None)
+            if handler is None:
+                logger.warning(f'Missing battle_wait handler {func_name!r}, skipping')
+                continue
+            handlers.append(handler)
         self.setup_hook(handlers=handlers)
 
+        battle_timeout = kwargs.get('timeout', 1800)
+        deadline = time.monotonic() + float(battle_timeout) if battle_timeout is not None else None
         while True:
+            if deadline is not None and time.monotonic() >= deadline:
+                raise GameStuckError(f'Battle wait timed out after {battle_timeout}s')
             self.screenshot()
             hook_enabled = runtime.hook_enabled()
             # self.state_show()

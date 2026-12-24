@@ -24,10 +24,12 @@ class GeneralRoom(BaseTask, GeneralRoomAssets):
         :return:
         """
         logger.info('Create room')
+        self.screenshot()
         if not self.appear(self.I_CREATE_ROOM):
             logger.warning('No create room button')
             return False
         click_number = 0
+        deadline = time.monotonic() + 25
         while 1:
             self.screenshot()
             # 必须先判断创建弹窗是否已弹出：弹窗外变暗的「创建队伍」按钮仍能匹配，
@@ -36,7 +38,7 @@ class GeneralRoom(BaseTask, GeneralRoomAssets):
                 return True
             if self.appear(self.I_CREATE_ENSURE_2):
                 return True
-            if click_number > 3:
+            if click_number > 3 or time.monotonic() >= deadline:
                 logger.warning('Create room button do not take effect')
                 logger.warning('The most possible reason is that there are not challenge tickets')
                 return False
@@ -50,12 +52,16 @@ class GeneralRoom(BaseTask, GeneralRoomAssets):
         :return:
         """
         logger.info('Ensure private')
+        deadline = time.monotonic() + 20
         while 1:
             self.screenshot()
             if self.appear(self.I_ENSURE_PRIVATE):
                 return True
             if self.appear(self.I_ENSURE_PRIVATE_2):
                 return True
+            if time.monotonic() >= deadline:
+                logger.warning('Ensure private timeout: create room dialog not visible')
+                return False
             if self.appear_then_click(self.I_ENSURE_PRIVATE_FALSE, interval=1):
                 continue
             if self.appear_then_click(self.I_ENSURE_PRIVATE_FALSE_2, interval=1):
@@ -88,6 +94,10 @@ class GeneralRoom(BaseTask, GeneralRoomAssets):
         :return:
         """
         logger.info('Create ensure')
+        self.screenshot()
+        if getattr(self.device, 'image', None) is None:
+            logger.warning('No screenshot image for create ensure')
+            return False
         appear1 = self.I_CREATE_ENSURE.match(self.device.image)
         appear2 = self.I_CREATE_ENSURE_2.match(self.device.image)
         target = None
@@ -115,14 +125,20 @@ class GeneralRoom(BaseTask, GeneralRoomAssets):
         在组队界面 退出组队的界面， 返回到庭院或者是你一开始进入的入口
         :return:
         """
+        self.screenshot()
         if self.appear(self.I_CHECK_TEAM):
             logger.info('Exit team ui')
+            deadline = time.monotonic() + 20
             while 1:
                 self.screenshot()
                 if not self.appear(self.I_CHECK_TEAM):
                     return True
+                if time.monotonic() >= deadline:
+                    logger.warning('Exit team ui timeout')
+                    return False
                 if self.appear_then_click(self.I_GR_BACK_YELLOW, interval=0.5):
                     continue
+        return False
 
     def check_zones(self, name: str) -> bool:
         """
@@ -138,6 +154,7 @@ class GeneralRoom(BaseTask, GeneralRoomAssets):
         self.O_GR_ZONES_NAME.keyword = name
         click_timer = Timer(1.1)
         click_timer.start()
+        deadline = time.monotonic() + 20
         while 1:
             self.screenshot()
 
@@ -152,6 +169,9 @@ class GeneralRoom(BaseTask, GeneralRoomAssets):
                 break
             if name == '经验妖怪' and '经验' in text_ocr:
                 break
+            if time.monotonic() >= deadline:
+                logger.warning(f'Check zones [{name}] timeout')
+                return False
             if click_timer.reached():
                 click_timer.reset()
                 self.device.click(x=pos[0] + randint(-5, 5), y=pos[1] + randint(-5, 5))

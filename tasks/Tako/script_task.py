@@ -1,6 +1,7 @@
 # This Python file uses the following encoding: utf-8
 # @author runhey
 # github https://github.com/runhey
+import time as _time
 from time import sleep
 from datetime import time, datetime, timedelta
 
@@ -45,11 +46,10 @@ class ScriptTask(GameUi, GeneralBattle, GeneralRoom, GeneralInvite, SwitchSoul):
 
         # 进入
         self.goto_page(page_team)
-        if 5 <= self.start_time.weekday() <= 6:
-            # 周末
-            self.check_zones('喷怒的石距')
-        else:
-            self.check_zones('石距')
+        zone_name = '喷怒的石距' if 5 <= self.start_time.weekday() <= 6 else '石距'
+        if not self.check_zones(zone_name):
+            logger.warning(f'Failed to select zone {zone_name}, exit Tako')
+            self.exit_task()
         if not self.create_room():
             self.exit_task()
         if not self.ensure_public() or not self.create_ensure():
@@ -64,7 +64,7 @@ class ScriptTask(GameUi, GeneralBattle, GeneralRoom, GeneralInvite, SwitchSoul):
         while 1:
             self.screenshot()
 
-            if not self.is_in_room():
+            if not self.is_in_room(is_screenshot=False):
                 if enter_timer.reached() or wait_timer.reached():
                     logger.warning('Failed to enter Tako room in time, exit')
                     break
@@ -129,18 +129,21 @@ class ScriptTask(GameUi, GeneralBattle, GeneralRoom, GeneralInvite, SwitchSoul):
 
     def battle_wait(self, random_click_swipt_enable: bool) -> bool:
         # 重写
+        from tasks.GameUi.courtyard_hud import courtyard_controls
         self.device.stuck_record_add('BATTLE_STATUS_S')
         self.device.click_record_clear()
         # 战斗过程 随机点击和滑动 防封
         logger.info("Start battle process")
-        while 1:
+        battle_deadline = _time.monotonic() + 900
+        while _time.monotonic() < battle_deadline:
             self.screenshot()
             if self.appear(self.I_WIN) or self.appear(self.I_REWARD):
                 logger.info('Win battle')
                 self.ui_click_until_disappear(self.I_WIN)
-                while 1:
+                reward_deadline = _time.monotonic() + 30
+                while _time.monotonic() < reward_deadline:
                     self.screenshot()
-                    if self.appear(self.I_CHECK_MAIN) or self.appear(self.I_CHECK_TEAM):
+                    if self.appear(self.I_CHECK_MAIN) or courtyard_controls(self) or self.appear(self.I_CHECK_TEAM):
                         break
                     if self.click(self.C_REWARD_2, interval=2):
                         continue
@@ -150,6 +153,8 @@ class ScriptTask(GameUi, GeneralBattle, GeneralRoom, GeneralInvite, SwitchSoul):
                 logger.warning('False battle')
                 self.ui_click_until_disappear(self.I_FALSE)
                 return False
+        logger.warning('Tako battle_wait timeout (15m)')
+        return False
 
 if __name__ == '__main__':
     from module.config.config import Config

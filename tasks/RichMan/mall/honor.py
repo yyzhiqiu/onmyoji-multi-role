@@ -21,7 +21,9 @@ class Honor(Special):
         if not con.enable:
             logger.info('Honor is not enable')
             return
-        self._enter_honor()
+        if self._enter_honor() is False:
+            logger.warning('Enter honor shop timeout')
+            return
         notes = getattr(self, '_richman_notes', None)
         bought = 0
 
@@ -29,8 +31,9 @@ class Honor(Special):
         mystery_bought, black_bought = False, False
         max_swipes = 8
         swipe_count = 0
-        
-        while 1:
+        loop_deadline = time.monotonic() + 60
+
+        while time.monotonic() < loop_deadline:
             self.screenshot()
             if not mystery_bought and con.mystery_amulet and self.appear(self.I_HONOR_BLUE):
                 if self._honor_mystery_amulet(con.mystery_amulet):
@@ -53,10 +56,9 @@ class Honor(Special):
             if self.appear(self.I_SP_SWIPE_CHECK):
                 break
 
-            # 向下滑动寻找商品（BaseTask.swipe 返回 None，必须无条件计数和等待）
-            self.swipe(self.S_SP_DOWN, interval=2)
-            swipe_count += 1
-            time.sleep(1.2)
+            if self.swipe(self.S_SP_DOWN, interval=2):
+                swipe_count += 1
+                time.sleep(1.2)
         if notes is not None:
             notes.append(f'荣誉买{bought}项' if bought else '荣誉已巡检')
 

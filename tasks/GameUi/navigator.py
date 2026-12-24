@@ -66,6 +66,7 @@ class GameUi(BaseTask, GameUiAssets):
         # 当前任务的导航 session，持有页面快照和运行期状态。
         self.navigator = NavigatorSession(task_category=self._infer_task_category())
         self.navigator.bootstrap(PageRegistry.all())
+        self._unknown_checks_done: set[str] = set()
 
     def _infer_task_category(self) -> str:
         """根据当前任务模块路径推断任务分类。
@@ -721,36 +722,55 @@ class GameUi(BaseTask, GameUiAssets):
             raise GameNotRunningError('Client dropped back to login')
 
         logger.warning("Try switch to a supported page")
+        history = self.navigator.unknown_close_history
+        oscillating_pair: set[str] = set()
+        if (
+            len(history) >= 4
+            and history[-4] == history[-2]
+            and history[-3] == history[-1]
+            and history[-2] != history[-1]
+            and history[-1] != "None"
+            and history[-2] != "None"
+        ):
+            oscillating_pair = {history[-2], history[-1]}
+            logger.warning(f"Unknown closer 2-cycle oscillation detected: {history[-4:]}")
+
         for action in [*self.navigator.local_unknown_closers, *self.DEFAULT_UNKNOWN_CLOSERS]:
             action_name = self._action_name(action)
-            # 若最后3次执行的都是该动作，则跳过该动作尝试其他动作
-            if len(self.navigator.unknown_close_history) >= 3 and \
-                    self.navigator.unknown_close_history[-3:] == [action_name] * 3:
+            # 若最后3次执行的都是该动作，或处于 A->B->A->B 双向震荡，则跳过该动作尝试其他动作
+            if len(history) >= 3 and history[-3:] == [action_name] * 3:
+                continue
+            if action_name in oscillating_pair:
                 continue
             if self._execute_action(action, interval=1.5, skip_first_screenshot=False):
                 self._record_unknown_close_event(f"{action_name}")
+                checks_done = getattr(self, "_unknown_checks_done", None)
+                if isinstance(checks_done, set):
+                    checks_done.clear()
                 # 关掉未知界面后等待页面变化, 防止多次识别到未知界面
                 time.sleep(random.randrange(8, 16, 1) / 10)
                 return True
         self._record_unknown_close_event(f"None")
 
-        @run_once
-        def app_check():
+        checks_done = getattr(self, "_unknown_checks_done", None)
+        if not isinstance(checks_done, set):
+            checks_done = set()
+            self._unknown_checks_done = checks_done
+
+        if "app_check" not in checks_done:
+            checks_done.add("app_check")
             if not self.device.app_is_running():
                 raise GameNotRunningError("Game not running")
 
-        @run_once
-        def minicap_check():
+        if "minicap_check" not in checks_done:
+            checks_done.add("minicap_check")
             if self.config.script.device.control_method == "uiautomator2":
                 self.device.uninstall_minicap()
 
-        @run_once
-        def rotation_check():
+        if "rotation_check" not in checks_done:
+            checks_done.add("rotation_check")
             self.device.get_orientation()
 
-        app_check()
-        minicap_check()
-        rotation_check()
         return False
 
     def _finalize_arrival(self, destination: Page, confirm_wait: float, start_time: float) -> bool:
@@ -796,9 +816,13 @@ class GameUi(BaseTask, GameUiAssets):
         destination = self.navigator.resolve_page(destination) or self.navigator.add_page(destination)
         logger.hr(f"UI goto {destination}")
         start_time = time.time()
+        max_total_timeout = max(timeout * 3, 180)
+        hard_deadline = time.monotonic() + max_total_timeout
         progress_timer = Timer(timeout).start()
+        self._unknown_checks_done = set()
         last_progress_signature: tuple[str, str] | None = None
         last_detected_page_key: str | None = None
+        recent_pages: list[str] = []
         repeated_failure_transition_key: str | None = None
         repeated_failure_count = 0
         last_repeated_failure_close_result: str | None = None
@@ -808,7 +832,26 @@ class GameUi(BaseTask, GameUiAssets):
             repeated_failure_transition_key = None
             repeated_failure_count = 0
 
+        def is_page_oscillating() -> bool:
+            return (
+                len(recent_pages) >= 4
+                and recent_pages[-4] == recent_pages[-2]
+                and recent_pages[-3] == recent_pages[-1]
+                and recent_pages[-2] != recent_pages[-1]
+            )
+
         while True:
+            if time.monotonic() >= hard_deadline:
+                logger.warning(f"Navigation reached hard deadline ({max_total_timeout}s)")
+                self._log_navigation_timeout(
+                    destination,
+                    last_path_signature=last_progress_signature,
+                    repeated_failure_transition_key=repeated_failure_transition_key,
+                    repeated_failure_count=repeated_failure_count,
+                    last_repeated_failure_close_result=last_repeated_failure_close_result,
+                )
+                raise GamePageUnknownError(f"Cannot goto page[{destination}]")
+
             current = self._refresh_current_page(destination, skip_first_screenshot)
             skip_first_screenshot = False
 
@@ -831,7 +874,26 @@ class GameUi(BaseTask, GameUiAssets):
 
             if current.key != last_detected_page_key:
                 self._run_enter_success_hooks_if_needed(current)
-                progress_timer.reset()
+                recent_pages.append(current.key)
+                recent_pages = recent_pages[-8:]
+                oscillating = is_page_oscillating()
+                if oscillating:
+                    logger.warning(f"Page navigation 2-cycle oscillation detected: {recent_pages[-4:]}")
+                    if (
+                        len(recent_pages) >= 6
+                        and recent_pages[-6] == recent_pages[-4] == recent_pages[-2]
+                        and recent_pages[-5] == recent_pages[-3] == recent_pages[-1]
+                    ):
+                        self._log_navigation_timeout(
+                            destination,
+                            last_path_signature=last_progress_signature,
+                            repeated_failure_transition_key=repeated_failure_transition_key,
+                            repeated_failure_count=repeated_failure_count,
+                            last_repeated_failure_close_result=last_repeated_failure_close_result,
+                        )
+                        raise GamePageUnknownError(f"Cannot goto page[{destination}]")
+                else:
+                    progress_timer.reset()
                 last_detected_page_key = current.key
                 reset_repeated_transition_failures()
 
@@ -857,7 +919,7 @@ class GameUi(BaseTask, GameUiAssets):
                 continue
 
             path_signature = (current.key, " -> ".join(transition.key for transition in path))
-            if path_signature != last_progress_signature:
+            if path_signature != last_progress_signature and not is_page_oscillating():
                 progress_timer.reset()
                 last_progress_signature = path_signature
             logger.info(f"Current page: {current}. Following path:")
@@ -874,13 +936,17 @@ class GameUi(BaseTask, GameUiAssets):
                         repeated_failure_count = 1
                     if repeated_failure_count % self.REPEATED_TRANSITION_FAILURE_THRESHOLD == 0:
                         close_success = self.close_unknown_pages(skip_first_screenshot=False)
+                        last_repeated_failure_close_result = f"{transition.key}: {close_success}"
                         logger.warning(f"Transition {transition.key} repeated failure close result: {close_success}")
                         if close_success:
                             progress_timer.reset()
                             last_progress_signature = ("close_unknown_after_repeated_failure", transition.key)
                             reset_repeated_transition_failures()
                     break
-                progress_timer.reset()
+                recent_pages.append(transition.destination.key)
+                recent_pages = recent_pages[-8:]
+                if not is_page_oscillating():
+                    progress_timer.reset()
                 last_detected_page_key = transition.destination.key
                 last_repeated_failure_close_result = None
                 reset_repeated_transition_failures()
