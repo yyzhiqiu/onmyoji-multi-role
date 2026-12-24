@@ -1,0 +1,149 @@
+export const I18N_KEY = "oas-i18n-zh-v5";
+export const I18N_TTL_MS = 30 * 60 * 1000;
+
+export const RV_FALLBACK_I18N = {
+  utilize_enable: "启用蹭卡",
+  error_repeated: "多次出错关闭模拟器",
+  thirteen_switch: "十三层御魂切换",
+  demon_tsuchigumo_enable: "土蜘蛛",
+  demon_gashadokuro_enable: "荒骷髅",
+  demon_namazu_enable: "地震鲶",
+  demon_shinkirou_enable: "蜃气楼",
+  demon_oboroguruma_enable: "胧车",
+  demon_nightly_aramitama_enable: "夜荒魂",
+  box_buy_amulet: "逢魔宝箱购买符咒",
+  best_demon_tsuchigumo_enable: "极·土蜘蛛",
+  best_demon_gashadokuro_enable: "极·荒骷髅",
+  best_demon_namazu_enable: "极·地震鲶",
+  best_demon_shinkirou_enable: "极·蜃气楼",
+  MATERIAL: "素材（达摩）",
+  choose: "指定位置",
+  green_main: "阴阳师",
+  green_left1: "左一",
+  green_left2: "左二",
+  green_left3: "左三",
+  green_left4: "左四",
+  green_left5: "左五",
+  taiko_first: "高收益优先（同档优先太鼓）",
+  kaiko: "仅限太鼓（5~6★）",
+  fish: "仅限斗鱼（5~6★）",
+  same_server: "仅同区好友",
+  different_server: "仅跨区好友",
+  same_then_cross: "先同区，无卡再跨区",
+  utilize_rule_help: "按斗鱼体力 / 太鼓勾玉实际数值分档比较：76太鼓与151斗鱼同为满档（均高于134/143斗鱼），67太鼓高于126斗鱼。同档优先斗鱼/太鼓默认先斗鱼或先太鼓；仅限太鼓/斗鱼则完全跳过另一种卡。",
+  select_friend_list_help: "选择只看同区、仅看跨区，或先同区无合适卡后再查跨区。",
+  card_type: "挂卡模式",
+  taiko_star_rule: "太鼓星级",
+  taiko_order: "太鼓选卡顺序",
+  fish_star_rule: "斗鱼星级",
+  fish_order: "斗鱼选卡顺序",
+  taiko_then_fish: "太鼓优先，无卡挂斗鱼",
+  fish_then_taiko: "斗鱼优先，无卡挂太鼓",
+  "6_only": "仅挂 6★",
+  "6_then_5": "先 6★ 后 5★",
+  "5_then_6": "先 5★ 后 6★",
+  "5_only": "仅挂 5★",
+  highest: "优先高收益",
+  lowest: "优先低收益",
+  card_rule_help: "选择要挂的结界卡类型；支持仅挂单类，或优先一种并在无符合条件卡时按另一类的星级规则兜底。",
+  taiko_star_rule_help: "控制太鼓可挂的星级范围与优先顺序（按星级图标精准区分 6★ 与 5★）；默认先 6★ 后 5★。",
+  taiko_order_help: "同星级太鼓内的挑选顺序：默认优先低收益（保留 6★ 满太等高收益卡）。",
+  fish_star_rule_help: "控制斗鱼可挂的星级范围与优先顺序；默认仅挂 6★（4~5★ 斗鱼留着合卡）。",
+  fish_order_help: "同星级斗鱼内的挑选顺序：默认优先高收益（先挂高收益 6★ 斗鱼）。",
+};
+
+export const RV_ENUM_I18N = {
+  utilize_rule: {
+    default: "高收益优先（同档优先斗鱼）",
+    taiko_first: "高收益优先（同档优先太鼓）",
+    kaiko: "仅限太鼓（5~6★）",
+    fish: "仅限斗鱼（5~6★）",
+  },
+  select_friend_list: {
+    same_server: "仅同区好友",
+    different_server: "仅跨区好友",
+    same_then_cross: "先同区，无卡再跨区",
+  },
+  card_type: {
+    "太鼓": "仅挂太鼓",
+    "斗鱼": "仅挂斗鱼",
+    taiko_then_fish: "太鼓优先，无卡挂斗鱼",
+    fish_then_taiko: "斗鱼优先，无卡挂太鼓",
+  },
+  taiko_star_rule: {
+    "6_only": "仅挂 6★",
+    "6_then_5": "先 6★ 后 5★",
+    "5_then_6": "先 5★ 后 6★",
+    "5_only": "仅挂 5★",
+  },
+  taiko_order: {
+    highest: "优先高收益",
+    lowest: "优先低收益",
+  },
+  fish_star_rule: {
+    "6_only": "仅挂 6★",
+    "6_then_5": "先 6★ 后 5★",
+    "5_then_6": "先 5★ 后 6★",
+    "5_only": "仅挂 5★",
+  },
+  fish_order: {
+    highest: "优先高收益",
+    lowest: "优先低收益",
+  },
+};
+
+export const LOG_TASK_ZH = {
+  KekkaiUtilize: "结界蹭卡",
+  KekkaiActivation: "结界挂卡",
+  AreaBoss: "地域鬼王",
+  Delegation: "式神委派",
+  DemonEncounter: "逢魔之时",
+  DailyTrifles: "每日琐事",
+  Hunt: "狩猎战",
+  RealmRaid: "结界突破",
+  RyouToppa: "寮突",
+  Orochi: "八岐大蛇",
+  Sougenbi: "业原火",
+  FallenSun: "日轮之陨",
+  EternitySea: "永生之海",
+  Exploration: "探索",
+  TalismanPass: "花合战",
+  Pets: "小猫咪",
+  GuildBanquet: "寮宴会",
+  Secret: "秘闻副本",
+  EvoZone: "觉醒副本",
+  GoldYoukai: "金币妖怪",
+  ExpYoukai: "经验妖怪",
+  Nian: "年兽",
+  RichMan: "大富翁",
+  WeeklyTrifles: "每周琐事",
+  MysteryShop: "神秘商店",
+  ActivityShikigami: "活动爬塔",
+};
+
+export function tr(dict, key, fallback) {
+  if (!key) return fallback || "";
+  if (dict && typeof dict[key] === "string" && dict[key]) return dict[key];
+  if (typeof RV_FALLBACK_I18N[key] === "string" && RV_FALLBACK_I18N[key]) {
+    return RV_FALLBACK_I18N[key];
+  }
+  return fallback !== undefined ? fallback : key;
+}
+
+export function helpText(dict, field) {
+  const desc = field && field.description ? String(field.description) : "";
+  if (!desc) return "";
+  const localized = dict && dict[desc];
+  if (typeof localized === "string" && localized) return localized;
+  if (typeof RV_FALLBACK_I18N[desc] === "string" && RV_FALLBACK_I18N[desc]) {
+    return RV_FALLBACK_I18N[desc];
+  }
+  if (/_help$/.test(desc)) return "";
+  return desc;
+}
+
+export function enumLabel(dict, fieldName, value) {
+  const str = String(value);
+  const scoped = RV_ENUM_I18N[fieldName] && RV_ENUM_I18N[fieldName][str];
+  return scoped || tr(dict, str, str);
+}

@@ -1,0 +1,579 @@
+import { hasNotice } from "./core/selectors.js";
+import { closeFilterMenu, initActivityPane, renderActivity } from "./features/activity-pane.js";
+import { configureCtrlCard, initCtrlCard, renderCtrlCard, renderHeartbeat } from "./features/ctrl-card.js";
+import { initPreview, openPreviewAndScroll } from "./features/preview.js";
+import { renderQueue } from "./features/queue-pane.js";
+import {
+  closeRoleView,
+  closeRvRoleMenu,
+  configureRoleCatalog,
+  initRoleCatalog,
+  openRoleView,
+  renderRvCatalog,
+  renderRvHeader,
+  renderRvHero,
+  tickRvCountdowns,
+} from "./features/role-catalog.js";
+import {
+  archiveRole,
+  configureRolesPane,
+  highlightExceptions,
+  initRolesPane,
+  moveRoleByDelta,
+  renderRoles,
+  restoreRole,
+  toggleSchedule,
+} from "./features/roles-pane.js";
+import { initScan, stopScanUi, syncScanFromText } from "./features/scan.js";
+import {
+  gotoQueueGroup,
+  initTabsAndGestures,
+  setTab,
+  syncPaneHeight,
+  syncTabInk,
+} from "./features/tabs-gestures.js";
+import {
+  closeTaskDetail,
+  confirmLeaveDirtyTask,
+  configureTaskEditor,
+  initTaskEditor,
+  openTaskDetail,
+  renderRvTask,
+} from "./features/task-editor.js";
+import { hydrateCache } from "./services/cache.js";
+import {
+  initVisibilityLifecycle,
+  loadBoard,
+  loadCatalog,
+  pauseClock,
+  refreshAll,
+  registerPollerHooks,
+  stopBoardPolling,
+} from "./services/poller.js";
+import {
+  closeCheckSheet,
+  configureCheckSheet,
+  initCheckSheet,
+  openCheckSheet,
+} from "./sheets/check-sheet.js";
+import { initCopySheet, openCopySheet } from "./sheets/copy-sheet.js";
+import { initLogSheet, openLogSheet } from "./sheets/log-sheet.js";
+import {
+  clearManualAuth,
+  configureReauthSheet,
+  initReauthSheet,
+  openReauthSheet,
+} from "./sheets/reauth-sheet.js";
+import {
+  configureQuietSheet,
+  initQuietSheet,
+  openQuietSheet,
+} from "./sheets/quiet-sheet.js";
+import { initRenameModal, openRenameModal } from "./sheets/rename-modal.js";
+import {
+  data,
+  homeUrl,
+  loginUrl,
+  onAuthExpired,
+  roleById,
+  runtime,
+  rvState,
+  state,
+} from "./state/store.js";
+import { $, showAuthExpiredBanner, showErr } from "./ui/dom.js";
+import { moonSvg, sunSvg } from "./ui/icons.js";
+import { closeAllOverlays, closeTopOverlay, hasOpenSheet, initOverlaySystem } from "./ui/overlay.js";
+import { toast } from "./ui/toast.js";
+
+function syncRoleViewHeaderAndHero() {
+  renderRvHeader();
+  renderRvHero();
+}
+
+function wireModuleCallbacks() {
+  registerPollerHooks({
+    renderCtrlCard,
+    renderHeartbeat,
+    renderRoles,
+    renderQueue,
+    renderActivity,
+    syncScanFromText,
+    tickRvCountdowns,
+  });
+
+  configureCtrlCard({
+    syncTabInk,
+    openCheckSheet,
+    openReauthSheet,
+  });
+
+  configureRolesPane({
+    setTab,
+    syncPaneHeight,
+    openCheckSheet,
+    onRoleViewSync: syncRoleViewHeaderAndHero,
+  });
+
+  configureRoleCatalog({
+    openTaskDetail,
+    closeTaskDetail,
+    renderRvTask,
+    confirmLeaveDirtyTask,
+    openCheckSheet,
+    openReauthSheet,
+    openQuietSheet,
+    openLogSheet,
+    toggleSchedule,
+    initPicker,
+  });
+
+  configureTaskEditor({
+    openCopySheet,
+    openQuietSheet,
+  });
+
+  configureCheckSheet({
+    openReauth: openReauthSheet,
+    clearManualAuth,
+    onRoleViewSync: syncRoleViewHeaderAndHero,
+  });
+
+  configureReauthSheet({
+    onRoleViewSync: syncRoleViewHeaderAndHero,
+    onOpenPreview: openPreviewAndScroll,
+    onCloseCheckSheet: closeCheckSheet,
+  });
+
+  configureQuietSheet({
+    closeRvRoleMenu,
+    onQuietSaved() {
+      renderRvHero();
+      if (rvState.task) renderRvTask();
+      else renderRvCatalog();
+    },
+  });
+
+  onAuthExpired((err) => {
+    stopBoardPolling();
+    stopScanUi();
+    pauseClock();
+    showAuthExpiredBanner(
+      (err && err.loginUrl) || loginUrl,
+      (err && err.message) || "登录会话已过期，实时轮询已暂停。",
+    );
+  });
+}
+
+function bindGlobalClicks() {
+  document.addEventListener("click", (e) => {
+    const st = e.target.closest("[data-stat]");
+    if (st) {
+      const k = st.getAttribute("data-stat");
+      clearTimeout(runtime.flashTimer);
+      if (k === "run") {
+        state.statActive = "run";
+        renderCtrlCard();
+        gotoQueueGroup("running");
+        runtime.flashTimer = setTimeout(() => {
+          state.statActive = null;
+          renderCtrlCard();
+        }, 1600);
+      } else if (k === "due") {
+        state.statActive = "due";
+        renderCtrlCard();
+        gotoQueueGroup("due");
+        runtime.flashTimer = setTimeout(() => {
+          state.statActive = null;
+          renderCtrlCard();
+        }, 1600);
+      } else if (k === "res") {
+        state.filterRestricted = !state.filterRestricted;
+        state.roleFilter = state.filterRestricted ? "restricted" : "all";
+        state.statActive = state.filterRestricted ? "res" : null;
+        setTab("roles");
+        renderCtrlCard();
+        renderRoles();
+        syncPaneHeight(false);
+        if (state.filterRestricted) {
+          toast("已筛选受限与待核对角色");
+          setTimeout(highlightExceptions, 80);
+        } else {
+          $("rolesCard").scrollIntoView({ behavior: "smooth", block: "center" });
+        }
+      } else if (k === "role") {
+        state.filterRestricted = false;
+        state.roleFilter = "all";
+        state.statActive = null;
+        setTab("roles");
+        renderCtrlCard();
+        renderRoles();
+        syncPaneHeight(false);
+        $("rolesCard").scrollIntoView({ behavior: "smooth", block: "center" });
+      }
+      return;
+    }
+
+    const tb = e.target.closest("[data-tab]");
+    if (tb) {
+      setTab(tb.getAttribute("data-tab"));
+      return;
+    }
+
+    const qRef = e.target.closest("#btnQueueRefresh");
+    if (qRef && !data.queueRefreshing) {
+      data.queueRefreshing = true;
+      qRef.classList.add("spinning");
+      qRef.disabled = true;
+      refreshAll(false)
+        .then(() => toast("已同步最新队列"))
+        .catch(() => toast("同步失败，请稍后重试"))
+        .finally(() => {
+          data.queueRefreshing = false;
+          renderQueue();
+        });
+      return;
+    }
+
+    const ra = e.target.closest("[data-reauth]");
+    if (ra) {
+      e.stopPropagation();
+      openReauthSheet(roleById(ra.getAttribute("data-reauth")), true);
+      return;
+    }
+
+    const qo = e.target.closest("[data-quiet-open]");
+    if (qo) {
+      e.stopPropagation();
+      openQuietSheet(null, qo.getAttribute("data-quiet-open"));
+      return;
+    }
+
+    const ck = e.target.closest("[data-check]");
+    if (ck) {
+      e.stopPropagation();
+      openCheckSheet(roleById(ck.getAttribute("data-check")), false);
+      return;
+    }
+
+    const sw = e.target.closest("[data-switch]");
+    if (sw) {
+      toggleSchedule(sw.getAttribute("data-switch"));
+      return;
+    }
+
+    const mu = e.target.closest("[data-move-up]");
+    if (mu && !mu.disabled) {
+      moveRoleByDelta(mu.getAttribute("data-move-up"), -1);
+      return;
+    }
+
+    const md = e.target.closest("[data-move-down]");
+    if (md && !md.disabled) {
+      moveRoleByDelta(md.getAttribute("data-move-down"), 1);
+      return;
+    }
+
+    const rn = e.target.closest("[data-rename]");
+    if (rn) {
+      openRenameModal(rn.getAttribute("data-rename"));
+      return;
+    }
+
+    const ar = e.target.closest("[data-archive]");
+    if (ar) {
+      archiveRole(ar.getAttribute("data-archive"));
+      return;
+    }
+
+    const rs = e.target.closest("[data-restore]");
+    if (rs) {
+      rs.disabled = true;
+      restoreRole(rs.getAttribute("data-restore"));
+      return;
+    }
+
+    const op = e.target.closest("[data-open]");
+    if (op && !state.managing) {
+      const pid = op.getAttribute("data-open");
+      const card = op.closest(".role");
+      if (card) {
+        card.classList.add("opening");
+        const ch = card.querySelector(".role-chev");
+        if (ch) ch.innerHTML = '<span class="spin-xs"></span>';
+      }
+      requestAnimationFrame(() => openRoleView(pid, { push: true }));
+      return;
+    }
+
+    const rfChip = e.target.closest("[data-role-filter]");
+    if (rfChip) {
+      const nextRf = rfChip.getAttribute("data-role-filter");
+      state.roleFilter = nextRf || "all";
+      state.filterRestricted = state.roleFilter === "restricted";
+      state.statActive = state.filterRestricted ? "res" : null;
+      renderCtrlCard();
+      renderRoles();
+      syncPaneHeight(false);
+      return;
+    }
+
+    const qChip = e.target.closest("[data-q-role]");
+    if (qChip) {
+      state.queueRole = qChip.getAttribute("data-q-role") || "all";
+      renderQueue();
+      syncPaneHeight(false);
+      return;
+    }
+
+    const qLog = e.target.closest("[data-q-log]");
+    if (qLog) {
+      e.stopPropagation();
+      openLogSheet(qLog.getAttribute("data-q-log"));
+      return;
+    }
+
+    const qOpen = e.target.closest("[data-q-open-pid]");
+    if (qOpen) {
+      const qPid = qOpen.getAttribute("data-q-open-pid");
+      const qTask = qOpen.getAttribute("data-q-open-task") || null;
+      if (qPid) openRoleView(qPid, { push: true, task: qTask });
+      return;
+    }
+
+    const pm = e.target.closest(".planMore");
+    if (pm) {
+      state.planExpanded = !state.planExpanded;
+      renderQueue();
+      syncPaneHeight(false);
+      return;
+    }
+
+    const am = e.target.closest(".actMore");
+    if (am) {
+      state.actShown += 8;
+      renderActivity();
+      syncPaneHeight(false);
+      return;
+    }
+
+    const fr = e.target.closest("[data-frole]");
+    if (fr) {
+      state.actRole = fr.getAttribute("data-frole");
+      state.actShown = 8;
+      data.actFiltering = true;
+      closeFilterMenu();
+      renderActivity();
+      loadBoard();
+      return;
+    }
+
+    const ac = e.target.closest("[data-act]");
+    if (ac && data.lastBoard && Array.isArray(data.lastBoard.logs)) {
+      const ev = data.lastBoard.logs[Number(ac.getAttribute("data-act"))];
+      if (ev) {
+        const rr = roleById(ev.pid);
+        if ((ev.level === "异常" || ev.level === "提醒") && hasNotice(rr)) {
+          openCheckSheet(rr, false);
+        } else {
+          openLogSheet(ev.pid);
+        }
+      }
+      return;
+    }
+
+    if (e.target.closest("#trackRun")) {
+      gotoQueueGroup("running");
+      return;
+    }
+    const nb = e.target.closest("#nextBar");
+    if (nb) {
+      gotoQueueGroup(nb.getAttribute("data-next-due") === "1" ? "due" : "plan");
+      return;
+    }
+    const ti = e.target.closest("#trackIdle");
+    if (ti) {
+      gotoQueueGroup(ti.getAttribute("data-next-due") === "1" ? "due" : "plan");
+      return;
+    }
+
+    if (!e.target.closest("#actTools")) closeFilterMenu();
+    if (!e.target.closest("#rvRoleMenuBtn,#rvRoleMenu")) closeRvRoleMenu();
+  });
+}
+
+function bindGlobalKeyboardAndToolbar() {
+  document.addEventListener("keydown", (e) => {
+    const tag = (e.target && e.target.tagName) || "";
+    const inEdit =
+      tag === "INPUT" ||
+      tag === "TEXTAREA" ||
+      tag === "SELECT" ||
+      (e.target && e.target.isContentEditable);
+    const modalOpen = hasOpenSheet(true);
+
+    if (e.key === "Escape") {
+      if (closeTopOverlay()) return;
+      if ($("rvRoleMenu").classList.contains("show")) {
+        closeRvRoleMenu(true);
+      } else if ($("filterMenu").classList.contains("show")) {
+        closeFilterMenu(true);
+      } else if (!$("roleview").hidden && !$("rvCatalog").hidden && rvState.search) {
+        rvState.search = "";
+        $("rvSearch").value = "";
+        renderRvCatalog();
+        $("rvSearch").blur();
+      } else if (!$("roleview").hidden) {
+        if (rvState.task) closeTaskDetail();
+        else closeRoleView();
+      }
+      return;
+    }
+
+    if (inEdit || modalOpen || e.metaKey || e.ctrlKey || e.altKey) return;
+    if (e.key === "/" && !$("roleview").hidden && !$("rvCatalog").hidden && $("rvSearch")) {
+      e.preventDefault();
+      $("rvSearch").focus();
+      return;
+    }
+    if (e.key === "r" || e.key === "R") {
+      if (!$("picker").hidden && $("btnRefresh")) {
+        e.preventDefault();
+        $("btnRefresh").click();
+      } else if (!$("roleview").hidden && !$("rvCatalog").hidden && $("rvRefreshBtn")) {
+        e.preventDefault();
+        $("rvRefreshBtn").click();
+      } else if (!$("roleview").hidden && !$("rvTask").hidden && $("rvTaskRefresh")) {
+        e.preventDefault();
+        $("rvTaskRefresh").click();
+      }
+    }
+  });
+
+  const btnRefresh = $("btnRefresh");
+  if (btnRefresh) {
+    btnRefresh.addEventListener("click", async () => {
+      if (btnRefresh.disabled) return;
+      btnRefresh.disabled = true;
+      btnRefresh.classList.add("spinning");
+      try {
+        await refreshAll(false);
+        toast("已同步最新状态");
+      } catch (_) {
+      } finally {
+        btnRefresh.classList.remove("spinning");
+        btnRefresh.disabled = false;
+      }
+    });
+  }
+
+  // Theme toggle (standalone only)
+  const btnTheme = $("btnTheme");
+  function syncThemeBtn() {
+    if (!btnTheme) return;
+    const dark =
+      document.documentElement.getAttribute("data-theme") === "dark" &&
+      !document.documentElement.classList.contains("in-portal");
+    btnTheme.title = dark ? "切换浅色模式" : "切换深色模式";
+    btnTheme.setAttribute("aria-label", btnTheme.title);
+    btnTheme.innerHTML = dark ? sunSvg(15) : moonSvg(15);
+  }
+  if (btnTheme) {
+    syncThemeBtn();
+    btnTheme.addEventListener("click", () => {
+      const root = document.documentElement;
+      if (root.classList.contains("in-portal")) return;
+      const next = root.getAttribute("data-theme") === "dark" ? "light" : "dark";
+      if (next === "dark") root.setAttribute("data-theme", "dark");
+      else root.removeAttribute("data-theme");
+      const m = document.querySelector('meta[name="color-scheme"]');
+      if (m) m.setAttribute("content", next);
+      const tc = document.querySelector('meta[name="theme-color"]');
+      if (tc) tc.setAttribute("content", next === "dark" ? "#0d0e11" : "#f2f2f7");
+      try {
+        localStorage.setItem("oas-theme-v1", next);
+      } catch (_) {}
+      syncThemeBtn();
+    });
+  }
+
+  window.addEventListener("popstate", () => {
+    // Bug #7 fix: close ALL overlays including quietSheet & shotFull on popstate!
+    closeAllOverlays();
+    closeRvRoleMenu();
+    closeFilterMenu();
+    const sp = new URL(location.href).searchParams;
+    const pid = sp.get("role");
+    const task = sp.get("task");
+    if (!pid) {
+      closeRoleView({ skipPush: true, force: true });
+    } else if (rvState.pid === pid && rvState.summary) {
+      if (task) openTaskDetail(task, { skipPush: true });
+      else closeTaskDetail({ skipPush: true, force: true });
+    } else {
+      openRoleView(pid, { push: false, task });
+    }
+  });
+}
+
+async function initPicker() {
+  rvState.pickerBooted = true;
+  $("picker").hidden = false;
+  hydrateCache();
+  renderCtrlCard();
+  renderRoles();
+  renderQueue();
+  renderActivity();
+  setTab(location.hash === "#schedule" ? "queue" : "roles");
+  requestAnimationFrame(() => {
+    syncTabInk();
+    syncPaneHeight(false);
+  });
+  await Promise.all([loadCatalog(false), loadBoard()]);
+}
+
+async function boot() {
+  wireModuleCallbacks();
+  initOverlaySystem();
+  initPreview();
+  initScan();
+  initCtrlCard();
+  initRolesPane();
+  initActivityPane();
+  initTabsAndGestures();
+  initRoleCatalog();
+  initTaskEditor();
+  initCheckSheet();
+  initReauthSheet();
+  initCopySheet();
+  initQuietSheet();
+  initLogSheet();
+  initRenameModal();
+  bindGlobalClicks();
+  bindGlobalKeyboardAndToolbar();
+  initVisibilityLifecycle();
+
+  const authLink = $("authBannerLink");
+  if (authLink) authLink.href = loginUrl;
+
+  const sp = new URL(location.href).searchParams;
+  const roleParam = sp.get("role");
+  const taskParam = sp.get("task");
+  if (!roleParam) {
+    await initPicker();
+    return;
+  }
+  await openRoleView(roleParam, { push: false, task: taskParam });
+}
+
+boot().catch((e) => {
+  const sp = new URL(location.href).searchParams;
+  const roleParam = sp.get("role");
+  if ($("picker").hidden && !roleParam) $("picker").hidden = false;
+  if (e && e.isAuthExpired) return;
+  showErr((e && e.message) || "加载失败，请刷新重试");
+  if (roleParam) {
+    const el = $("error");
+    el.hidden = false;
+    el.append(" ", Object.assign(document.createElement("a"), { href: homeUrl, textContent: "返回角色列表" }));
+  }
+});

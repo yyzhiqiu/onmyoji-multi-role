@@ -1,0 +1,721 @@
+import { esc, shanghaiDeferTarget, shanghaiNow } from "../core/format.js";
+import {
+  FISH_ARGS,
+  TAIKO_ARGS,
+  getActivationFieldVisibility,
+  resolveCardTypeFromArgs,
+} from "../core/kekkai-rules.js";
+import { quietTaskSummaryText } from "../core/quiet-model.js";
+import { rvFmtDue } from "../core/selectors.js";
+import { validateRvInput } from "../core/validators.js";
+import {
+  api,
+  bumpTaskDirtySeq,
+  rvEnumLabel,
+  rvFieldCache,
+  rvHelpText,
+  rvServerNowSec,
+  rvState,
+  rvTr,
+} from "../state/store.js";
+import { $, $all } from "../ui/dom.js";
+import { chevDownSvg, chevUpSvg } from "../ui/icons.js";
+import { toast } from "../ui/toast.js";
+import { renderRvCatalog, renderRvHeader } from "./role-catalog.js";
+
+const callbacks = {
+  openCopySheet: () => {},
+  openQuietSheet: () => {},
+};
+
+export function configureTaskEditor(opts) {
+  Object.assign(callbacks, opts);
+}
+
+export function hasDirtyTaskFields() {
+  const rvTask = $("rvTask");
+  const body = $("rvTaskBody");
+  if (!rvTask || rvTask.hidden || !body) return false;
+  const fields = $all(".rv-field[data-prev]", body);
+  for (let i = 0; i < fields.length; i++) {
+    const f = fields[i];
+    const ctrl = f.querySelector("input,textarea");
+    if (ctrl && ctrl.value !== (f.getAttribute("data-prev") || "")) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function confirmLeaveDirtyTask() {
+  if (!hasDirtyTaskFields()) return true;
+  return window.confirm("当前页面有尚未保存的参数修改，离开后将丢失这些修改。确定离开吗？");
+}
+
+function rvFlashFieldSaved(fieldEl) {
+  const tag = fieldEl && fieldEl.querySelector(".rv-field-saved");
+  if (!tag) return;
+  tag.classList.add("show");
+  clearTimeout(tag._t);
+  tag._t = setTimeout(() => tag.classList.remove("show"), 1400);
+}
+
+function rvFieldHtml(group, f) {
+  const name = f.name;
+  const label = rvTr(name, rvTr(f.title, f.title || name));
+  const help = rvHelpText(f);
+  const longHelp = help.length > 76;
+  const helpHtml = help
+    ? `<div class="rv-field-help${longHelp ? " clamp" : ""}">${esc(help)}</div>` +
+      (longHelp
+        ? `<button type="button" class="rv-help-more" data-rv-help-more>展开说明 ${chevDownSvg(12)}</button>`
+        : "")
+    : "";
+  const val = f.value;
+  const tp = f.type || "string";
+  const meta = `<div class="rv-field-meta"><div class="rv-field-lbl"><span>${esc(label)}</span><span class="rv-field-saved">✓ 已保存</span></div>${helpHtml}</div>`;
+
+  if (tp === "boolean") {
+    return (
+      `<div class="rv-field" data-rv-group="${esc(group)}" data-rv-arg="${esc(name)}" data-rv-type="boolean">` +
+      `<div class="rv-field-row">${meta}` +
+      `<div class="rv-ctrl-inline"><button type="button" class="switch rv-arg-sw" role="switch" aria-checked="${val ? "true" : "false"}" aria-label="${esc(label)}"><span class="pill"></span></button></div>` +
+      "</div></div>"
+    );
+  }
+  if (tp === "enum") {
+    const opts = Array.isArray(f.enumEnum) ? f.enumEnum.slice() : [];
+    const curStr = val == null ? "" : String(val);
+    if (curStr && opts.indexOf(curStr) < 0) opts.unshift(curStr);
+    const optsHtml = opts
+      .map((o) => {
+        const s = String(o);
+        return `<option value="${esc(s)}"${s === curStr ? " selected" : ""}>${esc(rvEnumLabel(name, s))}</option>`;
+      })
+      .join("");
+    return (
+      `<div class="rv-field" data-rv-group="${esc(group)}" data-rv-arg="${esc(name)}" data-rv-type="enum" data-prev="${esc(curStr)}">` +
+      `<div class="rv-field-row">${meta}` +
+      `<div class="rv-ctrl-inline"><select class="rv-select" aria-label="${esc(label)}">${optsHtml}</select></div>` +
+      "</div></div>"
+    );
+  }
+  if (tp === "integer") {
+    const intStr = val == null ? "0" : String(val);
+    return (
+      `<div class="rv-field" data-rv-group="${esc(group)}" data-rv-arg="${esc(name)}" data-rv-type="integer" data-prev="${esc(intStr)}">` +
+      `<div class="rv-field-row">${meta}` +
+      '<div class="rv-ctrl-inline"><div class="rv-stepper">' +
+      '<button type="button" class="rv-step-btn" data-rv-step="-1" aria-label="减一">−</button>' +
+      `<input type="number" step="1" value="${esc(intStr)}" aria-label="${esc(label)}" />` +
+      '<button type="button" class="rv-step-btn" data-rv-step="1" aria-label="加一">+</button>' +
+      '</div></div></div><div class="rv-err-inline" hidden></div></div>'
+    );
+  }
+  if (tp === "number") {
+    const numStr = val == null ? "" : String(val);
+    return (
+      `<div class="rv-field" data-rv-group="${esc(group)}" data-rv-arg="${esc(name)}" data-rv-type="number" data-prev="${esc(numStr)}">` +
+      `<div class="rv-field-row">${meta}` +
+      `<div class="rv-ctrl-inline"><input class="rv-input short num" type="number" step="any" value="${esc(numStr)}" aria-label="${esc(label)}" /></div>` +
+      '</div><div class="rv-err-inline" hidden></div></div>'
+    );
+  }
+  if (tp === "multi_line") {
+    const mlStr = val == null ? "" : String(val);
+    return (
+      `<div class="rv-field" data-rv-group="${esc(group)}" data-rv-arg="${esc(name)}" data-rv-type="multi_line" data-prev="${esc(mlStr)}">` +
+      meta +
+      `<div class="rv-field-ctrl"><textarea class="rv-textarea num" rows="3" aria-label="${esc(label)}">${esc(mlStr)}</textarea></div>` +
+      '<div class="rv-field-ctrl rv-field-ctrl-end"><button type="button" class="rv-save-btn primary rv-text-save" disabled>保存修改</button></div>' +
+      '<div class="rv-err-inline" hidden></div></div>'
+    );
+  }
+
+  const sVal = val == null ? "" : String(val);
+  let fmtHint = "";
+  let extraBtn = "";
+  if (tp === "date_time") {
+    fmtHint = "格式：YYYY-MM-DD HH:MM:SS（北京时间）";
+    extraBtn = '<button type="button" class="rv-mini-btn rv-dt-now">设为现在</button>';
+  } else if (tp === "time") {
+    fmtHint = "格式：HH:MM:SS（如 09:00:00）";
+  } else if (tp === "time_delta") {
+    fmtHint = "格式：DD HH:MM:SS（00~09 天，如 00 06:00:00）";
+  }
+
+  return (
+    `<div class="rv-field" data-rv-group="${esc(group)}" data-rv-arg="${esc(name)}" data-rv-type="${esc(tp)}" data-prev="${esc(sVal)}">` +
+    meta +
+    '<div class="rv-field-ctrl">' +
+    `<input class="rv-input${tp !== "string" ? " num" : ""}" type="text" value="${esc(sVal)}" aria-label="${esc(label)}" />` +
+    extraBtn +
+    '<button type="button" class="rv-save-btn rv-text-save" hidden>保存</button>' +
+    "</div>" +
+    (fmtHint ? `<div class="rv-hint-fmt">${esc(fmtHint)}</div>` : "") +
+    '<div class="rv-err-inline" hidden></div></div>'
+  );
+}
+
+export function syncRvFieldVisibility() {
+  if (rvState.task !== "KekkaiActivation") return;
+  const body = $("rvTaskBody");
+  if (!body) return;
+  const sel = body.querySelector(
+    '.rv-field[data-rv-group="activation_config"][data-rv-arg="card_type"] select',
+  );
+  const ct = sel ? sel.value : resolveCardTypeFromArgs(rvState.taskArgs);
+  const { showTaiko, showFish } = getActivationFieldVisibility(ct);
+  TAIKO_ARGS.forEach((arg) => {
+    const el = body.querySelector(
+      `.rv-field[data-rv-group="activation_config"][data-rv-arg="${arg}"]`,
+    );
+    if (el) el.hidden = !showTaiko;
+  });
+  FISH_ARGS.forEach((arg) => {
+    const el = body.querySelector(
+      `.rv-field[data-rv-group="activation_config"][data-rv-arg="${arg}"]`,
+    );
+    if (el) el.hidden = !showFish;
+  });
+}
+
+export function renderRvTask(anim) {
+  renderRvHeader();
+  $("rvCatalog").hidden = true;
+  $("rvTask").hidden = false;
+  const body = $("rvTaskBody");
+  if (anim === "fwd") {
+    body.classList.remove("rv-enter-fwd");
+    void body.offsetWidth;
+    body.classList.add("rv-enter-fwd");
+  }
+  if (rvState.loadingTask || !rvState.taskArgs) {
+    body.innerHTML =
+      '<div class="card rv-skel-card"><div class="rv-skel-line sk-shimmer rv-skel-w45"></div><div class="rv-skel-line sk-shimmer rv-skel-w85"></div><div class="rv-skel-line sk-shimmer rv-skel-w70"></div></div>' +
+      '<div class="card rv-skel-card"><div class="rv-skel-line sk-shimmer rv-skel-w38"></div><div class="rv-skel-line sk-shimmer rv-skel-w92"></div><div class="rv-skel-line sk-shimmer rv-skel-w80"></div></div>';
+    return;
+  }
+
+  const data = rvState.taskArgs;
+  let html = "";
+  if (data.scheduler && data.scheduler.length) {
+    const byName = Object.create(null);
+    data.scheduler.forEach((f) => {
+      byName[f.name] = f;
+    });
+    const enField = byName.enable;
+    const nxField = byName.next_run;
+    const enabled = enField ? !!enField.value : false;
+    const nxVal = nxField && nxField.value != null ? String(nxField.value) : "";
+    const due = rvFmtDue(nxVal, enabled, rvServerNowSec());
+    const relAttr =
+      enabled && due.sec !== null
+        ? ` data-rv-due="${due.sec}" data-rv-due-txt="已到点" data-rv-cls-on="nx-rel" data-rv-cls-due="nx-rel due"`
+        : "";
+    const others = data.scheduler.filter((f) => f.name !== "enable");
+    const qTxt = quietTaskSummaryText(rvState.role, rvState.task, rvTr);
+    // Bug #3 fix: escape due.text when rendering #rvSchedNextRel!
+    const relLabel = enabled ? (due.cls === "due" ? "已到点" : esc(due.text)) : "已停用";
+
+    html +=
+      `<div class="card rv-sched-card${enabled ? " is-on" : ""}">` +
+      (enField
+        ? `<div class="rv-sched-top rv-field" data-rv-group="scheduler" data-rv-arg="enable" data-rv-type="boolean">` +
+          `<div class="rv-sched-info"><span class="st-lbl">启用该任务 <span class="rv-field-saved">✓ 已保存</span></span><span class="st-sub">${enabled ? "已加入自动调度队列" : "当前已停用，不会自动运行"}</span></div>` +
+          `<button type="button" class="switch rv-arg-sw" role="switch" aria-checked="${enabled ? "true" : "false"}" aria-label="启用${esc(rvTr(rvState.task, rvState.task))}"><span class="pill"></span></button></div>`
+        : "") +
+      (nxField
+        ? '<div class="rv-sched-next">' +
+          '<span class="nx-k">下次运行</span>' +
+          `<button type="button" class="rv-nx-edit num" id="rvSchedNextVal" title="点击编辑下次运行时间">${esc(nxVal || "-")}</button>` +
+          `<span class="nx-rel${due.cls === "due" ? " due" : ""}" id="rvSchedNextRel"${relAttr}>${relLabel}</span>` +
+          '<span class="sp"></span>' +
+          '<button type="button" class="rv-run-now" id="rvRunNow">立刻运行</button>' +
+          "</div>" +
+          '<div class="rv-quick-defer" role="group" aria-label="快捷调整下次运行时间">' +
+          '<span class="rv-quick-lbl">快捷延后</span>' +
+          '<button type="button" class="rv-defer-chip" data-rv-defer="15">+15m</button>' +
+          '<button type="button" class="rv-defer-chip" data-rv-defer="30">+30m</button>' +
+          '<button type="button" class="rv-defer-chip" data-rv-defer="60">+1h</button>' +
+          '<button type="button" class="rv-defer-chip" data-rv-defer="tom09">明日 09:00</button>' +
+          "</div>"
+        : "") +
+      '<div class="rv-sched-quiet">' +
+      '<span class="sq-k">禁跑时段</span>' +
+      `<span class="sq-v num">${esc(qTxt || "未设置（全天可运行）")}</span>` +
+      `<button type="button" class="sq-btn" id="rvTaskQuietBtn">${qTxt ? "管理" : "设置"}</button>` +
+      "</div>" +
+      (others.length
+        ? `<button type="button" class="rv-sched-tog" id="rvSchedTog" aria-expanded="${rvState.schedOpen ? "true" : "false"}">${
+            rvState.schedOpen
+              ? "收起调度细节 " + chevUpSvg(13)
+              : "展开调度细节（优先级 / 间隔）" + chevDownSvg(13)
+          }</button>` +
+          `<div class="acc-wrap${rvState.schedOpen ? " open" : ""}" id="rvSchedAcc"><div class="acc-in">` +
+          others.map((f) => rvFieldHtml("scheduler", f)).join("") +
+          "</div></div>"
+        : "") +
+      "</div>";
+  }
+
+  let hasNonSched = false;
+  Object.keys(data).forEach((g) => {
+    if (g === "scheduler") return;
+    const fields = data[g] || [];
+    if (!fields.length) return;
+    hasNonSched = true;
+    const gZh = rvTr(g, "");
+    const gTitle = gZh || g;
+    html +=
+      '<div class="card rv-group">' +
+      `<div class="rv-group-hd"><span>${esc(gTitle)}</span>${gZh ? "" : `<span class="gk">${esc(g)}</span>`}</div>` +
+      fields.map((f) => rvFieldHtml(g, f)).join("") +
+      "</div>";
+  });
+
+  if (hasNonSched) {
+    html +=
+      '<div class="card rv-copy-card">' +
+      '<div class="rv-copy-meta">' +
+      '<span class="rv-copy-title">批量同步配置</span>' +
+      '<span class="rv-copy-sub">仅复制本页业务参数，不会改动其他角色的启用开关与下次运行时间</span>' +
+      "</div>" +
+      '<button type="button" class="rv-copy-btn" id="rvCopyToRoles">复制到其他角色</button>' +
+      "</div>";
+  }
+  if (!html) {
+    html = '<div class="card rv-empty">该任务暂无可配置参数</div>';
+  }
+  body.innerHTML = html;
+  syncRvFieldVisibility();
+}
+
+export async function openTaskDetail(task, opts = {}) {
+  if (!rvState.pid || !task) return;
+  const seq = ++rvState.taskSeq;
+  if (!opts.skipPush) rvState.catalogScrollY = window.scrollY || 0;
+  const cacheKey = `${rvState.pid}:${task}`;
+  const cached = rvState.argsCache[cacheKey];
+  rvState.task = task;
+  rvState.taskArgs = cached || null;
+  rvState.loadingTask = !cached;
+  if (!opts.silent) rvState.schedOpen = false;
+  if (!opts.skipPush) {
+    history.pushState(
+      { pid: rvState.pid, task },
+      "",
+      `?role=${encodeURIComponent(rvState.pid)}&task=${encodeURIComponent(task)}`,
+    );
+  }
+  if (!opts.silent) {
+    window.scrollTo(0, 0);
+    renderRvTask("fwd");
+  }
+
+  // Bug #8 fix: snapshot mutation sequence before GET /args so background fetch NEVER reverts user edits!
+  const startDirtySeq = rvState.taskDirtySeq;
+  try {
+    const args = await api.fetchJSON(
+      `/rp/${encodeURIComponent(rvState.pid)}/oas1/${encodeURIComponent(task)}/args`,
+    );
+    if (seq !== rvState.taskSeq || rvState.task !== task) return;
+    if (rvState.taskDirtySeq !== startDirtySeq) {
+      rvState.loadingTask = false;
+      return;
+    }
+    const freshStr = JSON.stringify(args);
+    const oldStr = cached ? JSON.stringify(cached) : "";
+    rvState.argsCache[cacheKey] = args;
+    rvState.taskArgs = args;
+    rvState.loadingTask = false;
+    const bodyEl = $("rvTaskBody");
+    const editingInside =
+      bodyEl &&
+      bodyEl.contains(document.activeElement) &&
+      /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName);
+    if (!cached || (!editingInside && !hasDirtyTaskFields() && freshStr !== oldStr)) {
+      renderRvTask();
+    }
+  } catch (e) {
+    if (seq !== rvState.taskSeq) return;
+    rvState.loadingTask = false;
+    if (!rvState.taskArgs) {
+      $("rvTaskBody").innerHTML = `<div class="card rv-empty">${esc((e && e.message) || "读取任务参数失败")}</div>`;
+    }
+  }
+}
+
+export function closeTaskDetail(opts = {}) {
+  if (!opts.force && !confirmLeaveDirtyTask()) return;
+  rvState.task = null;
+  rvState.taskArgs = null;
+  rvState.loadingTask = false;
+  if (!opts.skipPush && rvState.pid) {
+    history.pushState(
+      { pid: rvState.pid, task: null },
+      "",
+      `?role=${encodeURIComponent(rvState.pid)}`,
+    );
+  }
+  renderRvCatalog("back");
+  requestAnimationFrame(() => window.scrollTo(0, rvState.catalogScrollY || 0));
+}
+
+export function commitRvInput(fieldEl, ctrl) {
+  if (!fieldEl || !ctrl || !rvState.pid || !rvState.task) return;
+  // Bug #2 fix: serialize per-field PUTs with in-flight lock
+  if (fieldEl.dataset.saving === "1") return;
+
+  const group = fieldEl.getAttribute("data-rv-group");
+  const arg = fieldEl.getAttribute("data-rv-arg");
+  const tp = fieldEl.getAttribute("data-rv-type") || "string";
+  const prev = fieldEl.getAttribute("data-prev") || "";
+  const errEl = fieldEl.querySelector(".rv-err-inline");
+  const stepper = fieldEl.querySelector(".rv-stepper");
+  if (errEl) {
+    errEl.hidden = true;
+    errEl.textContent = "";
+  }
+  ctrl.classList.remove("err");
+  if (stepper) stepper.classList.remove("err");
+
+  const parsed = validateRvInput(tp, ctrl.value);
+  if (parsed.err) {
+    ctrl.classList.add("err");
+    if (stepper) stepper.classList.add("err");
+    if (errEl) {
+      errEl.textContent = parsed.err;
+      errEl.hidden = false;
+    }
+    return;
+  }
+
+  const val = parsed.val;
+  if (ctrl.tagName !== "SELECT") ctrl.value = val;
+  if (val === prev) {
+    const sb0 = fieldEl.querySelector(".rv-text-save");
+    if (sb0) {
+      if (tp === "multi_line") sb0.disabled = true;
+      else sb0.hidden = true;
+    }
+    return;
+  }
+
+  bumpTaskDirtySeq();
+  fieldEl.dataset.saving = "1";
+  const sb = fieldEl.querySelector(".rv-text-save");
+  if (sb) sb.disabled = true;
+  ctrl.disabled = true;
+
+  const pid = rvState.pid;
+  const task = rvState.task;
+  api
+    .saveTaskArg(pid, task, group, arg, tp, val)
+    .then(() => {
+      fieldEl.setAttribute("data-prev", val);
+      const cacheVal = tp === "integer" || tp === "number" ? Number(val) : val;
+      rvFieldCache(task, group, arg, cacheVal);
+      if (sb) {
+        if (tp === "multi_line") sb.disabled = true;
+        else sb.hidden = true;
+      }
+      rvFlashFieldSaved(fieldEl);
+      if (group === "scheduler" && arg === "next_run") {
+        const nv = $("rvSchedNextVal");
+        const nr = $("rvSchedNextRel");
+        const info = rvState.summary && rvState.summary.tasks && rvState.summary.tasks[task];
+        if (info) {
+          info.effective_next_run = null;
+          info.quiet_label = "";
+        }
+        const due = rvFmtDue(val, info ? info.enable : true, rvServerNowSec());
+        if (nv) nv.textContent = val;
+        if (nr) {
+          nr.textContent = info && !info.enable ? "已停用" : due.cls === "due" ? "已到点" : due.text;
+          nr.className = "nx-rel" + (due.cls === "due" ? " due" : "");
+          if (info && info.enable && due.sec !== null) {
+            nr.setAttribute("data-rv-due", String(due.sec));
+          } else {
+            nr.removeAttribute("data-rv-due");
+          }
+        }
+      }
+      syncRvFieldVisibility();
+    })
+    .catch((err) => {
+      ctrl.value = prev;
+      syncRvFieldVisibility();
+      ctrl.classList.add("err");
+      if (stepper) stepper.classList.add("err");
+      const msg = (err && err.message) || "保存失败";
+      if (errEl) {
+        errEl.textContent = msg;
+        errEl.hidden = false;
+      }
+      toast("保存失败：" + msg);
+    })
+    .finally(() => {
+      delete fieldEl.dataset.saving;
+      ctrl.disabled = false;
+      if (sb && tp !== "multi_line") sb.disabled = false;
+    });
+}
+
+export function initTaskEditor() {
+  $("rvTaskRefresh").addEventListener("click", () => {
+    if (!rvState.pid || !rvState.task) return;
+    if (!confirmLeaveDirtyTask()) return;
+    const b = $("rvTaskRefresh");
+    b.classList.add("spinning");
+    b.disabled = true;
+    delete rvState.argsCache[`${rvState.pid}:${rvState.task}`];
+    openTaskDetail(rvState.task, { skipPush: true, silent: true })
+      .then(() => {
+        renderRvTask();
+        toast("已同步最新参数");
+      })
+      .finally(() => {
+        b.classList.remove("spinning");
+        b.disabled = false;
+      });
+  });
+
+  const body = $("rvTaskBody");
+
+  body.addEventListener("click", (e) => {
+    const qBtn = e.target.closest("#rvTaskQuietBtn");
+    if (qBtn) {
+      callbacks.openQuietSheet(rvState.task);
+      return;
+    }
+    const copyBtn = e.target.closest("#rvCopyToRoles");
+    if (copyBtn) {
+      callbacks.openCopySheet();
+      return;
+    }
+    const nxBtn = e.target.closest("#rvSchedNextVal");
+    if (nxBtn) {
+      if (!rvState.schedOpen) {
+        rvState.schedOpen = true;
+        const tog0 = $("rvSchedTog");
+        const acc0 = $("rvSchedAcc");
+        if (tog0) {
+          tog0.setAttribute("aria-expanded", "true");
+          tog0.innerHTML = "收起调度细节 " + chevUpSvg(13);
+        }
+        if (acc0) acc0.classList.add("open");
+      }
+      const nxInp = document.querySelector('#rvSchedAcc [data-rv-arg="next_run"] input');
+      if (nxInp) {
+        setTimeout(() => {
+          nxInp.focus();
+          nxInp.select();
+        }, 160);
+      }
+      return;
+    }
+    const tog = e.target.closest("#rvSchedTog");
+    if (tog) {
+      rvState.schedOpen = !rvState.schedOpen;
+      tog.setAttribute("aria-expanded", rvState.schedOpen ? "true" : "false");
+      tog.innerHTML = rvState.schedOpen
+        ? "收起调度细节 " + chevUpSvg(13)
+        : "展开调度细节（优先级 / 间隔）" + chevDownSvg(13);
+      const acc = $("rvSchedAcc");
+      if (acc) acc.classList.toggle("open", rvState.schedOpen);
+      return;
+    }
+    const deferBtn = e.target.closest("[data-rv-defer]");
+    if (deferBtn && rvState.pid && rvState.task && !deferBtn.disabled) {
+      bumpTaskDirtySeq();
+      const mode = deferBtn.getAttribute("data-rv-defer");
+      const lbl = deferBtn.textContent.trim();
+      const targetStr = shanghaiDeferTarget(mode);
+      const allDefer = $all("#rvTaskBody [data-rv-defer]");
+      allDefer.forEach((b) => {
+        b.disabled = true;
+      });
+      const task = rvState.task;
+      api
+        .saveTaskArg(rvState.pid, task, "scheduler", "next_run", "date_time", targetStr)
+        .then(() => {
+          const info = rvState.summary && rvState.summary.tasks && rvState.summary.tasks[task];
+          if (info) {
+            info.effective_next_run = null;
+            info.quiet_label = "";
+          }
+          rvFieldCache(task, "scheduler", "next_run", targetStr);
+          renderRvTask();
+          toast(`已将下次运行设为 ${targetStr.slice(11, 16)}（${lbl}）`);
+        })
+        .catch((err) => {
+          toast("调整失败：" + ((err && err.message) || "请重试"));
+        })
+        .finally(() => {
+          $all("#rvTaskBody [data-rv-defer]").forEach((b) => {
+            b.disabled = false;
+          });
+        });
+      return;
+    }
+    const runNow = e.target.closest("#rvRunNow");
+    if (runNow && rvState.pid && rvState.task) {
+      bumpTaskDirtySeq();
+      runNow.disabled = true;
+      const nowStr = shanghaiNow();
+      const task = rvState.task;
+      api
+        .saveTaskArg(rvState.pid, task, "scheduler", "next_run", "date_time", nowStr)
+        .then(() => {
+          const info = rvState.summary && rvState.summary.tasks && rvState.summary.tasks[task];
+          if (info) {
+            info.effective_next_run = null;
+            info.quiet_label = "";
+          }
+          rvFieldCache(task, "scheduler", "next_run", nowStr);
+          renderRvTask();
+          if (info && !info.enable) {
+            toast("时间已设为现在，该任务尚未启用", "立即启用", () => {
+              const sw = document.querySelector(
+                '#rvTaskBody [data-rv-group="scheduler"][data-rv-arg="enable"] .rv-arg-sw',
+              );
+              if (sw) sw.click();
+            });
+          } else {
+            toast(`已安排「${rvTr(task, task)}」立刻加入就绪队列`);
+          }
+        })
+        .catch((err) => {
+          toast("设置失败：" + ((err && err.message) || "请重试"));
+        })
+        .finally(() => {
+          const b = $("rvRunNow");
+          if (b) b.disabled = false;
+        });
+      return;
+    }
+    const stepBtn = e.target.closest("[data-rv-step]");
+    if (stepBtn && !stepBtn.disabled) {
+      const fElS = stepBtn.closest(".rv-field");
+      const inpS = fElS && fElS.querySelector("input");
+      if (inpS && !inpS.disabled && fElS.dataset.saving !== "1") {
+        bumpTaskDirtySeq();
+        let curN = parseInt((inpS.value || "0").trim(), 10);
+        if (!Number.isFinite(curN)) curN = 0;
+        inpS.value = String(curN + Number(stepBtn.getAttribute("data-rv-step")));
+        commitRvInput(fElS, inpS);
+      }
+      return;
+    }
+    const hmBtn = e.target.closest("[data-rv-help-more]");
+    if (hmBtn) {
+      const hEl = hmBtn.previousElementSibling;
+      if (hEl) {
+        const clamped = hEl.classList.toggle("clamp");
+        hmBtn.innerHTML = clamped
+          ? "展开说明 " + chevDownSvg(12)
+          : "收起说明 " + chevUpSvg(12);
+      }
+      return;
+    }
+    const argSw = e.target.closest(".rv-arg-sw");
+    if (argSw && rvState.pid && rvState.task) {
+      const fieldEl = argSw.closest(".rv-field");
+      if (!fieldEl || argSw.disabled) return;
+      bumpTaskDirtySeq();
+      const group = fieldEl.getAttribute("data-rv-group");
+      const arg = fieldEl.getAttribute("data-rv-arg");
+      const prev = argSw.getAttribute("aria-checked") === "true";
+      const want = !prev;
+      const task = rvState.task;
+      argSw.setAttribute("aria-checked", want ? "true" : "false");
+      argSw.classList.add("pending");
+      argSw.disabled = true;
+      rvFieldCache(task, group, arg, want);
+      api
+        .saveTaskArg(rvState.pid, task, group, arg, "boolean", want)
+        .then(() => {
+          rvFlashFieldSaved(fieldEl);
+          if (group === "scheduler" && arg === "enable") renderRvTask();
+        })
+        .catch((err) => {
+          argSw.setAttribute("aria-checked", prev ? "true" : "false");
+          rvFieldCache(task, group, arg, prev);
+          toast("保存失败：" + ((err && err.message) || "请重试"));
+        })
+        .finally(() => {
+          argSw.classList.remove("pending");
+          argSw.disabled = false;
+        });
+      return;
+    }
+    const dtNow = e.target.closest(".rv-dt-now");
+    if (dtNow) {
+      const fEl = dtNow.closest(".rv-field");
+      const inp = fEl && fEl.querySelector("input");
+      if (inp) {
+        bumpTaskDirtySeq();
+        inp.value = shanghaiNow();
+        commitRvInput(fEl, inp);
+      }
+      return;
+    }
+    const saveBtn = e.target.closest(".rv-text-save");
+    if (saveBtn) {
+      const fEl2 = saveBtn.closest(".rv-field");
+      const ctrl = fEl2 && fEl2.querySelector("input,textarea");
+      if (ctrl) commitRvInput(fEl2, ctrl);
+    }
+  });
+
+  body.addEventListener("input", (e) => {
+    const ctrl = e.target.closest("input,textarea");
+    if (!ctrl) return;
+    delete ctrl.dataset.committedOnEnter;
+    bumpTaskDirtySeq();
+    const fieldEl = ctrl.closest(".rv-field");
+    if (!fieldEl) return;
+    const tp = fieldEl.getAttribute("data-rv-type") || "string";
+    const sb = fieldEl.querySelector(".rv-text-save");
+    const dirty = ctrl.value !== (fieldEl.getAttribute("data-prev") || "");
+    if (sb) {
+      if (tp === "multi_line") sb.disabled = !dirty;
+      else {
+        sb.hidden = !dirty;
+        sb.disabled = false;
+      }
+    }
+  });
+
+  body.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter") return;
+    const inp = e.target.closest("input");
+    if (!inp) return;
+    e.preventDefault();
+    const fieldEl = inp.closest(".rv-field");
+    if (fieldEl) {
+      // Bug #2 fix: mark committedOnEnter so the blur-triggered change event skips duplicate PUT!
+      inp.dataset.committedOnEnter = "1";
+      commitRvInput(fieldEl, inp);
+    }
+    inp.blur();
+  });
+
+  body.addEventListener("change", (e) => {
+    const ctrl = e.target.closest("select,input");
+    if (!ctrl) return;
+    if (ctrl.dataset.committedOnEnter === "1") {
+      delete ctrl.dataset.committedOnEnter;
+      return;
+    }
+    const fieldEl = ctrl.closest(".rv-field");
+    if (fieldEl) {
+      if (ctrl.tagName === "SELECT") {
+        bumpTaskDirtySeq();
+        syncRvFieldVisibility();
+      }
+      commitRvInput(fieldEl, ctrl);
+    }
+  });
+}

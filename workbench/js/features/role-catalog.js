@@ -1,0 +1,818 @@
+import {
+  cssEscape,
+  esc,
+  fmtCountdown,
+  fmtPlanTime,
+  parseShanghaiSec,
+  roleMetaText,
+  shanghaiNow,
+} from "../core/format.js";
+import {
+  quietFormatOne,
+  quietTaskOwnText,
+  roleQuietInherited,
+  roleQuietWindows,
+} from "../core/quiet-model.js";
+import { rvEffectiveDue, rvFmtDue, rvSummaryStats } from "../core/selectors.js";
+import { loadI18n, sortWithSavedOrder } from "../services/cache.js";
+import { refreshAll, stopBoardPolling } from "../services/poller.js";
+import {
+  api,
+  data,
+  pendingSwitches,
+  roleById,
+  rvFieldCache,
+  rvServerNowSec,
+  rvState,
+  rvTr,
+} from "../state/store.js";
+import { $, $all, showErr } from "../ui/dom.js";
+import { chevRightSvg } from "../ui/icons.js";
+import { toast } from "../ui/toast.js";
+import { syncPaneHeight, syncTabInk } from "./tabs-gestures.js";
+
+let searchDebounceTimer = null;
+let heroAlertHandler = null;
+let heroQuietHandler = null;
+let heroReauthHandler = null;
+
+const callbacks = {
+  openTaskDetail: async () => {},
+  closeTaskDetail: () => {},
+  renderRvTask: () => {},
+  confirmLeaveDirtyTask: () => true,
+  openCheckSheet: () => {},
+  openReauthSheet: () => {},
+  openQuietSheet: () => {},
+  openLogSheet: () => {},
+  toggleSchedule: () => {},
+  initPicker: async () => {},
+};
+
+export function configureRoleCatalog(opts) {
+  Object.assign(callbacks, opts);
+}
+
+export function closeRvRoleMenu(restoreFocus = false) {
+  const m = $("rvRoleMenu");
+  const b = $("rvRoleMenuBtn");
+  if (m) m.classList.remove("show");
+  if (b) {
+    b.classList.remove("open");
+    b.setAttribute("aria-expanded", "false");
+    if (restoreFocus) b.focus();
+  }
+}
+
+export function tickRvCountdowns() {
+  if (!rvState.summary) return;
+  const now = rvServerNowSec();
+  $all("[data-rv-due]").forEach((el) => {
+    const due = Number(el.getAttribute("data-rv-due"));
+    if (!Number.isFinite(due) || due <= 0) return;
+    const prefix = el.getAttribute("data-rv-prefix") || "";
+    const clsOn = el.getAttribute("data-rv-cls-on") || "";
+    const clsDue = el.getAttribute("data-rv-cls-due") || "";
+    if (due <= now) {
+      el.textContent = el.getAttribute("data-rv-due-txt") || "已到点 · 待调度";
+      if (clsDue) el.className = clsDue;
+    } else {
+      const rel = fmtCountdown(due, now);
+      el.textContent = prefix + fmtPlanTime(due, now) + (rel ? " · " + rel : "");
+      if (clsOn) el.className = clsOn;
+    }
+  });
+}
+
+async function ensureRoleCatalog() {
+  if (data.lastRoles.length) return;
+  try {
+    const res = await api.fetchJSON("/role-catalog");
+    if (res && Array.isArray(res.roles)) {
+      data.lastRoles = sortWithSavedOrder(res.roles);
+      renderRvRoleMenu();
+      renderRvHeader();
+    }
+  } catch (_) {}
+}
+
+function rvRoleMenuRoles() {
+  if (data.lastRoles.length) return data.lastRoles;
+  return rvState.role ? [rvState.role] : [];
+}
+
+export function renderRvRoleMenu() {
+  const roles = rvRoleMenuRoles();
+  const menu = $("rvRoleMenu");
+  const chev = $("rvRoleChev");
+  if (chev) chev.hidden = roles.length < 2;
+  if (!menu) return;
+  if (roles.length < 2) {
+    menu.replaceChildren();
+    return;
+  }
+  menu.innerHTML = roles
+    .map((r) => {
+      const isOn = r.id === rvState.pid;
+      const dotCls =
+        r.problem || r.auth_expired ? "err" : r.running ? "run" : r.enabled ? "on" : "";
+      return (
+        `<button type="button" class="rv-rm-item${isOn ? " on" : ""}" data-rv-switch-role="${esc(r.id)}" role="menuitem">` +
+        `<span class="rv-rm-dot ${dotCls}"></span>` +
+        `<span class="rv-rm-txt">${esc(r.name)}</span>` +
+        `<span class="rv-rm-zone">${esc(r.zone)}</span></button>`
+      );
+    })
+    .join("");
+}
+
+export function renderRvHeader() {
+  const r = rvState.role;
+  renderRvRoleMenu();
+  if (rvState.task) {
+    $("rvBackText").textContent = "任务列表";
+    $("rvTitle").textContent = rvTr(rvState.task, rvState.task);
+    $("rvSub").textContent = (r ? `${r.zone} · ${r.name} · ` : "") + rvState.task;
+    $("rvRoleSwWrap").hidden = true;
+    $("rvTaskRefresh").hidden = false;
+    if (r) document.title = `${rvTr(rvState.task, rvState.task)} · ${r.name}`;
+  } else {
+    $("rvBackText").textContent = "返回";
+    $("rvTitle").textContent = r ? r.name : "角色配置";
+    $("rvSub").textContent = roleMetaText(r);
+    $("rvRoleSwWrap").hidden = !r;
+    $("rvTaskRefresh").hidden = true;
+    if (r) {
+      const sw = $("rvRoleSwitch");
+      sw.setAttribute("aria-checked", r.enabled ? "true" : "false");
+      sw.disabled = !!pendingSwitches[r.id];
+      document.title = `${r.name} · 脚本配置`;
+    }
+  }
+}
+
+export function renderRvHero() {
+  const r = rvState.role;
+  const pid = rvState.pid;
+  const hero = $("rvHero");
+  const al = $("rvAlert");
+  const isLive = !!(
+    (data.lastBoard && data.lastBoard.live && data.lastBoard.live.pid === pid) ||
+    (r && r.running)
+  );
+  hero.classList.toggle("is-live", isLive);
+
+  const ncnt = r ? r.notice_count || (r.notices ? r.notices.length : 0) : 0;
+  const reauthBtn = $("rvReauthBtn");
+  if (reauthBtn) {
+    reauthBtn.hidden = !r;
+    reauthBtn.classList.toggle("warn", !!(r && r.auth_expired));
+    reauthBtn.textContent = r && r.auth_expired ? "去授权" : "重新授权";
+    heroReauthHandler = r ? () => callbacks.openReauthSheet(r, false) : null;
+  }
+
+  const quietBtn = $("rvQuietBtn");
+  const quietStrip = $("rvQuietStrip");
+  const activeWins = r ? roleQuietWindows(r).filter((w) => w.enabled !== false) : [];
+  const inhWins = r ? roleQuietInherited(r) : [];
+  const totalActiveQuiet = activeWins.length + inhWins.length;
+  heroQuietHandler = r ? () => callbacks.openQuietSheet(null) : null;
+
+  if (quietBtn) {
+    quietBtn.hidden = !r;
+    quietBtn.textContent = totalActiveQuiet ? `免打扰 · ${totalActiveQuiet}` : "免打扰";
+  }
+  if (quietStrip) {
+    if (r && totalActiveQuiet) {
+      quietStrip.hidden = false;
+      const parts = activeWins.map((w) => quietFormatOne(w, rvTr));
+      inhWins.forEach((w) => parts.push(`同号 ${w.start}–${w.end}`));
+      $("rvQuietStripText").textContent = parts.join(" · ");
+    } else {
+      quietStrip.hidden = true;
+    }
+  }
+
+  if (r && r.auth_expired) {
+    al.hidden = false;
+    al.classList.remove("warn");
+    $("rvAlertText").textContent = "账号登录授权已过期，请扫码重新授权";
+    $("rvAlertGo").innerHTML = "重新授权" + chevRightSvg(13);
+    heroAlertHandler = () => callbacks.openReauthSheet(r, true);
+  } else if (r && (r.problem || ncnt > 0)) {
+    al.hidden = false;
+    al.classList.toggle("warn", !r.problem);
+    $("rvAlertText").textContent = r.problem
+      ? `已熔断暂停 · ${r.problem}`
+      : `有 ${ncnt} 项异常跳过提醒`;
+    $("rvAlertGo").innerHTML = "去核对" + chevRightSvg(13);
+    heroAlertHandler = () => callbacks.openCheckSheet(r, false);
+  } else {
+    al.hidden = true;
+    heroAlertHandler = null;
+  }
+
+  $("rvHeroZone").textContent = r ? roleMetaText(r) : "正在读取角色信息…";
+  const stEl = $("rvHeroSt");
+  const stTxt = $("rvHeroStText");
+  const liveTask =
+    data.lastBoard && data.lastBoard.live && data.lastBoard.live.pid === pid
+      ? data.lastBoard.live.task_name
+      : r && r.running
+        ? r.running
+        : "";
+  if (liveTask) {
+    stEl.className = "rv-hero-st run";
+    stTxt.textContent = "正在运行 · " + liveTask;
+  } else if (r && r.auth_expired) {
+    stEl.className = "rv-hero-st err";
+    stTxt.textContent = "授权已过期";
+  } else if (r && r.problem) {
+    stEl.className = "rv-hero-st err";
+    stTxt.textContent = "已触发保护暂停";
+  } else if (r && r.enabled && r.quiet_until_hm) {
+    stEl.className = "rv-hero-st";
+    stTxt.textContent = "免打扰至 " + r.quiet_until_hm;
+  } else if (r && r.enabled) {
+    stEl.className = "rv-hero-st on";
+    stTxt.textContent = "调度运行中";
+  } else if (r) {
+    stEl.className = "rv-hero-st";
+    stTxt.textContent = "调度已暂停";
+  } else {
+    stEl.className = "rv-hero-st";
+    stTxt.textContent = "读取中…";
+  }
+
+  if (!rvState.summary || rvState.loadingCatalog) {
+    $("rvEnabledCnt").textContent = "-/-";
+    $("rvNextPlan").hidden = true;
+    return;
+  }
+  const st = rvSummaryStats(rvState.summary);
+  $("rvEnabledCnt").textContent = `${st.schedOn} / ${st.schedTotal}`;
+  const np = $("rvNextPlan");
+  if (st.nextTask) {
+    const info = rvState.summary.tasks[st.nextTask];
+    const effNext = info.effective_next_run || info.next_run;
+    const due = rvFmtDue(effNext, true, rvServerNowSec());
+    np.hidden = false;
+    np.setAttribute("data-rv-next-task", st.nextTask);
+    $("rvNextTime").textContent =
+      due.cls === "due" ? "已到点" : fmtPlanTime(st.nextSec || rvServerNowSec(), rvServerNowSec());
+    $("rvNextName").textContent =
+      "· " + rvTr(st.nextTask, st.nextTask) + (info.effective_next_run ? " (顺延)" : "");
+  } else {
+    np.hidden = true;
+  }
+}
+
+function rvTaskRowHtml(t, info, q, opts = {}) {
+  const zh = rvTr(t, t);
+  const showCmd = zh !== t && (q.length > 0 || !!opts.showCmd);
+  const { due, isQuietDeferred, subText, stateCls } = rvEffectiveDue(info, rvServerNowSec());
+  const subAttr =
+    info.has_scheduler && info.enable && !isQuietDeferred && due.sec !== null
+      ? ` data-rv-due="${due.sec}" data-rv-cls-on="rv-t-sub on num" data-rv-cls-due="rv-t-sub due num"`
+      : "";
+  const subHtml = `<span class="rv-t-sub ${due.cls}${info.has_scheduler ? " num" : ""}"${subAttr}>${esc(subText)}</span>`;
+  const qOwn = quietTaskOwnText(rvState.role, t);
+  const ruleText = [info.summary || "", qOwn ? `禁跑 ${qOwn}` : ""].filter(Boolean).join(" · ");
+  const ruleHtml = ruleText ? `<span class="rv-t-rule">${esc(ruleText)}</span>` : "";
+  const nowBtnHtml =
+    info.has_scheduler && info.enable && due.cls !== "due"
+      ? `<button type="button" class="rv-row-now" data-rv-run-now="${esc(t)}" title="将下次运行时间设为现在">立即</button>`
+      : "";
+  const swHtml = info.has_scheduler
+    ? `<span class="switch-zone"><button type="button" class="switch" role="switch" aria-checked="${info.enable ? "true" : "false"}" aria-label="启用${esc(zh)}" data-rv-task-toggle="${esc(t)}"><span class="pill"></span></button></span>`
+    : "";
+
+  return (
+    `<div class="rv-task-row ${stateCls}" data-rv-row="${esc(t)}">` +
+    '<span class="rv-t-bar" aria-hidden="true"></span>' +
+    `<button type="button" class="rv-task-main" data-rv-task="${esc(t)}">` +
+    `<span class="rv-t-top"><span class="rv-t-name">${esc(zh)}</span>${showCmd ? `<span class="rv-t-cmd">${esc(t)}</span>` : ""}</span>` +
+    subHtml +
+    ruleHtml +
+    "</button>" +
+    nowBtnHtml +
+    swHtml +
+    `<span class="rv-t-chev" aria-hidden="true">${chevRightSvg(15)}</span></div>`
+  );
+}
+
+export function renderRvCatChips() {
+  if (!rvState.summary) return;
+  const menu = rvState.summary.menu || {};
+  const tasks = rvState.summary.tasks || {};
+  const cats = Object.keys(menu);
+  let total = 0;
+  let enabledAll = 0;
+  cats.forEach((cat) => {
+    (menu[cat] || []).forEach((t) => {
+      total++;
+      if (tasks[t] && tasks[t].enable) enabledAll++;
+    });
+  });
+
+  let chipHtml = `<button type="button" role="tab" aria-selected="${rvState.cat === "all" ? "true" : "false"}" class="rv-cat-chip${rvState.cat === "all" ? " on" : ""}" data-rv-cat="all">全部 <span class="cnt num">${total}</span></button>`;
+  cats.forEach((cat) => {
+    const list = menu[cat] || [];
+    let onCnt = 0;
+    list.forEach((t) => {
+      if (tasks[t] && tasks[t].enable) onCnt++;
+    });
+    const isOn = rvState.cat === cat;
+    chipHtml += `<button type="button" role="tab" aria-selected="${isOn ? "true" : "false"}" class="rv-cat-chip${isOn ? " on" : ""}" data-rv-cat="${esc(cat)}">${esc(rvTr(cat, cat))}${onCnt ? ` <span class="cnt num">${onCnt}</span>` : ""}</button>`;
+  });
+  $("rvCats").innerHTML = chipHtml;
+  $("rvEnabledCnt").textContent = `${enabledAll} / ${rvSummaryStats(rvState.summary).schedTotal}`;
+}
+
+export function rvSyncToggleInPlace(task) {
+  const info = rvState.summary && rvState.summary.tasks && rvState.summary.tasks[task];
+  if (!info) return;
+  // Bug #9 fix: respect info.effective_next_run || info.next_run and quiet deferral badge!
+  const { due, isQuietDeferred, subText, stateCls } = rvEffectiveDue(info, rvServerNowSec());
+  const escapedTask = cssEscape(task);
+  $all(`#rvList .rv-task-row[data-rv-row="${escapedTask}"]`).forEach((row) => {
+    row.className = "rv-task-row " + stateCls;
+    const sw = row.querySelector("[data-rv-task-toggle]");
+    if (sw) {
+      sw.setAttribute("aria-checked", info.enable ? "true" : "false");
+      sw.classList.remove("pending");
+      sw.disabled = false;
+    }
+    const sub = row.querySelector(".rv-t-sub");
+    if (sub) {
+      sub.className = `rv-t-sub ${due.cls} num`;
+      sub.textContent = subText;
+      if (info.enable && !isQuietDeferred && due.sec !== null) {
+        sub.setAttribute("data-rv-due", String(due.sec));
+        sub.setAttribute("data-rv-cls-on", "rv-t-sub on num");
+        sub.setAttribute("data-rv-cls-due", "rv-t-sub due num");
+      } else {
+        sub.removeAttribute("data-rv-due");
+      }
+    }
+    const nowBtn = row.querySelector("[data-rv-run-now]");
+    const wantNowBtn = !!(info.has_scheduler && info.enable && due.cls !== "due");
+    if (nowBtn && !wantNowBtn) nowBtn.remove();
+    else if (!nowBtn && wantNowBtn) {
+      const swZone = row.querySelector(".switch-zone");
+      if (swZone) {
+        const nb = document.createElement("button");
+        nb.type = "button";
+        nb.className = "rv-row-now";
+        nb.setAttribute("data-rv-run-now", task);
+        nb.title = "将下次运行时间设为现在";
+        nb.textContent = "立即";
+        row.insertBefore(nb, swZone);
+      }
+    }
+  });
+  renderRvHero();
+  renderRvCatChips();
+}
+
+function renderRvCatalogSkeleton() {
+  $("rvCats").innerHTML =
+    '<span class="rv-cat-chip sk-shimmer rv-cat-skel-sm">&nbsp;</span>' +
+    '<span class="rv-cat-chip sk-shimmer rv-cat-skel-md">&nbsp;</span>' +
+    '<span class="rv-cat-chip sk-shimmer rv-cat-skel-lg">&nbsp;</span>';
+  let lines = "";
+  for (let i = 0; i < 5; i++) {
+    lines +=
+      '<div class="rv-task-row"><div class="rv-task-main rv-task-main-skel">' +
+      '<span class="rv-skel-line sk-shimmer rv-skel-w45"></span>' +
+      '<span class="rv-skel-line sk-shimmer rv-skel-sm"></span></div></div>';
+  }
+  $("rvList").innerHTML = `<div class="card rv-sec">${lines}</div>`;
+}
+
+export function renderRvCatalog(anim) {
+  renderRvHeader();
+  renderRvHero();
+  $("rvCatalog").hidden = false;
+  $("rvTask").hidden = true;
+  if (anim === "back") {
+    $("rvCatalog").classList.remove("rv-enter-back");
+    void $("rvCatalog").offsetWidth;
+    $("rvCatalog").classList.add("rv-enter-back");
+  }
+  if (rvState.loadingCatalog || !rvState.summary) {
+    renderRvCatalogSkeleton();
+    return;
+  }
+
+  const menu = rvState.summary.menu || {};
+  const tasks = rvState.summary.tasks || {};
+  const cats = Object.keys(menu);
+  renderRvCatChips();
+  $("rvOnlyEnabled").setAttribute("aria-pressed", rvState.onlyEnabled ? "true" : "false");
+  $("rvSearchClr").hidden = !rvState.search;
+
+  const q = rvState.search.trim().toLowerCase();
+  let secsHtml = "";
+  if (rvState.cat === "all" && !q && !rvState.onlyEnabled) {
+    const enabledList = [];
+    cats.forEach((cat) => {
+      (menu[cat] || []).forEach((t) => {
+        const info = tasks[t];
+        if (info && info.has_scheduler && info.enable) {
+          enabledList.push({
+            t,
+            info,
+            sec: parseShanghaiSec(info.effective_next_run || info.next_run) || 1e15,
+          });
+        }
+      });
+    });
+    enabledList.sort((a, b) => a.sec - b.sec);
+    if (enabledList.length) {
+      secsHtml +=
+        '<section class="rv-sec" data-rv-pinned="1">' +
+        `<div class="rv-sec-hd"><span>已启用 · 按计划排序</span><span class="cnt num">${enabledList.length}</span></div>` +
+        `<div class="card">${enabledList.map((x) => rvTaskRowHtml(x.t, x.info, "")).join("")}</div>` +
+        "</section>";
+    }
+  }
+
+  rvState.matchedTasks = [];
+  cats.forEach((cat) => {
+    if (rvState.cat !== "all" && rvState.cat !== cat) return;
+    const items = (menu[cat] || []).filter((t) => {
+      const info = tasks[t] || {};
+      if (rvState.onlyEnabled && !(info.has_scheduler && info.enable)) return false;
+      if (q) {
+        const zh = rvTr(t, "").toLowerCase();
+        if (zh.indexOf(q) < 0 && t.toLowerCase().indexOf(q) < 0) return false;
+      }
+      return true;
+    });
+    if (!items.length) return;
+    items.forEach((t) => rvState.matchedTasks.push(t));
+    const rowsHtml = items.map((t) => rvTaskRowHtml(t, tasks[t] || {}, q)).join("");
+    secsHtml +=
+      '<section class="rv-sec">' +
+      `<div class="rv-sec-hd"><span>${esc(rvTr(cat, cat))}</span><span class="cnt num">${items.length}</span></div>` +
+      `<div class="card">${rowsHtml}</div></section>`;
+  });
+
+  if (!secsHtml) {
+    secsHtml = `<div class="card rv-empty">${
+      rvState.onlyEnabled || q ? "没有匹配的任务，试试清空搜索或关闭筛选" : "暂无可配置任务"
+    }</div>`;
+  }
+  $("rvList").innerHTML = secsHtml;
+}
+
+export async function openRoleView(pid, opts = {}) {
+  const seq = ++rvState.openSeq;
+  closeRvRoleMenu();
+  stopBoardPolling();
+  $("picker").hidden = true;
+  $("roleview").hidden = false;
+  showErr("");
+
+  const savedScrollY = opts.preserveScroll ? window.scrollY || 0 : 0;
+  if (!opts.preserveScroll) window.scrollTo(0, 0);
+
+  rvState.pid = pid;
+  const knownRole = roleById(pid);
+  rvState.role = knownRole || (rvState.role && rvState.role.id === pid ? rvState.role : null);
+  rvState.task = opts.task || null;
+  rvState.taskArgs = null;
+  rvState.schedOpen = false;
+  if (!opts.preserveScroll) rvState.catalogScrollY = 0;
+  rvState.loadingCatalog = !rvState.summary || rvState.summaryPid !== pid;
+  if (rvState.summaryPid !== pid) {
+    rvState.summary = null;
+    rvState.cat = "all";
+    rvState.onlyEnabled = false;
+    rvState.search = "";
+  }
+  if (opts.push) {
+    const url =
+      `?role=${encodeURIComponent(pid)}` +
+      (rvState.task ? `&task=${encodeURIComponent(rvState.task)}` : "");
+    history.pushState({ pid, task: rvState.task }, "", url);
+  }
+
+  if (rvState.task) {
+    const cached = rvState.argsCache[`${pid}:${rvState.task}`];
+    rvState.taskArgs = cached || null;
+    rvState.loadingTask = !cached;
+    callbacks.renderRvTask();
+  } else if (!opts.preserveScroll || !rvState.summary) {
+    renderRvCatalog();
+  }
+  ensureRoleCatalog();
+
+  try {
+    const [info, summary] = await Promise.all([
+      api.fetchJSON(`/rp/${encodeURIComponent(pid)}/info`),
+      api.fetchJSON(`/rp/${encodeURIComponent(pid)}/tasks_summary`),
+      loadI18n(pid),
+    ]);
+    if (seq !== rvState.openSeq || rvState.pid !== pid) return;
+    rvState.role = info;
+    rvState.summary = summary;
+    rvState.summaryPid = pid;
+    rvState.summaryFetchedAt = Date.now();
+    rvState.loadingCatalog = false;
+    $("rvSearch").value = rvState.search;
+    if (rvState.task) {
+      await callbacks.openTaskDetail(rvState.task, {
+        skipPush: true,
+        silent: !!rvState.taskArgs,
+      });
+    } else {
+      renderRvCatalog();
+      if (opts.preserveScroll) {
+        requestAnimationFrame(() => window.scrollTo(0, savedScrollY));
+      }
+    }
+  } catch (e) {
+    if (seq !== rvState.openSeq) return;
+    rvState.loadingCatalog = false;
+    rvState.loadingTask = false;
+    if (!e || !e.isAuthExpired) {
+      toast("加载失败：" + ((e && e.message) || "请稍后重试"));
+    }
+    if (!rvState.summary) {
+      $("rvList").innerHTML = `<div class="card rv-empty">${esc((e && e.message) || "加载失败，请点击刷新重试")}</div>`;
+    }
+  }
+}
+
+export async function closeRoleView(opts = {}) {
+  if (!opts.force && rvState.task && !callbacks.confirmLeaveDirtyTask()) return;
+  closeRvRoleMenu();
+  // Bug #4 fix: always clear rvState.role when closing roleview!
+  rvState.pid = null;
+  rvState.role = null;
+  rvState.task = null;
+  rvState.taskArgs = null;
+  $("roleview").hidden = true;
+  $("picker").hidden = false;
+  document.title = "运维工作台 · 阴阳师";
+  $all("#rolesCard .role.opening").forEach((c) => {
+    c.classList.remove("opening");
+    const ch = c.querySelector(".role-chev");
+    if (ch) ch.innerHTML = chevRightSvg(15);
+  });
+  if (!opts.skipPush) {
+    history.pushState({ pid: null, task: null }, "", location.pathname);
+  }
+  window.scrollTo(0, 0);
+  if (!rvState.pickerBooted) {
+    await callbacks.initPicker();
+  } else {
+    requestAnimationFrame(() => {
+      syncTabInk();
+      syncPaneHeight(false);
+    });
+    refreshAll(false).catch(() => {});
+  }
+}
+
+export function initRoleCatalog() {
+  $("rvAlertGo").addEventListener("click", () => {
+    if (typeof heroAlertHandler === "function") heroAlertHandler();
+  });
+  $("rvQuietBtn").addEventListener("click", () => {
+    if (typeof heroQuietHandler === "function") heroQuietHandler();
+  });
+  $("rvQuietStrip").addEventListener("click", () => {
+    if (typeof heroQuietHandler === "function") heroQuietHandler();
+  });
+  $("rvReauthBtn").addEventListener("click", () => {
+    if (typeof heroReauthHandler === "function") heroReauthHandler();
+  });
+
+  $("rvBack").addEventListener("click", () => {
+    if (rvState.task) callbacks.closeTaskDetail();
+    else closeRoleView();
+  });
+
+  const roleMenuBtn = $("rvRoleMenuBtn");
+  const roleMenu = $("rvRoleMenu");
+  roleMenuBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const roles = rvRoleMenuRoles();
+    if (roles.length < 2) return;
+    const willShow = !roleMenu.classList.contains("show");
+    roleMenu.classList.toggle("show", willShow);
+    roleMenuBtn.classList.toggle("open", willShow);
+    roleMenuBtn.setAttribute("aria-expanded", willShow ? "true" : "false");
+    if (willShow) {
+      const active = roleMenu.querySelector("button.on") || roleMenu.querySelector("button");
+      if (active) active.focus();
+    }
+  });
+
+  // WAI-ARIA dropdown keyboard navigation for role switcher
+  roleMenu.addEventListener("keydown", (e) => {
+    const items = $all("button", roleMenu);
+    if (!items.length) return;
+    const idx = items.indexOf(document.activeElement);
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      items[(idx + 1 + items.length) % items.length].focus();
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      items[(idx - 1 + items.length) % items.length].focus();
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      items[0].focus();
+    } else if (e.key === "End") {
+      e.preventDefault();
+      items[items.length - 1].focus();
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      closeRvRoleMenu(true);
+    }
+  });
+
+  roleMenu.addEventListener("click", (e) => {
+    const item = e.target.closest("[data-rv-switch-role]");
+    if (!item) return;
+    const newPid = item.getAttribute("data-rv-switch-role");
+    closeRvRoleMenu();
+    if (newPid && newPid !== rvState.pid) {
+      if (rvState.task && !callbacks.confirmLeaveDirtyTask()) return;
+      openRoleView(newPid, { push: true, task: rvState.task });
+    }
+  });
+
+  $("rvRoleSwitch").addEventListener("click", () => {
+    if (rvState.pid) callbacks.toggleSchedule(rvState.pid);
+  });
+
+  $("rvLogBtn").addEventListener("click", () => {
+    if (rvState.pid) callbacks.openLogSheet(rvState.pid);
+  });
+
+  $("rvNextPlan").addEventListener("click", () => {
+    const t = $("rvNextPlan").getAttribute("data-rv-next-task");
+    if (t) callbacks.openTaskDetail(t);
+  });
+
+  $("rvRefreshBtn").addEventListener("click", () => {
+    if (!rvState.pid) return;
+    const b = $("rvRefreshBtn");
+    b.classList.add("spinning");
+    b.disabled = true;
+    // Bug #13 fix: preserve scroll position on manual refresh!
+    openRoleView(rvState.pid, { push: false, preserveScroll: true }).finally(() => {
+      b.classList.remove("spinning");
+      b.disabled = false;
+      toast("已同步任务状态");
+    });
+  });
+
+  // Bug #13 fix: debounce #rvSearch by 120ms
+  $("rvSearch").addEventListener("input", (e) => {
+    rvState.search = e.target.value || "";
+    $("rvSearchClr").hidden = !rvState.search;
+    clearTimeout(searchDebounceTimer);
+    searchDebounceTimer = setTimeout(() => {
+      renderRvCatalog();
+    }, 120);
+  });
+
+  $("rvSearch").addEventListener("keydown", (e) => {
+    if (
+      e.key === "Enter" &&
+      Array.isArray(rvState.matchedTasks) &&
+      rvState.matchedTasks.length === 1
+    ) {
+      e.preventDefault();
+      clearTimeout(searchDebounceTimer);
+      callbacks.openTaskDetail(rvState.matchedTasks[0]);
+    }
+  });
+
+  $("rvSearchClr").addEventListener("click", () => {
+    clearTimeout(searchDebounceTimer);
+    rvState.search = "";
+    $("rvSearch").value = "";
+    renderRvCatalog();
+    $("rvSearch").focus();
+  });
+
+  $("rvOnlyEnabled").addEventListener("click", () => {
+    rvState.onlyEnabled = !rvState.onlyEnabled;
+    renderRvCatalog();
+  });
+
+  $("rvCats").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-rv-cat]");
+    if (!b) return;
+    rvState.cat = b.getAttribute("data-rv-cat");
+    renderRvCatalog();
+    const activeChip = document.querySelector(
+      `#rvCats .rv-cat-chip[data-rv-cat="${cssEscape(rvState.cat)}"]`,
+    );
+    if (activeChip && activeChip.scrollIntoView) {
+      try {
+        activeChip.scrollIntoView({ inline: "center", block: "nearest", behavior: "smooth" });
+      } catch (_) {}
+    }
+  });
+
+  // WAI-ARIA ArrowLeft/ArrowRight on #rvCats tablist
+  $("rvCats").addEventListener("keydown", (e) => {
+    const chips = $all('[role="tab"]', $("rvCats"));
+    if (!chips.length) return;
+    const idx = chips.indexOf(document.activeElement);
+    if (idx < 0) return;
+    let next = -1;
+    if (e.key === "ArrowRight") next = (idx + 1) % chips.length;
+    else if (e.key === "ArrowLeft") next = (idx - 1 + chips.length) % chips.length;
+    if (next >= 0) {
+      e.preventDefault();
+      const targetCat = chips[next].getAttribute("data-rv-cat");
+      rvState.cat = targetCat;
+      renderRvCatalog();
+      const fresh = document.querySelector(
+        `#rvCats .rv-cat-chip[data-rv-cat="${cssEscape(targetCat)}"]`,
+      );
+      if (fresh) fresh.focus();
+    }
+  });
+
+  $("rvList").addEventListener("click", (e) => {
+    const nowBtn = e.target.closest("[data-rv-run-now]");
+    if (nowBtn) {
+      e.stopPropagation();
+      if (nowBtn.disabled || !rvState.pid) return;
+      const nowTask = nowBtn.getAttribute("data-rv-run-now");
+      const nowInfo =
+        rvState.summary && rvState.summary.tasks && rvState.summary.tasks[nowTask];
+      if (!nowInfo) return;
+      const prevNext = nowInfo.next_run;
+      const prevEff = nowInfo.effective_next_run;
+      const prevQLbl = nowInfo.quiet_label;
+      const nowStr = shanghaiNow();
+      nowBtn.disabled = true;
+      nowInfo.next_run = nowStr;
+      // Bug #9 fix: clear stale effective_next_run on Run Now!
+      nowInfo.effective_next_run = null;
+      nowInfo.quiet_label = "";
+      rvFieldCache(nowTask, "scheduler", "next_run", nowStr);
+      api
+        .saveTaskArg(rvState.pid, nowTask, "scheduler", "next_run", "date_time", nowStr)
+        .then(() => {
+          renderRvCatalog();
+          toast(`已将「${rvTr(nowTask, nowTask)}」排入当前就绪队列`);
+        })
+        .catch((err) => {
+          nowInfo.next_run = prevNext;
+          nowInfo.effective_next_run = prevEff;
+          nowInfo.quiet_label = prevQLbl;
+          rvFieldCache(nowTask, "scheduler", "next_run", prevNext);
+          nowBtn.disabled = false;
+          rvSyncToggleInPlace(nowTask);
+          toast("设置失败：" + ((err && err.message) || "请稍后重试"));
+        });
+      return;
+    }
+
+    const sw = e.target.closest("[data-rv-task-toggle]");
+    if (sw) {
+      e.stopPropagation();
+      if (sw.disabled || !rvState.pid) return;
+      const task = sw.getAttribute("data-rv-task-toggle");
+      const info = rvState.summary && rvState.summary.tasks && rvState.summary.tasks[task];
+      if (!info) return;
+      const prev = !!info.enable;
+      const want = !prev;
+      info.enable = want;
+      rvFieldCache(task, "scheduler", "enable", want);
+      sw.setAttribute("aria-checked", want ? "true" : "false");
+      sw.classList.add("pending");
+      sw.disabled = true;
+      rvSyncToggleInPlace(task);
+      api
+        .saveTaskArg(rvState.pid, task, "scheduler", "enable", "boolean", want)
+        .then(() => {
+          toast(`${want ? "已启用「" : "已停用「"}${rvTr(task, task)}」`);
+        })
+        .catch((err) => {
+          info.enable = prev;
+          rvFieldCache(task, "scheduler", "enable", prev);
+          toast("切换失败：" + ((err && err.message) || "请稍后重试"));
+        })
+        .finally(() => {
+          rvSyncToggleInPlace(task);
+        });
+      return;
+    }
+
+    const row = e.target.closest("[data-rv-task]");
+    if (row) callbacks.openTaskDetail(row.getAttribute("data-rv-task"));
+  });
+}
