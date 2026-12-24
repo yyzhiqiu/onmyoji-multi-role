@@ -194,7 +194,9 @@ class TestRoleQuietSchedulerIntegration(unittest.TestCase):
             sys.modules["module.config.config"] = cfg_mod
 
             try:
+                all_saved_mods = dict(sys.modules)
                 import importlib
+                from zoneinfo import ZoneInfo
                 from module import role_store, role_profiles, role_dispatcher
                 orig_d = role_store.D
                 orig_pd = role_profiles.D
@@ -260,7 +262,10 @@ class TestRoleQuietSchedulerIntegration(unittest.TestCase):
                 self.assertEqual(len(plan["waiting"]), 1)
                 self.assertEqual(plan["waiting"][0]["task"], "KekkaiUtilize")
                 self.assertEqual(plan["waiting"][0]["quiet_label"], "后半夜不寄养")
-                self.assertEqual(plan["waiting"][0]["due"], int(datetime(2026, 12, 17, 7, 0).timestamp()))
+                self.assertEqual(
+                    plan["waiting"][0]["due"],
+                    int(datetime(2026, 12, 17, 7, 0, tzinfo=ZoneInfo("Asia/Shanghai")).timestamp()),
+                )
                 # pid2 is in plan['quiet'], NOT in plan['blocked'] (zero red alert!)
                 self.assertEqual(plan["blocked"], [])
                 self.assertEqual(len(plan["quiet"]), 1)
@@ -334,6 +339,12 @@ class TestRoleQuietSchedulerIntegration(unittest.TestCase):
                 role_store.D = orig_d
                 role_profiles.D = orig_pd
                 role_profiles.CONFIG = orig_pcfg
+                for k in list(sys.modules):
+                    if k not in all_saved_mods and (k == "module" or k.startswith("module.") or k in saved_mods):
+                        sys.modules.pop(k, None)
+                for k, v in all_saved_mods.items():
+                    if sys.modules.get(k) is not v:
+                        sys.modules[k] = v
                 for k, v in saved_mods.items():
                     if v is None:
                         sys.modules.pop(k, None)
@@ -354,7 +365,9 @@ class TestRoleQuietSchedulerIntegration(unittest.TestCase):
         self.assertEqual(merged[1]["task"], "KekkaiUtilize")
 
     def test_workbench_html_contains_quiet_sheet_controls(self):
-        html = (ROOT / "workbench" / "index.html").read_text(encoding="utf-8")
+        from tests._workbench_assets import read_workbench_bundle
+
+        html = read_workbench_bundle()
         for token in (
             "quietSheet",
             "rvQuietBtn",

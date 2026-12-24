@@ -8,12 +8,14 @@
 - title-8plus.png：更新前的 qq-title.png（8+ 标志），回退路径用
 - title-dialog.png：2026-11-25 09:35 客户端更新弹窗帧，不能误判成标题页
 """
+import os
+from pathlib import Path
 import sys
 import unittest
 
 import cv2
 
-OAS = "/app/OnmyojiAutoScript"
+OAS = os.environ.get("OAS_ROOT", str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, OAS)
 
 from module.role_vision import kind

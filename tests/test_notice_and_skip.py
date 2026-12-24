@@ -197,8 +197,12 @@ class TestNoticeAndSkip(unittest.TestCase):
     def tearDown(self):
         self.con.close()
         self.tmp.cleanup()
-        sys.modules.clear()
-        sys.modules.update(self._saved_modules)
+        for name in list(sys.modules):
+            if name not in self._saved_modules:
+                sys.modules.pop(name, None)
+        for name, mod in self._saved_modules.items():
+            if sys.modules.get(name) is not mod:
+                sys.modules[name] = mod
 
     def test_add_notice_ack_and_retry(self):
         shot = os.path.join(self.diag_dir, f"{self.pid}-Hunt.png")
@@ -233,8 +237,17 @@ class TestNoticeAndSkip(unittest.TestCase):
         self.assertEqual(row["enabled"], 1)
         self.assertEqual(row["problem"], "")
         self.assertEqual(row["running"], "")
+        # Non-idempotent tasks must not be blindly reset to '允许重试' (prevents double-spend).
         h = self.con.execute("SELECT status FROM history WHERE task='Hunt'").fetchone()
-        self.assertEqual(h[0], "允许重试")
+        self.assertEqual(h[0], "服务重启中断，待确认")
+
+        # Idempotent tasks ('Delegation' / 'KekkaiUtilize' / 'KekkaiActivation') still allow retry.
+        self.con.execute("UPDATE workspace SET running='Delegation', due='2026-11-28 19:30:00' WHERE id=?", (self.pid,))
+        self.con.execute("INSERT INTO history(task,due,a,zone,status) VALUES ('Delegation','2026-11-28 19:30:00','a1','Z1','待核对')")
+        self.con.commit()
+        self.rp.recover()
+        h2 = self.con.execute("SELECT status FROM history WHERE task='Delegation'").fetchone()
+        self.assertEqual(h2[0], "允许重试")
 
     def test_hard_stop_error_classification_and_skip_helper(self):
         self.assertTrue(self.rd.is_hard_stop_error(self.RotationError("角色身份二次核对不一致，未执行日常")))

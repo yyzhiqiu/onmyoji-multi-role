@@ -14,28 +14,32 @@ SRC = ROOT
 
 
 def _load_displacement():
-    for name in ("module", "module.role_store", "module.logger", "module.role_displacement"):
-        sys.modules.pop(name, None)
+    from tests._helpers import isolated_modules
 
     mod_pkg = types.ModuleType("module")
     mod_pkg.__path__ = [os.path.join(SRC, "module")]
-    sys.modules["module"] = mod_pkg
 
     store_mod = types.ModuleType("module.role_store")
     store_mod.database = lambda: None
-    sys.modules["module.role_store"] = store_mod
 
     logger_mod = types.ModuleType("module.logger")
     logger_mod.logger = types.SimpleNamespace(info=lambda *a, **k: None, warning=lambda *a, **k: None)
-    sys.modules["module.logger"] = logger_mod
 
-    spec = importlib.util.spec_from_file_location(
-        "module.role_displacement",
-        os.path.join(SRC, "module", "role_displacement.py"),
-    )
-    disp = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(disp)
-    return disp
+    with isolated_modules(
+        {
+            "module": mod_pkg,
+            "module.role_store": store_mod,
+            "module.logger": logger_mod,
+        },
+        clear_prefixes=("module",),
+    ):
+        spec = importlib.util.spec_from_file_location(
+            "module.role_displacement",
+            os.path.join(SRC, "module", "role_displacement.py"),
+        )
+        disp = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(disp)
+        return disp
 
 
 class TestLaunchAndHandoffTimeouts(unittest.TestCase):

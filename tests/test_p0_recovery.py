@@ -1,37 +1,50 @@
 """Unit tests for P0 layered recovery helpers in module/role_dispatcher.py."""
+import importlib.util
 import sqlite3
-import sys
 import types
 import unittest
 from pathlib import Path
 
-SRC_ROOT = Path(__file__).resolve().parents[1] / 'src'
-sys.path.insert(0, str(SRC_ROOT))
+from tests._helpers import isolated_modules
 
-# Stub heavy OAS dependencies so unit tests run locally without full container deps
-for mod_name in (
-    'filelock',
-    'module.logger',
-    'module.role_board',
-    'module.role_profiles',
-    'module.role_store',
-    'module.config',
-    'module.config.config',
-    'module.config.anti_ban',
-):
-    if mod_name not in sys.modules:
-        m = types.ModuleType(mod_name)
-        sys.modules[mod_name] = m
+SRC_ROOT = Path(__file__).resolve().parents[1]
 
-sys.modules['filelock'].FileLock = object
-sys.modules['filelock'].Timeout = Exception
-sys.modules['module.logger'].logger = types.SimpleNamespace(warning=lambda *a, **k: None, info=lambda *a, **k: None)
-sys.modules['module.role_store'].database = None
-sys.modules['module.role_store'].device_lock = None
-sys.modules['module.config.config'].Config = object
-sys.modules['module.config.anti_ban'].AntiBanGuard = object
 
-from module import role_dispatcher as rd
+def _load_role_dispatcher():
+    stubs = {}
+    for mod_name in (
+        'filelock',
+        'module.logger',
+        'module.role_board',
+        'module.role_profiles',
+        'module.role_store',
+        'module.config',
+        'module.config.config',
+        'module.config.anti_ban',
+    ):
+        stubs[mod_name] = types.ModuleType(mod_name)
+
+    mod_pkg = types.ModuleType('module')
+    mod_pkg.__path__ = [str(SRC_ROOT / 'module')]
+    stubs['module'] = mod_pkg
+    stubs['filelock'].FileLock = object
+    stubs['filelock'].Timeout = Exception
+    stubs['module.logger'].logger = types.SimpleNamespace(warning=lambda *a, **k: None, info=lambda *a, **k: None)
+    stubs['module.role_store'].database = None
+    stubs['module.role_store'].device_lock = None
+    stubs['module.config.config'].Config = object
+    stubs['module.config.anti_ban'].AntiBanGuard = object
+
+    with isolated_modules(stubs, clear_prefixes=('module', 'filelock')):
+        spec = importlib.util.spec_from_file_location(
+            'module.role_dispatcher', str(SRC_ROOT / 'module' / 'role_dispatcher.py')
+        )
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+
+rd = _load_role_dispatcher()
 
 
 class TestP0Recovery(unittest.TestCase):
@@ -76,15 +89,21 @@ class TestP0Recovery(unittest.TestCase):
         self.assertEqual(rd.consume_task_soft_fail(self.db, pid, cmd), 1)
 
     def test_relaunch_to_entry_and_demon_history_filter(self):
+        import sys
+        from unittest.mock import patch
+
         events = []
         dev = types.SimpleNamespace(
             app_stop=lambda: events.append('stop'),
             app_start=lambda: events.append('start'),
         )
+        fake_logger = types.ModuleType('module.logger')
+        fake_logger.logger = types.SimpleNamespace(warning=lambda *a, **k: None, info=lambda *a, **k: None)
         orig_sleep = rd.time.sleep
         rd.time.sleep = lambda s: events.append(('sleep', s))
         try:
-            ok = rd.relaunch_to_entry(dev, lambda pages, lim: events.append(('wait', lim)))
+            with patch.dict(sys.modules, {'module.logger': fake_logger}):
+                ok = rd.relaunch_to_entry(dev, lambda pages, lim: events.append(('wait', lim)))
             self.assertTrue(ok)
             self.assertEqual(events, ['stop', ('sleep', 2), 'start', ('wait', rd.LAUNCH_ENTRY_TIMEOUT)])
         finally:

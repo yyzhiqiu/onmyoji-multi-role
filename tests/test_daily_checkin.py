@@ -3,10 +3,12 @@
 
     docker exec -w /app/OnmyojiAutoScript onmyoji-oas-engine python tests/test_daily_checkin.py
 """
+import os
+from pathlib import Path
 import sys, types, importlib.util, unittest
 import cv2
 
-OAS = "/app/OnmyojiAutoScript"
+OAS = os.environ.get("OAS_ROOT", str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, OAS)
 
 # 只桩掉重依赖，保留真实 RuleImage / logger / exception / cv2。

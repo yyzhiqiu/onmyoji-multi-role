@@ -71,7 +71,8 @@ class TestCourtyardHudNight(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.path, cls.tree = _load()
-        cls.src = open(cls.path, encoding="utf-8").read()
+        with open(cls.path, encoding="utf-8") as fh:
+            cls.src = fh.read()
 
     def test_no_ccoeff_anywhere(self):
         self.assertNotIn("TM_CCOEFF_NORMED", self.src,

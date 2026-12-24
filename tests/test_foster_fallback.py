@@ -108,8 +108,17 @@ def _load_kekkai_module():
 
 class TestFosterFallback(unittest.TestCase):
     def setUp(self):
+        self._saved_modules = dict(sys.modules)
         self.mod = _load_kekkai_module()
         self.ScriptTask = self.mod.ScriptTask
+
+    def tearDown(self):
+        for name in list(sys.modules):
+            if name not in self._saved_modules:
+                sys.modules.pop(name, None)
+        for name, mod in self._saved_modules.items():
+            if sys.modules.get(name) is not mod:
+                sys.modules[name] = mod
 
     def _make_task(self, state_frames):
         obj = self.ScriptTask.__new__(self.ScriptTask)

@@ -1,5 +1,6 @@
 """Unit tests for skipping account switch when the same role is already in yard."""
 from contextlib import contextmanager
+import importlib.util
 from pathlib import Path
 import sqlite3
 import sys
@@ -7,12 +8,13 @@ import types
 import unittest
 from unittest.mock import patch
 
+from tests._helpers import isolated_modules
+
 SRC_ROOT = Path(__file__).resolve().parents[1]
-if str(SRC_ROOT) not in sys.path:
-    sys.path.insert(0, str(SRC_ROOT))
 
 
-def _ensure_stubs():
+def _load_role_dispatcher():
+    stubs = {}
     for mod_name in (
         "filelock",
         "module.logger",
@@ -22,7 +24,6 @@ def _ensure_stubs():
         "module.role_displacement",
         "module.role_handoff",
         "module.role_vision",
-        "module.exception",
         "module.config",
         "module.config.config",
         "module.config.anti_ban",
@@ -32,23 +33,34 @@ def _ensure_stubs():
         "tasks.GameUi.game_ui",
         "tasks.GameUi.page",
     ):
-        if mod_name not in sys.modules:
-            sys.modules[mod_name] = types.ModuleType(mod_name)
+        stubs[mod_name] = types.ModuleType(mod_name)
 
-    sys.modules["filelock"].FileLock = object
-    sys.modules["filelock"].Timeout = Exception
-    sys.modules["module.logger"].logger = types.SimpleNamespace(
+    mod_pkg = types.ModuleType("module")
+    mod_pkg.__path__ = [str(SRC_ROOT / "module")]
+    stubs["module"] = mod_pkg
+    stubs["filelock"].FileLock = object
+    stubs["filelock"].Timeout = Exception
+    stubs["module.logger"].logger = types.SimpleNamespace(
         warning=lambda *a, **k: None,
         info=lambda *a, **k: None,
         error=lambda *a, **k: None,
     )
-    sys.modules["module.logger"].set_file_logger = lambda *a, **k: None
-    sys.modules["module.config.config"].Config = object
-    sys.modules["module.config.anti_ban"].AntiBanGuard = object
+    stubs["module.logger"].set_file_logger = lambda *a, **k: None
+    stubs["module.role_store"].database = None
+    stubs["module.role_store"].device_lock = None
+    stubs["module.config.config"].Config = object
+    stubs["module.config.anti_ban"].AntiBanGuard = object
+
+    with isolated_modules(stubs, clear_prefixes=("module", "tasks", "script", "filelock")):
+        spec = importlib.util.spec_from_file_location(
+            "module.role_dispatcher", str(SRC_ROOT / "module" / "role_dispatcher.py")
+        )
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
 
 
-_ensure_stubs()
-from module import role_dispatcher as rd
+rd = _load_role_dispatcher()
 
 
 class FakeTaskEnd(Exception):
@@ -188,6 +200,8 @@ class TestSkipSwitch(unittest.TestCase):
         fake_handoff.HandoffUnavailable = RuntimeError
         fake_handoff.prepare_switch_surface = lambda *a, **k: None
         fake_handoff.return_from_known_page = lambda *a, **k: True
+        fake_handoff.mark_emulator_dirty = lambda *a, **k: None
+        fake_handoff.clear_emulator_dirty = lambda *a, **k: None
 
         fake_store = types.ModuleType("module.role_store")
         fake_store.database = self._fake_db
@@ -197,14 +211,31 @@ class TestSkipSwitch(unittest.TestCase):
         fake_disp = types.ModuleType("module.role_displacement")
         fake_disp.INTERRUPTED = "INTERRUPTED"
         fake_disp.OFFLINE_INTERRUPTED = "OFFLINE_INTERRUPTED"
-        fake_disp.prepare = lambda r: None
+        fake_disp.prepare = lambda r, **k: None
         fake_disp.arm = lambda r: None
         fake_disp.set_owner = lambda acc: None
+        fake_disp.cooling = lambda *a, **k: {}
 
         fake_exc = types.ModuleType("module.exception")
-        for cls_name in ("FosterPreflightUnclear", "GamePageUnknownError", "GameStuckError", "GameTooManyClickError"):
+        for cls_name in (
+            "FosterPreflightUnclear",
+            "GamePageUnknownError",
+            "GameStuckError",
+            "GameTooManyClickError",
+            "HardStopError",
+            "OrchestratorSignalError",
+        ):
             setattr(fake_exc, cls_name, type(cls_name, (Exception,), {}))
         fake_exc.TaskEnd = FakeTaskEnd
+
+        fake_quiet = types.ModuleType("module.role_quiet")
+        fake_quiet.effective_windows_by_role = lambda *a, **k: {}
+        fake_quiet.active_quiet_until = lambda *a, **k: (None, "")
+        fake_quiet.project_task_due = lambda due, *a, **k: (due, False, "")
+
+        fake_reauth = types.ModuleType("module.role_reauth")
+        fake_reauth.clear_auth_expired = lambda *a, **k: None
+        fake_reauth.mark_auth_expired = lambda *a, **k: None
 
         fake_script_mod = types.ModuleType("script")
         fake_script_mod.Script = FakeScript
@@ -223,13 +254,24 @@ class TestSkipSwitch(unittest.TestCase):
         fake_board.add = lambda *a, **k: None
         fake_board.reason = lambda e: str(e)
 
+        fake_logger = types.ModuleType("module.logger")
+        fake_logger.logger = types.SimpleNamespace(
+            warning=lambda *a, **k: None,
+            info=lambda *a, **k: None,
+            error=lambda *a, **k: None,
+        )
+        fake_logger.set_file_logger = lambda *a, **k: None
+
         with patch.dict(
             sys.modules,
             {
+                "module.logger": fake_logger,
                 "module.role_vision": fake_vision,
                 "module.role_handoff": fake_handoff,
                 "module.role_store": fake_store,
                 "module.role_displacement": fake_disp,
+                "module.role_quiet": fake_quiet,
+                "module.role_reauth": fake_reauth,
                 "module.exception": fake_exc,
                 "script": fake_script_mod,
                 "tasks.GameUi.game_ui": fake_game_ui,

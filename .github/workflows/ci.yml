@@ -7,73 +7,144 @@ on:
     branches: [main]
 
 jobs:
-  verify:
+  lint-and-static:
+    name: Static & Contract Checks
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: Set up Python
+      - name: Set up Python 3.10 (engine target)
         uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: "3.10"
 
-      - name: Set up Node.js
+      - name: Set up Node.js 20
         uses: actions/setup-node@v4
         with:
           node-version: "20"
 
-      - name: Python AST syntax check
+      - name: Python 3.10 AST syntax check
         run: |
           python3 - <<'PY'
           import ast, pathlib
           roots = ["module", "tasks", "web-control", "deploy", "tests"]
-          checked = 0
+          files = []
           for r in roots:
               p = pathlib.Path(r)
-              if not p.exists():
-                  continue
-              for f in sorted(p.rglob("*.py")):
-                  ast.parse(f.read_text(encoding="utf-8"), filename=str(f))
-                  checked += 1
-          print(f"AST check passed for {checked} Python files")
+              if p.exists():
+                  files.extend(sorted(p.rglob("*.py")))
+          for extra in ("script.py", "server.py"):
+              ep = pathlib.Path(extra)
+              if ep.exists():
+                  files.append(ep)
+          for f in files:
+              ast.parse(f.read_text(encoding="utf-8"), filename=str(f), feature_version=(3, 10))
+          print(f"Python 3.10 AST check passed for {len(files)} files")
           PY
 
-      - name: Inline JS syntax check (workbench & web-control)
+      - name: Frontend JS syntax & strict CSP HTML checks
         run: |
           python3 - <<'PY'
-          import pathlib, re, subprocess, tempfile
+          import pathlib, re, subprocess
+
+          js_files = sorted(
+              list(pathlib.Path("workbench/js").rglob("*.js"))
+              + list(pathlib.Path("web-control/static").rglob("*.js"))
+          )
+          assert js_files, "Expected modular JS files under workbench/js and web-control/static"
+          for js in js_files:
+              subprocess.run(["node", "--check", str(js)], check=True)
+          print(f"node --check passed for {len(js_files)} JS modules")
+
           for html_path in (
               pathlib.Path("workbench/index.html"),
               pathlib.Path("web-control/index.html"),
               pathlib.Path("web-control/login.html"),
           ):
               html = html_path.read_text(encoding="utf-8")
-              scripts = re.findall(r"<script(?![^>]*\bsrc=)[^>]*>(.*?)</script>", html, flags=re.S | re.I)
-              assert scripts, f"No inline scripts in {html_path}"
-              for js in scripts:
-                  with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False, encoding="utf-8") as tf:
-                      tf.write(js)
-                      tp = tf.name
-                  subprocess.run(["node", "--check", tp], check=True)
-                  pathlib.Path(tp).unlink(missing_ok=True)
-              print(f"node --check passed: {html_path} ({len(scripts)} script block(s))")
+              inline_scripts = re.findall(r"<script(?![^>]*\bsrc=)[^>]*>(.*?)</script>", html, flags=re.S | re.I)
+              assert not inline_scripts, f"Strict CSP violation: inline <script> found in {html_path}"
+              inline_styles = re.findall(r"<style\b[^>]*>", html, flags=re.I)
+              assert not inline_styles, f"Strict CSP violation: inline <style> found in {html_path}"
+              inline_handlers = re.findall(r"\bon(?:click|load|error|change|input|submit)\s*=", html, flags=re.I)
+              assert not inline_handlers, f"Strict CSP violation: inline handler found in {html_path}"
+              ids = re.findall(r'\bid="([^"]+)"', html)
+              dups = sorted({x for x in ids if ids.count(x) > 1})
+              assert not dups, f"Duplicate DOM IDs in {html_path}: {dups}"
+              print(f"Strict CSP & DOM ID check passed: {html_path} ({len(ids)} unique IDs)")
           PY
 
-      - name: Pure-Python unit tests
+      - name: Deploy & Caddyfile allowlist contract check
+        run: python3 -m unittest tests/test_deploy_and_route_contracts.py -v
+
+  js-unit-tests:
+    name: Workbench JS Unit Tests (Node 20)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Run native node --test suite
+        run: node --test tests/workbench/*.test.mjs
+
+  python-pure-tests:
+    name: Pure-Python Unified Suite (Py ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Run all 28 pure-Python suites (unified UTC, Asia/Shanghai, and reverse order)
         run: |
-          for t in \
-            tests/test_log_scan_fixes.py \
-            tests/test_workbench_enhancements.py \
-            tests/test_reauth.py \
-            tests/test_role_routes_workbench.py \
-            tests/test_notice_and_skip.py \
-            tests/test_activation_rule.py \
-            tests/test_utilize_rule.py \
-            tests/test_foster_fallback.py \
-            tests/test_room_and_hunt_fixes.py \
-            tests/test_role_quiet.py \
+          PURE_TESTS=(
+            tests/test_activation_rule.py
+            tests/test_core_orchestrator_hardening.py
+            tests/test_courtyard_hud_night.py
+            tests/test_delegation_dialogue.py
+            tests/test_delegation_reward_recovery.py
+            tests/test_delegation_stuck.py
+            tests/test_deploy_and_route_contracts.py
+            tests/test_foster_fallback.py
+            tests/test_handoff_update.py
+            tests/test_idle_recheck.py
+            tests/test_launch_and_handoff_timeouts.py
+            tests/test_log_scan_fixes.py
+            tests/test_notice_and_skip.py
+            tests/test_p0_recovery.py
+            tests/test_reauth.py
+            tests/test_role_idle_stop_game.py
+            tests/test_role_quiet.py
+            tests/test_role_routes_workbench.py
             tests/test_role_vision_timeouts.py
-          do
-            echo "=== Running $t ==="
-            python3 -m unittest "$t" -v
+            tests/test_room_and_hunt_fixes.py
+            tests/test_server_security_and_logs.py
+            tests/test_skip_switch.py
+            tests/test_title_16plus_crop.py
+            tests/test_utilize_rule.py
+            tests/test_vision_and_tasks_hardening.py
+            tests/test_web_control_security.py
+            tests/test_weekly_and_richman.py
+            tests/test_workbench_enhancements.py
+          )
+          echo "=== Unified run (TZ=UTC) ==="
+          TZ=UTC python3 -m unittest "${PURE_TESTS[@]}"
+          echo "=== Unified run (TZ=Asia/Shanghai) ==="
+          TZ=Asia/Shanghai python3 -m unittest "${PURE_TESTS[@]}"
+          echo "=== Unified reverse-order run (TZ=UTC) ==="
+          REV_TESTS=()
+          for ((i=${#PURE_TESTS[@]}-1; i>=0; i--)); do
+            REV_TESTS+=("${PURE_TESTS[i]}")
           done
+          TZ=UTC python3 -m unittest "${REV_TESTS[@]}"

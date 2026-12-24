@@ -352,10 +352,11 @@ class TestWorkbenchEnhancements(unittest.TestCase):
             self.assertTrue(normal_2d.exists())
 
     def test_workbench_html_contains_copy_sheet_rule_tags_and_box_buy_amulet(self):
+        from tests._workbench_assets import read_workbench_bundle
+
         if not os.path.isfile(HTML_PATH):
             self.skipTest("ops-workbench HTML is served by Caddy on host, not mounted inside engine container")
-        with open(HTML_PATH, encoding="utf-8") as fh:
-            html = fh.read()
+        html = read_workbench_bundle()
         for token in (
             "copySheet",
             "rvCopyToRoles",

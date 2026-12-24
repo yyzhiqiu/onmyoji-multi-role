@@ -8,11 +8,14 @@ import unittest
 
 try:
     import numpy as np
+    _FAKE_NP = None
 except ModuleNotFoundError:  # pragma: no cover - lightweight stub for bare Python envs
     class _FakeArray:
         def __init__(self, fill=0, shape=(720, 1280, 3)):
             self._fill = fill
             self._shape = shape
+            self.shape = shape
+            self.ndim = len(shape)
 
         def __getitem__(self, item):
             return self
@@ -33,8 +36,8 @@ except ModuleNotFoundError:  # pragma: no cover - lightweight stub for bare Pyth
         def ascontiguousarray(self, arr):
             return arr
 
-    np = _FakeNp("numpy")
-    sys.modules["numpy"] = np
+    _FAKE_NP = _FakeNp("numpy")
+    np = _FAKE_NP
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = ROOT
@@ -77,12 +80,14 @@ def _load_reward_screen(ocr_text="…全京都的猫比我想象中多呢·。�
     })
 
     stub_ocr = _StubOcr(ocr_text, ocr_conf, words, detect_results)
+    if _FAKE_NP is not None:
+        sys.modules["numpy"] = _FAKE_NP
     for name, attrs in (
         ("tasks", {}),
         ("tasks.Delegation", {}),
         ("tasks.Delegation.assets", {"DelegationAssets": assets_cls}),
-        ("module", {}),
-        ("module.ocr", {}),
+        ("module", {"__path__": [os.path.join(SRC, "module")]}),
+        ("module.ocr", {"__path__": [os.path.join(SRC, "module", "ocr")]}),
         ("module.ocr.models", {"get_ocr_model": lambda: stub_ocr}),
     ):
         m = types.ModuleType(name)
@@ -97,6 +102,16 @@ def _load_reward_screen(ocr_text="…全京都的猫比我想象中多呢·。�
 
 
 class TestDelegationDialogue(unittest.TestCase):
+    def setUp(self):
+        self._saved_modules = dict(sys.modules)
+
+    def tearDown(self):
+        for name in list(sys.modules):
+            if name not in self._saved_modules:
+                sys.modules.pop(name, None)
+        for name, mod in self._saved_modules.items():
+            if sys.modules.get(name) is not mod:
+                sys.modules[name] = mod
     def _make_task(self, appear_chat=True, panel_fill=3):
         image = np.full((720, 1280, 3), panel_fill, dtype="uint8")
         return types.SimpleNamespace(

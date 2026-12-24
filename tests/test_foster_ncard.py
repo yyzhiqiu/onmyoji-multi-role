@@ -10,10 +10,12 @@
 白像素 31 贴着 30 的线），65 秒等不到稳定识别就报“未能稳定识别 N 卡候选等级”；
 放宽阈值（边框 0.45、白像素 20、OCR 0.60）后 3 张应读成 available。
 """
+import os
+from pathlib import Path
 import sys, types, importlib.util, unittest
 import cv2
 
-OAS = "/app/OnmyojiAutoScript"
+OAS = os.environ.get("OAS_ROOT", str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, OAS)
 
 # 只桩掉重依赖，保留真实 RuleImage / logger / exception / cv2。

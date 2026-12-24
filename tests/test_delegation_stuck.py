@@ -14,10 +14,12 @@ GameStuckError 从 screenshot() 里抛出来，run() 接住后整单失败、本
 1. screenshot() 直接抛 GameStuckError → check_reward() 返回 0，不抛异常。
 2. 列表页正常、无待领取项（completed_card() 为 None，静默 3 秒）→ 返回 0。
 """
+from pathlib import Path
 import sys, types, importlib.util, unittest
 
-OAS = "/app/OnmyojiAutoScript"
-sys.path.insert(0, OAS)
+from tests._helpers import isolated_modules
+
+OAS = str(Path(__file__).resolve().parents[1])
 
 
 def stub_mod(name, **attrs):
@@ -77,30 +79,48 @@ class FakeTimer:
         return 0.0
 
 
-stub_mod("tasks", __path__=[])
-stub_mod("tasks.GameUi", __path__=[])
-stub_mod("tasks.GameUi.game_ui", GameUi=FakeGameUi)
-stub_mod("tasks.Delegation", __path__=[])
-stub_mod("tasks.Delegation.assets", DelegationAssets=FakeAssets)
-stub_mod("tasks.Delegation.config", DelegationConfig=object)
-stub_mod("tasks.Delegation.reward_screen",
-         result_buttons=lambda self: [],
-         dialogue_text=lambda self, **k: "",
-         raw_dialogue_ocr=lambda self: "")
-stub_mod("module", __path__=[])
-stub_mod("module.logger", logger=FakeLogger())
-stub_mod("module.exception",
-         GameStuckError=GameStuckError,
-         GameTooManyClickError=GameTooManyClickError,
-         TaskEnd=TaskEnd)
-stub_mod("module.base", __path__=[])
-stub_mod("module.base.timer", Timer=FakeTimer)
-stub_mod("tasks.GameUi.page", page_main=object(), page_delegation=object())
+def _load_delegation_module():
+    stubs = {}
 
-spec = importlib.util.spec_from_file_location(
-    "delegation_script_task", OAS + "/tasks/Delegation/script_task.py")
-mod = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(mod)
+    def stub_mod(name, **attrs):
+        m = types.ModuleType(name)
+        for k, v in attrs.items():
+            setattr(m, k, v)
+        stubs[name] = m
+        return m
+
+    stub_mod("cv2")
+    stub_mod("numpy")
+    stub_mod("tasks", __path__=[])
+    stub_mod("tasks.GameUi", __path__=[])
+    stub_mod("tasks.GameUi.game_ui", GameUi=FakeGameUi)
+    stub_mod("tasks.Delegation", __path__=[])
+    stub_mod("tasks.Delegation.assets", DelegationAssets=FakeAssets)
+    stub_mod("tasks.Delegation.config", DelegationConfig=object)
+    stub_mod("tasks.Delegation.reward_screen",
+             result_buttons=lambda self: [],
+             dialogue_text=lambda self, **k: "",
+             raw_dialogue_ocr=lambda self: "")
+    stub_mod("module", __path__=[])
+    stub_mod("module.logger", logger=FakeLogger())
+    stub_mod("module.exception",
+             GameStuckError=GameStuckError,
+             GameTooManyClickError=GameTooManyClickError,
+             TaskEnd=TaskEnd,
+             CRITICAL_TASK_EXCEPTIONS=(TaskEnd,))
+    stub_mod("module.base", __path__=[])
+    stub_mod("module.base.timer", Timer=FakeTimer)
+    stub_mod("tasks.GameUi.page", page_main=object(), page_delegation=object())
+
+    with isolated_modules(stubs, clear_prefixes=("module", "tasks", "delegation_script_task")):
+        spec = importlib.util.spec_from_file_location(
+            "delegation_script_task", OAS + "/tasks/Delegation/script_task.py")
+        loaded = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(loaded)
+        return loaded
+
+
+mod = _load_delegation_module()
 ScriptTask = mod.ScriptTask
 
 # check_reward() 里用到的模板哨兵

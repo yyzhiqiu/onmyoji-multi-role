@@ -13,7 +13,7 @@ import unittest
 from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location(
-    "role_idle_recheck", Path(__file__).parents[1] / "candidate/module/role_idle.py"
+    "role_idle_recheck", Path(__file__).parents[1] / "module/role_idle.py"
 )
 idle = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(idle)

@@ -19,15 +19,17 @@
 处关闭），X 按钮模板在该帧上匹配 -0.097。正向逻辑用桩 OCR 测，真实弹窗
 的识别待下次出现时用日志（“登录弹窗 | 运签面板”）核对。
 """
+import os
+from pathlib import Path
 import sys, types, importlib.util, unittest
 import cv2
 import numpy as np
 
-OAS = "/app/OnmyojiAutoScript"
+OAS = os.environ.get("OAS_ROOT", str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, OAS)
 
 spec = importlib.util.spec_from_file_location(
-    "login_notices_under_test", "/app/OnmyojiAutoScript/module/login_notices.py")
+    "login_notices_under_test", f"{OAS}/module/login_notices.py")
 ln = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ln)
 

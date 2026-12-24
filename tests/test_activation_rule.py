@@ -702,8 +702,9 @@ class TestKekkaiActivationRule(unittest.TestCase):
         self.assertEqual(clicked_exit, ["back_red"])
 
     def test_workbench_ui_star_rules_and_no_min_threshold(self):
-        with open(HTML_PATH, encoding="utf-8") as fh:
-            html = fh.read()
+        from tests._workbench_assets import read_workbench_bundle
+
+        html = read_workbench_bundle()
         for token in (
             "taiko_star_rule",
             "fish_star_rule",

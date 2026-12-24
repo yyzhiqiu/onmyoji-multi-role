@@ -75,9 +75,19 @@ class TestRoleIdleStopGame(unittest.TestCase):
         fake_logger.logger = types.SimpleNamespace(info=lambda *a, **k: None, warning=lambda *a, **k: None)
         fake_logger.set_file_logger = lambda *a, **k: None
 
+        fake_module = types.ModuleType("module")
+        fake_module.__path__ = [str(SRC_ROOT / "module")]
+        fake_module.role_vision = fake_vision
+        fake_module.role_board = fake_board
+        fake_module.role_store = fake_store
+        fake_module.role_profiles = fake_profiles
+        fake_module.role_displacement = fake_disp
+        fake_module.logger = fake_logger
+
         with patch.dict(
             sys.modules,
             {
+                "module": fake_module,
                 "module.role_vision": fake_vision,
                 "module.role_board": fake_board,
                 "module.role_store": fake_store,
