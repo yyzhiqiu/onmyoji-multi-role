@@ -397,9 +397,9 @@ class RichManAssets:
 
 	# Image Rule Assets
 	# 千物宝库 
-	I_TT_ENTER = RuleImage(roi_front=(1140,585,73,76), roi_back=(1140,585,73,76), threshold=0.8, method="Template matching", file="./tasks/RichMan/tt/tt_tt_enter.png")
+	I_TT_ENTER = RuleImage(roi_front=(1140,585,73,76), roi_back=(1120,565,115,115), threshold=0.8, method="Template matching", file="./tasks/RichMan/tt/tt_tt_enter.png")
 	# 确认进入 
-	I_TT_CHECK = RuleImage(roi_front=(141,61,228,67), roi_back=(141,61,228,67), threshold=0.8, method="Template matching", file="./tasks/RichMan/tt/tt_tt_check.png")
+	I_TT_CHECK = RuleImage(roi_front=(141,61,228,67), roi_back=(125,45,260,100), threshold=0.8, method="Template matching", file="./tasks/RichMan/tt/tt_tt_check.png")
 	# description 
 	I_TT_BLACK = RuleImage(roi_front=(710,176,91,90), roi_back=(453,171,589,109), threshold=0.8, method="Template matching", file="./tasks/RichMan/tt/tt_tt_black.png")
 	# description 
@@ -436,6 +436,6 @@ class RichManAssets:
 	# Ocr-description 
 	O_TT_BUY = RuleOcr(roi=(602,509,104,61), area=(602,509,104,61), mode="Full", method="Default", keyword="", name="tt_buy")
 	# Ocr-description 
-	O_TT_NUMBER = RuleOcr(roi=(576,415,58,49), area=(576,415,58,49), mode="Digit", method="Default", keyword="", name="tt_number")
+	O_TT_NUMBER = RuleOcr(roi=(555,418,110,82), area=(555,418,110,82), mode="Digit", method="Default", keyword="", name="tt_number")
 
 

@@ -46,8 +46,8 @@
   },
   {
     "itemName": "tt_number",
-    "roiFront": "576,415,58,49",
-    "roiBack": "576,415,58,49",
+    "roiFront": "555,418,110,82",
+    "roiBack": "555,418,110,82",
     "mode": "Digit",
     "method": "Default",
     "keyword": "",

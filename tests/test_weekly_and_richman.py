@@ -101,6 +101,7 @@ def _common_stubs():
 
     vision_ocr_mod = types.ModuleType("module.ocr.vision_ocr")
     vision_ocr_mod.prepare_bgr_crop = lambda img, roi=None, color="rgb": img
+    vision_ocr_mod.box_bounds = lambda box: (0.0, 0.0, 10.0, 10.0, 5.0, 5.0)
 
     return {
         "cv2": cv2_mod,

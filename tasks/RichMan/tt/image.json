@@ -3,7 +3,7 @@
     "itemName": "tt_enter",
     "imageName": "tt_tt_enter.png",
     "roiFront": "1140,585,73,76",
-    "roiBack": "1140,585,73,76",
+    "roiBack": "1120,565,115,115",
     "method": "Template matching",
     "threshold": 0.8,
     "description": "千物宝库"
@@ -12,7 +12,7 @@
     "itemName": "tt_check",
     "imageName": "tt_tt_check.png",
     "roiFront": "141,61,228,67",
-    "roiBack": "141,61,228,67",
+    "roiBack": "125,45,260,100",
     "method": "Template matching",
     "threshold": 0.8,
     "description": "确认进入"
