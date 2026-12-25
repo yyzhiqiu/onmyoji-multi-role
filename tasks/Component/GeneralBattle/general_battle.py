@@ -226,6 +226,8 @@ class GeneralBattle(BattleWait, GeneralBuff):
                 logger.info("There is no reward, Exit battle")
                 return win
         logger.info("Get reward")
+        self.device.click_record_clear()
+        reward_timer = Timer(1.5)
         while 1:
             self.screenshot()
 
@@ -233,30 +235,18 @@ class GeneralBattle(BattleWait, GeneralBuff):
                 self.click(self.I_OVER_GHOST)
                 continue
 
-            # 如果出现领奖励
-            action_click = random.choice([self.C_REWARD_1, self.C_REWARD_2, self.C_REWARD_3])
-            if (self.appear_then_click(self.I_REWARD, action=action_click, interval=1.5) or
-                self.appear_then_click(self.I_REWARD_GOLD, action=action_click, interval=1.5)#  or
-                # self.appear_then_click(self.I_REWARD_STATISTICS, action=action_click, interval=1.5) or
-                # self.appear_then_click(self.I_REWARD_PURPLE_SNAKE_SKIN, action=action_click, interval=1.5) or
-                # self.appear_then_click(self.I_REWARD_GOLD_SNAKE_SKIN, action=action_click, interval=1.5) or
-                # self.appear_then_click(self.I_REWARD_EXP_SOUL_4, action=action_click, interval=1.5) or
-                # self.appear_then_click(self.I_REWARD_SOUL_5, action=action_click, interval=1.5) or
-                # self.appear_then_click(self.I_REWARD_SOUL_6, action=action_click, interval=1.5)
-                ):
+            # 如果出现领奖励（合并普通/金币结算的冷却与点击名，避免两图同时命中时交替连点误爆连点保护）
+            has_reward = self.appear(self.I_REWARD) or self.appear(self.I_REWARD_GOLD)
+            if has_reward:
+                if reward_timer.reached():
+                    action_click = random.choice([self.C_REWARD_1, self.C_REWARD_2, self.C_REWARD_3])
+                    x, y = action_click.coord()
+                    self.device.click(x, y, control_name=self.I_REWARD.name)
+                    reward_timer.reset()
                 continue
             if self._hook_special_reward():
                 continue
-            if (not self.appear(self.I_REWARD) and
-                not self.appear(self.I_REWARD_GOLD)  # and
-                # not self.appear(self.I_REWARD_STATISTICS) and
-                # not self.appear(self.I_REWARD_PURPLE_SNAKE_SKIN) and
-                # not self.appear(self.I_REWARD_GOLD_SNAKE_SKIN) and
-                # not self.appear(self.I_REWARD_EXP_SOUL_4) and
-                # not self.appear(self.I_REWARD_SOUL_5) and
-                # not self.appear(self.I_REWARD_SOUL_6)
-                ):
-                break
+            break
 
         return win
 

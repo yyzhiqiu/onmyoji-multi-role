@@ -338,8 +338,8 @@ class RichManAssets:
 
 
 	# Swipe Rule Assets
-	# 向下滑动 
-	S_SP_DOWN = RuleSwipe(roi_front=(249,419,486,22), roi_back=(339,300,301,22), mode="default", name="sp_down")
+	# 向下滑动（加大行程至 ~330px，避免名士皮肤多排导致短滑 10 次触发 sp_down 连点保护）
+	S_SP_DOWN = RuleSwipe(roi_front=(320,520,460,24), roi_back=(320,190,460,24), mode="default", name="sp_down")
 
 
 	# Click Rule Assets

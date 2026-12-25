@@ -82,7 +82,11 @@ export function renderRoles() {
   const digestBox = $("digestCard");
   if (digestBox) {
     const view = !state.managing
-      ? buildDigestView(data.lastBoard && data.lastBoard.digest, data.lastRoles)
+      ? buildDigestView(
+          data.lastBoard && data.lastBoard.digest,
+          data.lastRoles,
+          data.lastBoard && data.lastBoard.live,
+        )
       : null;
     if (view && view.rows.length) {
       const sm = view.summary;
@@ -102,8 +106,22 @@ export function renderRoles() {
         sumParts.push(`<span class="dg-stat warn num">${sm.warnCount} 项提醒</span>`);
       }
 
-      const renderCell = (pid, c) =>
-        `<button type="button" class="dg-pill st-${esc(c.state)}" data-q-open-pid="${esc(pid)}" data-q-open-task="${esc(c.task)}" title="${esc(c.title)}"><span class="dg-sym" aria-hidden="true">${esc(c.symbol)}</span><span>${esc(c.label)}</span></button>`;
+      const renderCell = (pid, c) => {
+        const cls = c.running ? "dg-pill st-run" : `dg-pill st-${esc(c.state)}`;
+        const sym = c.running
+          ? '<span class="dg-run-dot" aria-hidden="true"></span>'
+          : `<span class="dg-sym" aria-hidden="true">${esc(c.symbol)}</span>`;
+        return `<button type="button" class="${cls}" data-q-open-pid="${esc(pid)}" data-q-open-task="${esc(c.task)}" title="${esc(c.title)}">${sym}<span>${esc(c.label)}</span></button>`;
+      };
+
+      const topWarn = view.warns && view.warns.length ? view.warns[0] : null;
+      const warnStripHtml = topWarn
+        ? `<button type="button" class="dg-warn-strip" data-q-open-pid="${esc(topWarn.pid)}" data-q-open-task="${esc(topWarn.task)}">` +
+          `<span class="dg-w-tag">提醒</span>` +
+          `<span class="dg-w-txt">${esc(topWarn.roleName)} · ${esc(topWarn.label)}：${esc(topWarn.detail)}</span>` +
+          (view.warns.length > 1 ? `<span class="dg-w-more num">+${view.warns.length - 1}</span>` : "") +
+          `${chevRightSvg(12)}</button>`
+        : "";
 
       const bodyHtml = open
         ? '<div class="dg-body">' +
@@ -120,6 +138,7 @@ export function renderRoles() {
                 "</div></div>",
             )
             .join("") +
+          warnStripHtml +
           "</div>"
         : "";
 

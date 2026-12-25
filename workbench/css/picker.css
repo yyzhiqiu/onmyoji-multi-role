@@ -884,6 +884,57 @@ body.managing .digest-card { display: none; }
   opacity: .55;
 }
 
+.dg-pill.st-run {
+  background: var(--green-bg);
+  color: var(--green);
+  border-color: var(--green-line);
+}
+
+.dg-run-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--green);
+  flex: none;
+  animation: breathe-g 1.8s ease-in-out infinite;
+}
+
+.dg-warn-strip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  margin-top: 4px;
+  padding: 6px 10px;
+  border-radius: 9px;
+  background: var(--amber-bg);
+  border: 1px solid var(--amber-line);
+  color: var(--amber);
+  font-size: 11.5px;
+  text-align: left;
+  min-width: 0;
+}
+
+.dg-w-tag {
+  flex: none;
+  font-weight: 700;
+}
+
+.dg-w-txt {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.dg-w-more {
+  flex: none;
+  font-weight: 700;
+  opacity: .85;
+}
+
 @media (max-width: 440px) {
   .dg-row {
     flex-direction: column;

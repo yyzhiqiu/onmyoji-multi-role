@@ -547,6 +547,174 @@ class TestPillar3HarvestDigest(unittest.TestCase):
                 self.assertEqual(by_pid[pid2]["rich_man"]["state"], "pending")
                 self.assertEqual(by_pid[pid2]["weekly"]["state"], "off")
 
+                # Verify human-readable reason() translations for sp_down & 2-button battle reward ping-pong
+                self.assertIn(
+                    "杂货铺",
+                    role_board.reason("GameTooManyClickError: Too many click for a button: sp_down"),
+                )
+                self.assertIn(
+                    "战斗结算",
+                    role_board.reason("GameTooManyClickError: Too many click between 2 buttons: GB_REWARD, GB_REWARD_GOLD"),
+                )
+
+
+class TestProductionBugFixes(unittest.TestCase):
+    def test_richman_swipe_travel_click_clear_and_bottom_stall(self):
+        # 1) S_SP_DOWN travel in assets.py and swipe.json must be >= 300px
+        swipe_data = json.loads((REPO_ROOT / "tasks" / "RichMan" / "mall" / "special" / "swipe.json").read_text(encoding="utf-8"))
+        fy = int(swipe_data[0]["roiFront"].split(",")[1])
+        by = int(swipe_data[0]["roiBack"].split(",")[1])
+        self.assertGreaterEqual(fy - by, 300)
+        assets_src = (REPO_ROOT / "tasks" / "RichMan" / "assets.py").read_text(encoding="utf-8")
+        self.assertIn("S_SP_DOWN = RuleSwipe(roi_front=(320,520,460,24), roi_back=(320,190,460,24)", assets_src)
+
+        # 2) Mall.execute_mall clears click_record before each shop
+        mall_src = (REPO_ROOT / "tasks" / "RichMan" / "mall" / "mall.py").read_text(encoding="utf-8")
+        self.assertIn("click_record_clear", mall_src)
+        self.assertGreaterEqual(mall_src.count("_reset_clicks()"), 8)
+
+        # 3) _mall_shelf_unchanged detects identical vs changed shelf frames
+        class _FakeArr:
+            def __init__(self, val):
+                self.shape = (720, 1280, 3)
+                self._val = val
+
+            def __getitem__(self, item):
+                return self
+
+            def astype(self, _dt):
+                return self
+
+            def __sub__(self, other):
+                return _FakeDiff(abs(self._val - other._val))
+
+        class _FakeDiff:
+            def __init__(self, d):
+                self._d = d
+
+            def mean(self):
+                return float(self._d)
+
+        stubs = {
+            "numpy": _stub_mod("numpy", int16=int, abs=lambda x: x),
+            "module": _stub_mod("module", __path__=[]),
+            "module.logger": _stub_mod("module.logger", logger=_logger_stub()),
+            "module.atom": _stub_mod("module.atom", __path__=[]),
+            "module.atom.image": _stub_mod("module.atom.image", RuleImage=object),
+            "tasks": _stub_mod("tasks", __path__=[]),
+            "tasks.GameUi": _stub_mod("tasks.GameUi", __path__=[]),
+            "tasks.GameUi.page": _stub_mod("tasks.GameUi.page", page_main=object(), page_guild=object()),
+            "tasks.RichMan": _stub_mod("tasks.RichMan", __path__=[]),
+            "tasks.RichMan.assets": _stub_mod("tasks.RichMan.assets", RichManAssets=object),
+            "tasks.RichMan.config": _stub_mod("tasks.RichMan.config", SpecialRoom=object),
+            "tasks.RichMan.mall": _stub_mod("tasks.RichMan.mall", __path__=[]),
+            "tasks.RichMan.mall.navbar": _stub_mod("tasks.RichMan.mall.navbar", MallNavbar=type("MN", (), {})),
+            "tasks.Component": _stub_mod("tasks.Component", __path__=[]),
+            "tasks.Component.Buy": _stub_mod("tasks.Component.Buy", __path__=[]),
+            "tasks.Component.Buy.buy": _stub_mod("tasks.Component.Buy.buy", Buy=type("B", (), {})),
+        }
+        with isolated_modules(stubs):
+            sp = load_module_from_path("tasks.RichMan.mall.special", REPO_ROOT / "tasks" / "RichMan" / "mall" / "special.py")
+            self.assertTrue(sp._mall_shelf_unchanged(_FakeArr(100), _FakeArr(101)))
+            self.assertFalse(sp._mall_shelf_unchanged(_FakeArr(100), _FakeArr(140)))
+            self.assertFalse(sp._mall_shelf_unchanged(None, _FakeArr(100)))
+
+    def test_demon_encounter_long_battle_timer_and_general_battle_unified_reward(self):
+        # 1) DemonEncounter raises stuck_timer_long to 780s for small-room long boss fights
+        de_src = (REPO_ROOT / "tasks" / "DemonEncounter" / "script_task.py").read_text(encoding="utf-8")
+        self.assertIn("Timer(780, count=780).start()", de_src)
+
+        # 2) GeneralBattle reward settlement uses unified control_name & single timer (no GB_REWARD/GB_REWARD_GOLD ping-pong)
+        gb_src = (REPO_ROOT / "tasks" / "Component" / "GeneralBattle" / "general_battle.py").read_text(encoding="utf-8")
+        self.assertIn("reward_timer = Timer(1.5)", gb_src)
+        self.assertIn("control_name=self.I_REWARD.name", gb_src)
+        self.assertNotIn("appear_then_click(self.I_REWARD_GOLD", gb_src)
+
+    def test_close_fortune_slip_dismisses_wanhua_first_and_falls_back_to_blank_area(self):
+        stubs = {
+            "cached_property": _stub_mod("cached_property", cached_property=functools.cached_property),
+            "cv2": _stub_mod("cv2"),
+            "numpy": _stub_mod("numpy", ascontiguousarray=lambda x: x),
+            "module": _stub_mod("module", __path__=[str(REPO_ROOT / "module")]),
+            "module.base": _stub_mod("module.base", __path__=[]),
+            "module.base.timer": _stub_mod("module.base.timer", Timer=object),
+            "module.base.utils": _stub_mod("module.base.utils", point2str=lambda *a: ""),
+            "module.atom": _stub_mod("module.atom", __path__=[]),
+            "module.atom.image": _stub_mod("module.atom.image", RuleImage=lambda *a, **k: types.SimpleNamespace(name="img")),
+            "module.atom.image_grid": _stub_mod("module.atom.image_grid", ImageGrid=object),
+            "module.logger": _stub_mod("module.logger", logger=_logger_stub()),
+            "module.ocr": _stub_mod("module.ocr", __path__=[str(REPO_ROOT / "module" / "ocr")]),
+            "module.ocr.models": _stub_mod("module.ocr.models", get_ocr_model=lambda: None),
+            "tasks": _stub_mod("tasks", __path__=[str(REPO_ROOT / "tasks")]),
+            "tasks.GameUi": _stub_mod("tasks.GameUi", __path__=[]),
+            "tasks.GameUi.game_ui": _stub_mod("tasks.GameUi.game_ui", GameUi=type("GameUi", (), {})),
+            "tasks.GameUi.default_pages": _stub_mod("tasks.GameUi.default_pages", friend_foster_list=object()),
+            "tasks.GameUi.page": _stub_mod(
+                "tasks.GameUi.page",
+                page_main=object(),
+                page_guild=object(),
+                page_own_growth=object(),
+                page_own_realm=object(),
+                page_friend_realm=object(),
+                page_friend_growth=object(),
+            ),
+            "tasks.Component": _stub_mod("tasks.Component", __path__=[]),
+            "tasks.Component.ReplaceShikigami": _stub_mod("tasks.Component.ReplaceShikigami", __path__=[]),
+            "tasks.Component.ReplaceShikigami.replace_shikigami": _stub_mod(
+                "tasks.Component.ReplaceShikigami.replace_shikigami",
+                ReplaceShikigami=type("RS", (), {}),
+            ),
+            "tasks.Utils": _stub_mod("tasks.Utils", __path__=[]),
+            "tasks.Utils.config_enum": _stub_mod("tasks.Utils.config_enum", ShikigamiClass=types.SimpleNamespace(N="N")),
+            "tasks.KekkaiUtilize": _stub_mod("tasks.KekkaiUtilize", __path__=[str(REPO_ROOT / "tasks" / "KekkaiUtilize")]),
+            "tasks.KekkaiUtilize.assets": _stub_mod("tasks.KekkaiUtilize.assets", KekkaiUtilizeAssets=type("A", (), {})),
+            "tasks.KekkaiUtilize.config": _stub_mod(
+                "tasks.KekkaiUtilize.config",
+                UtilizeRule=object,
+                SelectFriendList=types.SimpleNamespace(SAME_SERVER="S"),
+            ),
+            "tasks.KekkaiUtilize.utils": _stub_mod("tasks.KekkaiUtilize.utils", CardClass=object, target_to_card_class=lambda *a: None),
+        }
+        with isolated_modules(stubs):
+            load_module_from_path("module.exception", REPO_ROOT / "module" / "exception.py")
+            ku = load_module_from_path("tasks.KekkaiUtilize.script_task", REPO_ROOT / "tasks" / "KekkaiUtilize" / "script_task.py")
+
+            # Case 1: Wanhua X falsely matched DC_FORTUNE_CLOSE -> dismisses Wanhua and returns True!
+            task = ku.ScriptTask.__new__(ku.ScriptTask)
+            dismissed_calls = []
+            task.device = types.SimpleNamespace(image=_GridImage(), click=lambda *a, **k: None)
+            task.screenshot = lambda: None
+            task._wait_appear = lambda target, timeout=5: True
+            task._detect_expansion_or_wanhua = lambda: ("wanhua_modal", (525, 438))
+            task._dismiss_expansion_download_prompt = lambda: (dismissed_calls.append(1), True)[1]
+            with patch.object(ku.time, "sleep"):
+                self.assertTrue(task._close_fortune_slip(timeout=5))
+            self.assertEqual(dismissed_calls, [1])
+
+            # Case 2: Genuine DC_FORTUNE_CLOSE X unclickable twice -> 3rd attempt taps blank area (80, 360)!
+            task2 = ku.ScriptTask.__new__(ku.ScriptTask)
+            clicks = []
+            affairs_visible = [False, False, True]
+            task2.device = types.SimpleNamespace(
+                image=_GridImage(),
+                click=lambda x=0, y=0, control_name=None: clicks.append((x, y, control_name)),
+            )
+            task2.screenshot = lambda: None
+            task2.appear = lambda target: True
+            task2.appear_then_click = lambda target: clicks.append(("X", target))
+            task2._detect_expansion_or_wanhua = lambda: None
+            task2._dismiss_expansion_download_prompt = lambda: False
+
+            def fake_wait(target, timeout=5):
+                if target is ku.DC_FORTUNE_CLOSE:
+                    return True
+                return affairs_visible.pop(0) if affairs_visible else True
+
+            task2._wait_appear = fake_wait
+            with patch.object(ku.time, "sleep"):
+                self.assertTrue(task2._close_fortune_slip(timeout=5))
+            self.assertEqual(clicks[-1], (80, 360, "关闭运签面板（点空白处兜底）"))
+
 
 if __name__ == "__main__":
     unittest.main()

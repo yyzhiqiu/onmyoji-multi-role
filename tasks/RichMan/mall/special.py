@@ -14,6 +14,25 @@ from tasks.RichMan.assets import RichManAssets
 from tasks.RichMan.config import SpecialRoom
 
 
+def _mall_shelf_unchanged(prev_img, cur_img) -> bool:
+    """判断杂货铺货架主体区域 [130:560, 150:1060] 滑动前后是否几乎无变化（已触底）。"""
+    if prev_img is None or cur_img is None:
+        return False
+    p_shape = getattr(prev_img, 'shape', None)
+    c_shape = getattr(cur_img, 'shape', None)
+    if not p_shape or p_shape != c_shape or len(p_shape) < 2 or p_shape[0] < 560 or p_shape[1] < 1060:
+        return False
+    try:
+        import numpy as np
+        diff = np.abs(
+            prev_img[130:560, 150:1060].astype(np.int16)
+            - cur_img[130:560, 150:1060].astype(np.int16)
+        )
+        return float(diff.mean()) < 2.0
+    except Exception:
+        return False
+
+
 class Special(Buy, MallNavbar):
 
     def execute_special(self, con: SpecialRoom = None):
@@ -26,6 +45,9 @@ class Special(Buy, MallNavbar):
         if self._enter_special() is False:
             logger.warning('Enter special shop timeout')
             return
+        dev = getattr(self, 'device', None)
+        if hasattr(dev, 'click_record_clear'):
+            dev.click_record_clear()
         notes = getattr(self, '_richman_notes', None)
         need_totem = bool(con.totem_pass)
         need_medium = con.medium_bondling_discs > 0
@@ -36,10 +58,22 @@ class Special(Buy, MallNavbar):
         totem_ok = False
         max_swipes = 6
         swipe_count = 0
+        stalled_swipes = 0
+        prev_swipe_img = None
         loop_deadline = time.monotonic() + 60
         # 向下滑找到购买的物品
         while time.monotonic() < loop_deadline:
             self.screenshot()
+            cur_dev = getattr(self, 'device', None)
+            if prev_swipe_img is not None:
+                if _mall_shelf_unchanged(prev_swipe_img, getattr(cur_dev, 'image', None)):
+                    stalled_swipes += 1
+                    if stalled_swipes >= 2:
+                        logger.info('Special shop reached bottom (shelf unchanged after swipe)')
+                        break
+                else:
+                    stalled_swipes = 0
+                prev_swipe_img = None
             if not totem_done and self.appear(self.I_SP_BUY_TOTEM):
                 totem_ok = self._special_totom(con.totem_pass)
                 totem_done = True
@@ -61,7 +95,9 @@ class Special(Buy, MallNavbar):
                 logger.info('Swipe to bottom')
                 break
 
+            cur_img = getattr(cur_dev, 'image', None)
             if self.swipe(self.S_SP_DOWN, interval=2):
+                prev_swipe_img = cur_img.copy() if hasattr(cur_img, 'copy') else cur_img
                 swipe_count += 1
                 time.sleep(1.2)
         if notes is not None:

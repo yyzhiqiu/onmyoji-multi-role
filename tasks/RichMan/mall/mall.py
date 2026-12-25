@@ -34,18 +34,31 @@ class Mall(Medal, Charisma, Honor, Consignment, Scales, Bondlings):
             return
         self.goto_page(page_mall, confirm_wait=2.5)
 
+        def _reset_clicks():
+            dev = getattr(self, 'device', None)
+            if hasattr(dev, 'click_record_clear'):
+                dev.click_record_clear()
+
         # 寄售屋
+        _reset_clicks()
         self.execute_consignment()
         # 蛇皮
+        _reset_clicks()
         self.execute_scales()
         # 契灵
+        _reset_clicks()
         self.execute_bondlings()
 
-        # 杂货铺
+        # 杂货铺（每个子商店独立清空连点记录，防止跨店 sp_down 累计误触发连点保护）
+        _reset_clicks()
         self.execute_special()
+        _reset_clicks()
         self.execute_honor()
+        _reset_clicks()
         self.execute_friendship()
+        _reset_clicks()
         self.execute_medal()
+        _reset_clicks()
         self.execute_charisma()
 
         # 退出

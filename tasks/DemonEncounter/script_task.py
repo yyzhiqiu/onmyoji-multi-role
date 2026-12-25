@@ -266,7 +266,8 @@ class ScriptTask(GameUi, GeneralBattle, DemonEncounterAssets, SwitchSoul):
         logger.info('进入首领结果核对流程')
         time.sleep(5)
         saved_timer = self.device.stuck_timer_long
-        self.device.stuck_timer_long = Timer(480, count=480).start()
+        # 小车队（<6 人）极·逢魔单局可达 9~13 分钟；放宽长战斗卡死阈值至 780s（外层仍有 18 分钟总超时兜底）。
+        self.device.stuck_timer_long = Timer(780, count=780).start()
         try:
             self.wait_boss_battle()
         finally:

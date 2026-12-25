@@ -9,7 +9,7 @@ from tasks.GameUi.page import page_main, page_guild
 from tasks.GameUi.game_ui import GameUi
 from tasks.Component.Buy.buy import Buy
 from tasks.RichMan.mall.navbar import MallNavbar
-from tasks.RichMan.mall.special import Special
+from tasks.RichMan.mall.special import Special, _mall_shelf_unchanged
 from tasks.RichMan.config import HonorRoom
 
 
@@ -24,6 +24,9 @@ class Honor(Special):
         if self._enter_honor() is False:
             logger.warning('Enter honor shop timeout')
             return
+        dev = getattr(self, 'device', None)
+        if hasattr(dev, 'click_record_clear'):
+            dev.click_record_clear()
         notes = getattr(self, '_richman_notes', None)
         bought = 0
 
@@ -31,10 +34,22 @@ class Honor(Special):
         mystery_bought, black_bought = False, False
         max_swipes = 8
         swipe_count = 0
+        stalled_swipes = 0
+        prev_swipe_img = None
         loop_deadline = time.monotonic() + 60
 
         while time.monotonic() < loop_deadline:
             self.screenshot()
+            cur_dev = getattr(self, 'device', None)
+            if prev_swipe_img is not None:
+                if _mall_shelf_unchanged(prev_swipe_img, getattr(cur_dev, 'image', None)):
+                    stalled_swipes += 1
+                    if stalled_swipes >= 2:
+                        logger.info('Honor shop reached bottom (shelf unchanged after swipe)')
+                        break
+                else:
+                    stalled_swipes = 0
+                prev_swipe_img = None
             if not mystery_bought and con.mystery_amulet and self.appear(self.I_HONOR_BLUE):
                 if self._honor_mystery_amulet(con.mystery_amulet):
                     bought += 1
@@ -56,7 +71,9 @@ class Honor(Special):
             if self.appear(self.I_SP_SWIPE_CHECK):
                 break
 
+            cur_img = getattr(cur_dev, 'image', None)
             if self.swipe(self.S_SP_DOWN, interval=2):
+                prev_swipe_img = cur_img.copy() if hasattr(cur_img, 'copy') else cur_img
                 swipe_count += 1
                 time.sleep(1.2)
         if notes is not None:

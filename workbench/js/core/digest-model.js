@@ -34,9 +34,9 @@ export function normalizeDigestState(rawState) {
 
 /**
  * Aligns backend digest rows with the user's ordered role catalog and computes
- * daily/weekly completion counters and interactive cell view models.
+ * daily/weekly completion counters, live running highlights, and warning list.
  */
-export function buildDigestView(digest, roles) {
+export function buildDigestView(digest, roles, live = null) {
   if (!digest || typeof digest !== "object" || !Array.isArray(digest.rows) || !digest.rows.length) {
     return null;
   }
@@ -71,11 +71,15 @@ export function buildDigestView(digest, roles) {
   }
   if (!orderedPids.length) return null;
 
+  const livePid = live && typeof live === "object" ? String(live.pid || "") : "";
+  const liveTask = live && typeof live === "object" ? String(live.task || "") : "";
+
   let dayDone = 0;
   let dayTotal = 0;
   let weekDone = 0;
   let weekTotal = 0;
   let warnCount = 0;
+  const warns = [];
 
   const rows = orderedPids.map((pid) => {
     const rawRow = rowByPid.get(pid) || {};
@@ -91,7 +95,10 @@ export function buildDigestView(digest, roles) {
       const cellRaw = rawItems[col.key] || {};
       const st = normalizeDigestState(cellRaw.state);
       const task = String(cellRaw.task || col.task || "");
-      const detail = String(cellRaw.detail || STATE_LABELS[st] || "");
+      const running = Boolean(livePid && livePid === pid && liveTask && liveTask === task && st !== "done" && st !== "off");
+      const detail = running
+        ? "执行中"
+        : String(cellRaw.detail || STATE_LABELS[st] || "");
       const periodLabel = col.period === "week" ? "本周" : "今日";
       const cell = {
         key: col.key,
@@ -99,6 +106,7 @@ export function buildDigestView(digest, roles) {
         period: col.period,
         task,
         state: st,
+        running,
         symbol: STATE_SYMBOLS[st],
         detail,
         title: `${roleName} · ${periodLabel}${col.label}：${detail}`,
@@ -112,7 +120,10 @@ export function buildDigestView(digest, roles) {
           dayTotal += 1;
           if (st === "done") dayDone += 1;
         }
-        if (st === "warn") warnCount += 1;
+        if (st === "warn" && !running) {
+          warnCount += 1;
+          warns.push({ pid, roleName, label: col.label, task, detail });
+        }
       }
 
       if (col.period === "week") weekCells.push(cell);
@@ -137,6 +148,7 @@ export function buildDigestView(digest, roles) {
     weekStart: String(digest.week_start || ""),
     columns,
     rows,
+    warns,
     summary: {
       dayDone,
       dayTotal,

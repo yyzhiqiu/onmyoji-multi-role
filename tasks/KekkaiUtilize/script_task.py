@@ -467,9 +467,22 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
             ):
                 return self._close_fortune_slip(timeout=timeout, _retry_after_popup=False)
             return False
+        # 2026-12-25 07:01 实测：「获得万华牌」右上角 X (1186,62) 会误匹配 DC_FORTUNE_CLOSE (1195,55)，
+        # 先核对并清理万华牌/扩展包弹窗，避免对着万华牌 X 空点 3 次导致签到不认领。
+        if self._detect_expansion_or_wanhua() is not None:
+            if self._dismiss_expansion_download_prompt():
+                if self._wait_appear(DC_AFFAIRS_TITLE, timeout=5):
+                    return True
+                if _retry_after_popup:
+                    return self._close_fortune_slip(timeout=timeout, _retry_after_popup=False)
+                return False
         checked_expansion = False
-        for _ in range(3):
-            self.appear_then_click(DC_FORTUNE_CLOSE)
+        for attempt in range(3):
+            if attempt == 2:
+                # 连续 2 次点 X 仍未退出，兜底点击左侧空白处关闭。
+                self.device.click(x=80, y=360, control_name='关闭运签面板（点空白处兜底）')
+            else:
+                self.appear_then_click(DC_FORTUNE_CLOSE)
             time.sleep(1.5)
             if self._wait_appear(DC_AFFAIRS_TITLE, timeout=5):
                 return True

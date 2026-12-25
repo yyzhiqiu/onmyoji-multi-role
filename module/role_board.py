@@ -44,10 +44,18 @@ def reason(raw):
             return "委派奖励详情连续点击聊天，未能完成领奖"
         if button == "UI_UI_BACK_YELLOW":
             return "反复点击返回，游戏仍未离开当前页面，已触发连点保护"
+        if button == "sp_down":
+            return "杂货铺反复下滑仍未找到目标商品，已触发连点保护"
         slot = re.fullmatch(r"shikigami_left_([1-7])", button)
         if slot:
             return f"反复点击第 {slot[1]} 个式神，已触发连点保护"
         return "同一按钮反复点击仍未完成，已触发连点保护，详见角色日志"
+    pair = re.search(r"Too many click between 2 buttons: ([A-Za-z_0-9,\s]+)", raw)
+    if pair:
+        buttons = pair[1]
+        if "GB_REWARD" in buttons:
+            return "战斗结算反复点击领奖未退出，已触发连点保护"
+        return "两个按钮交替反复点击仍未完成，已触发连点保护，详见角色日志"
     if "Cannot goto page[page_main]" in raw:
         return "无法从当前游戏画面返回庭院"
     if "Cannot goto page[page_delegation]" in raw:
