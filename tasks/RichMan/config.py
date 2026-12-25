@@ -89,11 +89,16 @@ class Bondlings(BaseModel):
     medium_bondling_discs: int = Field(title='Medium Bondling Discs', default=0, description='medium_bondling_discs_help')
 
 class GuildStore(BaseModel):
-    # 寮商店
+    # 寮商店（功勋商店，兼容低等级寮：未解锁商品自动跳过）
     enable: bool = Field(title='Enable', default=False)
     mystery_amulet: bool = Field(title='Mystery Amulet', default=False)
     black_daruma_scrap: bool = Field(title='Black Daruma Scrap', default=False)
     skin_ticket: int = Field(title='Skin Ticket', default=0, description='skin_ticket_help')
+    random_six_star_soul: bool = Field(title='Random Six Star Soul', default=False)
+    white_daruma: bool = Field(title='White Daruma', default=False)
+    merit_gift_box: bool = Field(title='Merit Gift Box', default=False)
+    exp_handbook: bool = Field(title='Exp Handbook', default=False)
+    sakura_cake: int = Field(title='Sakura Cake', default=0, description='sakura_cake_help')
 
 
 

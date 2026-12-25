@@ -160,7 +160,7 @@
   "costume_battle_scene_type_help": "",
   "costume_shikigami_12": "拾光之窗",
   "save_touch_fish": "惠比寿的摸鱼行动",
-  "save_touch_fish_help": "默认使用全部存储按钮，主要目的是为了配合真蛇每周打一次即可获得俩次奖励(并不会节省体力)",
+  "save_touch_fish_help": "每周自动存储未打次数（下周双倍领、本周若打了会退还福运御守）；够全存直接全部储存，不够时按阴界之门→寮宴会→首领退治→真蛇顺序逐项储存防止14/14溢出",
   "green_mark_type": "绿标匹配方式",
   "green_mark_type_help": "按坐标点击指定绿标，或按式神名OCR 匹配后点击",
   "green_mark_name": "绿标式神名称",
@@ -175,5 +175,13 @@
   "same_server": "仅同区",
   "different_server": "仅跨区",
   "gift_seimei_fan": "阵容助手赠送晴明扇",
-  "gift_seimei_fan_help": "魅力不足时自动前往式神录→阵容助手→社区，用金币赠送晴明扇至本周上限（绝不消耗勾玉）后再购买蓝票与黑碎"
+  "gift_seimei_fan_help": "魅力不足时自动前往式神录→阵容助手→社区，用金币赠送晴明扇至本周上限（绝不消耗勾玉）后再购买蓝票与黑碎",
+  "store_sign": "礼包屋每日免费礼包",
+  "store_sign_help": "前往商店→礼包屋→日常页签领取免费「每日礼包」（累计50天领整颗御行达摩，内置防误点付费礼包安全校验）",
+  "random_six_star_soul": "随机六星御魂",
+  "white_daruma": "奉为达摩",
+  "merit_gift_box": "功勋礼包",
+  "exp_handbook": "经验手札·中",
+  "sakura_cake": "樱饼",
+  "sakura_cake_help": "功勋商店每周樱饼购买上限（5功勋/个，最多50个；0表示不买）"
 }

@@ -1,0 +1,318 @@
+"""Pure-Python unit tests for:
+1. Store Gift Room free daily gift claiming (anti-payment interlock)
+2. Guild Merit Store (low-level guild X级寮解锁 compatibility + new item switches)
+3. Ebisu Touch Fish smart storage (all-save & partial priority fallback when 13/14 < 14)
+4. Shrine exchange slot '已兑换' recognition
+5. KekkaiUtilize afternoon/evening glowing Courtyard Affairs refresh slot logic
+"""
+from __future__ import annotations
+
+import importlib.util
+import sys
+import types
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+
+def _load(mod_name: str, rel_path: str, extra_stubs: dict | None = None):
+    saved = {mod_name: sys.modules.get(mod_name)}
+    if extra_stubs:
+        for k, v in extra_stubs.items():
+            saved[k] = sys.modules.get(k)
+            sys.modules[k] = v
+    try:
+        spec = importlib.util.spec_from_file_location(mod_name, ROOT / rel_path)
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[mod_name] = mod
+        spec.loader.exec_module(mod)
+        return mod
+    finally:
+        for k, orig in saved.items():
+            if orig is None:
+                sys.modules.pop(k, None)
+            else:
+                sys.modules[k] = orig
+
+
+class TestGiftRoomFreeDailyGift(unittest.TestCase):
+    def setUp(self):
+        self.mod = _load("tasks.DailyTrifles.gift_sign_logic", "tasks/DailyTrifles/gift_sign_logic.py")
+        self.Tok = self.mod.OcrToken
+
+    def test_real_2026_daily_tab_frame_finds_free_claim_and_ignores_paid_packs(self):
+        # Exact OCR coordinates captured from live 2026-12-25 Gift Room Daily screen
+        tokens = [
+            self.Tok("推荐", 175, 96),
+            self.Tok("召唤", 315, 96),
+            self.Tok("全部", 1006, 96),
+            self.Tok("每日礼包", 243, 153),
+            self.Tok("节气风物系列礼", 465, 153),
+            self.Tok("每日优惠礼包", 688, 153),
+            self.Tok("每日符咒包", 911, 153),
+            self.Tok("9天后领御行达摩", 244, 284),
+            self.Tok("领取", 242, 314),
+            self.Tok("328", 466, 314),
+            self.Tok("12", 688, 313),
+            self.Tok("18", 911, 313),
+        ]
+        self.assertTrue(self.mod.is_in_gift_room_daily_view(tokens))
+        action, pt = self.mod.find_free_daily_gift_action(tokens)
+        self.assertEqual(action, "claim")
+        self.assertEqual(pt, (242, 314))
+
+    def test_rejects_paid_pack_with_digits_in_button_band(self):
+        tokens = [
+            self.Tok("每日礼包", 243, 153),
+            self.Tok("领取", 242, 314),
+            self.Tok("68", 275, 314),  # Price digit present -> MUST refuse!
+        ]
+        action, pt = self.mod.find_free_daily_gift_action(tokens)
+        self.assertEqual(action, "unsafe")
+        self.assertIsNone(pt)
+
+    def test_detects_already_claimed_and_locates_daily_vertical_tab(self):
+        tokens_claimed = [
+            self.Tok("每日礼包", 243, 153),
+            self.Tok("已领取", 242, 314),
+        ]
+        action, pt = self.mod.find_free_daily_gift_action(tokens_claimed)
+        self.assertEqual(action, "already_claimed")
+        self.assertIsNone(pt)
+
+        # Live 2026 post-claim frame: 每日礼包 immediately flips from 领取 to 3魂玉 paid tier
+        # while retaining the "8天后领御行达摩" countdown (OCR either reads "3" or drops the tiny
+        # single digit next to the S-Jade icon) -> MUST return already_claimed & never click!
+        for paid_tokens in (
+            [self.Tok("每日礼包", 243, 153), self.Tok("8天后领御行达摩", 244, 283), self.Tok("3", 252, 314)],
+            [self.Tok("每日礼包", 243, 153), self.Tok("8天后领御行达摩", 244, 283)],
+        ):
+            action2, pt2 = self.mod.find_free_daily_gift_action(paid_tokens)
+            self.assertEqual(action2, "already_claimed")
+            self.assertIsNone(pt2)
+
+        # Even when OCR merges adjacent right-side tabs (日常 y≈230 + 特权 y≈335 -> box y1=195..y2=370),
+        # aim at the upper quarter so we hit 日常 instead of 特权!
+        tab_tokens = [self.Tok("限时", 1208, 130), self.Tok("日常", 1208, 402)]
+        self.assertEqual(self.mod.find_gift_room_daily_tab(tab_tokens), (1208, 402))
+        merged_tokens = [self.Tok("日常二持权", 1209, 284, 1185, 195, 1233, 370)]
+        mx, my = self.mod.find_gift_room_daily_tab(merged_tokens)
+        self.assertEqual(mx, 1209)
+        self.assertLessEqual(my, 245)
+
+
+class TestGuildStoreLowLevelCompatibility(unittest.TestCase):
+    def setUp(self):
+        self.mod = _load("_t_guild_store_logic", "tasks/RichMan/guild_store_logic.py")
+        self.Tok = self.mod.OcrToken
+
+    def test_parses_live_level3_guild_store_page1_and_page2_with_locked_banners(self):
+        # Live page 1 tokens (Level 3 guild)
+        p1_tokens = [
+            self.Tok("440/500", 803, 29),
+            self.Tok("8871", 1002, 29),
+            self.Tok("240", 1203, 29),
+            self.Tok("招福达摩", 380, 186),
+            self.Tok("15", 392, 349),
+            self.Tok("功勋礼包", 605, 186),
+            self.Tok("本周剩余数量7", 605, 312),
+            self.Tok("30", 616, 350),
+            self.Tok("樱饼", 830, 187),
+            self.Tok("本周剩余数量50", 832, 312),
+            self.Tok("5", 834, 349),
+            self.Tok("经验手札·中", 605, 438),
+            self.Tok("本周剩余数量2", 607, 564),
+            self.Tok("90", 616, 598),
+            self.Tok("奉为达摩", 830, 438),
+            self.Tok("本周剩余数量1", 830, 564),
+            self.Tok("110", 846, 598),
+        ]
+        self.assertEqual(self.mod.parse_guild_merit_balance(p1_tokens), 8871)
+        p1_cards = {c.spec.key: c for c in self.mod.parse_guild_store_cards(p1_tokens)}
+        self.assertEqual(p1_cards["merit_gift_box"].status, "available")
+        self.assertEqual(p1_cards["merit_gift_box"].remain, 7)
+        self.assertEqual(p1_cards["merit_gift_box"].price, 30)
+        self.assertEqual(p1_cards["white_daruma"].remain, 1)
+        self.assertEqual(p1_cards["white_daruma"].price, 110)
+        self.assertEqual(p1_cards["sakura_cake"].remain, 50)
+
+        # Live page 2 tokens (Level 3 guild: 6-star soul unlocked; blue/black/skin locked at L4/L5/L6!)
+        p2_tokens = [
+            self.Tok("8871", 1002, 29),
+            self.Tok("随机六星御魂", 380, 160),
+            self.Tok("本周剩余数量2", 382, 287),
+            self.Tok("200", 398, 324),
+            self.Tok("神秘的符咒", 830, 161),
+            self.Tok("4级寮解锁", 829, 286),
+            self.Tok("120", 848, 324),
+            self.Tok("御行碎片礼包", 604, 413),
+            self.Tok("5级寮解锁", 605, 539),
+            self.Tok("200", 622, 576),
+            self.Tok("皮肤券", 829, 413),
+            self.Tok("6级寮解锁", 830, 539),
+            self.Tok("10", 841, 575),
+        ]
+        p2_cards = {c.spec.key: c for c in self.mod.parse_guild_store_cards(p2_tokens)}
+        self.assertEqual(p2_cards["random_six_star_soul"].status, "available")
+        self.assertEqual(p2_cards["random_six_star_soul"].remain, 2)
+        self.assertEqual(p2_cards["mystery_amulet"].status, "locked")
+        self.assertEqual(p2_cards["mystery_amulet"].unlock_level, 4)
+        self.assertEqual(p2_cards["black_daruma_scrap"].status, "locked")
+        self.assertEqual(p2_cards["black_daruma_scrap"].unlock_level, 5)
+        self.assertEqual(p2_cards["skin_ticket"].status, "locked")
+        self.assertEqual(p2_cards["skin_ticket"].unlock_level, 6)
+
+        # Purchase quantities respect balance, remain, config cap, and return 0 for locked items
+        self.assertEqual(self.mod.compute_purchase_quantity(p2_cards["mystery_amulet"], 2, 8871), 0)
+        self.assertEqual(self.mod.compute_purchase_quantity(p2_cards["random_six_star_soul"], 2, 8871), 2)
+        self.assertEqual(self.mod.compute_purchase_quantity(p2_cards["random_six_star_soul"], 2, 250), 1)
+        self.assertEqual(self.mod.compute_purchase_quantity(p1_cards["sakura_cake"], 15, 8871), 15)
+
+        # Live single-item purchase modal (奉为达摩 remain=1): centered title (639, 211) + gold merit price button (667, 521)
+        modal_tokens = [
+            self.Tok("奉为达摩", 639, 211),
+            self.Tok("110", 667, 521),
+        ]
+        self.assertTrue(self.mod.is_any_guild_purchase_modal_open(modal_tokens))
+        self.assertEqual(
+            self.mod.find_guild_purchase_modal_button(modal_tokens, p1_cards["white_daruma"].spec, 110),
+            (640, 521),
+        )
+        self.assertFalse(self.mod.is_any_guild_purchase_modal_open(p1_tokens))
+
+    def test_build_wanted_guild_items_respects_all_new_and_legacy_fields(self):
+        con = types.SimpleNamespace(
+            enable=True,
+            mystery_amulet=True,
+            black_daruma_scrap=True,
+            skin_ticket=5,
+            random_six_star_soul=True,
+            white_daruma=True,
+            merit_gift_box=False,
+            exp_handbook=False,
+            sakura_cake=20,
+        )
+        wanted = self.mod.build_wanted_guild_items(con)
+        self.assertEqual(
+            wanted,
+            {
+                "sakura_cake": 20,
+                "white_daruma": 1,
+                "random_six_star_soul": 2,
+                "mystery_amulet": 2,
+                "black_daruma_scrap": 1,
+                "skin_ticket": 5,
+            },
+        )
+
+
+class TestTouchFishSmartStorage(unittest.TestCase):
+    def setUp(self):
+        self.mod = _load("_t_touch_fish_logic", "tasks/WeeklyTrifles/touch_fish_logic.py")
+        self.Tok = self.mod.OcrToken
+
+    def test_live_13_of_14_tickets_falls_back_to_highest_priority_individual_save(self):
+        # Exact OCR tokens from live 2026-12-25 Touch Fish screen (13/14 tickets vs 14 total cost!)
+        tokens = [
+            self.Tok("13/14", 1197, 32),
+            self.Tok("真·八岐大蛇", 1004, 233),
+            self.Tok("储存", 1111, 234),
+            self.Tok("可存2次", 979, 257),
+            self.Tok("阴阳寮宴会", 1031, 326),
+            self.Tok("储存", 1149, 326),
+            self.Tok("可存2次", 1016, 350),
+            self.Tok("首领退治", 1021, 418),
+            self.Tok("储存", 1149, 418),
+            self.Tok("可存1次", 1016, 442),
+            self.Tok("阴界之门", 983, 511),
+            self.Tok("储存", 1112, 512),
+            self.Tok("可存3次", 979, 534),
+            self.Tok("全部", 1156, 603),
+            self.Tok("储存", 1155, 647),
+        ]
+        self.assertEqual(self.mod.parse_lucky_tickets(tokens), (13, 14))
+        rows = self.mod.parse_touch_fish_rows(tokens)
+        self.assertEqual(len(rows), 4)
+        save_all_xy = self.mod.find_save_all_button(tokens)
+        self.assertIsNotNone(save_all_xy)
+
+        # With 13 tickets (< 14 total), MUST NOT give up! Must pick 阴界之门 first (priority #1, batch=3)
+        action, xy, label, batch = self.mod.plan_touch_fish_action(13, rows, save_all_xy=save_all_xy, save_all_cost=14)
+        self.assertEqual(action, "save_one")
+        self.assertEqual(xy, (1112, 512))
+        self.assertEqual(batch, 3)
+        self.assertIn("阴界之门", label)
+
+        # With 14 tickets (>= 14 total), clicks 全部储存 directly!
+        action2, xy2, _, _ = self.mod.plan_touch_fish_action(14, rows, save_all_xy=save_all_xy, save_all_cost=14)
+        self.assertEqual(action2, "save_all")
+        self.assertEqual(xy2, save_all_xy)
+
+        # With 1 ticket left: skips 2-ticket rows and picks 阴阳寮宴会 (only 1 ticket!)
+        action3, xy3, label3, batch3 = self.mod.plan_touch_fish_action(1, rows, save_all_xy=save_all_xy, save_all_cost=14)
+        self.assertEqual(action3, "save_one")
+        self.assertEqual(xy3, (1149, 326))
+        self.assertEqual(batch3, 1)
+        self.assertIn("阴阳寮宴会", label3)
+
+        # With 0 tickets: cleanly reports insufficient
+        action4, xy4, _, batch4 = self.mod.plan_touch_fish_action(0, rows, save_all_xy=save_all_xy, save_all_cost=14)
+        self.assertEqual(action4, "insufficient")
+        self.assertIsNone(xy4)
+        self.assertEqual(batch4, 0)
+
+    def test_detects_last_week_blocking_overlay_and_save_dialog_controls(self):
+        tokens = [self.Tok("上周存储", 646, 87), self.Tok("点击空白处关闭", 640, 698)]
+        self.assertTrue(self.mod.has_last_week_overlay(tokens))
+        self.assertFalse(self.mod.has_last_week_overlay([self.Tok("本周储存", 636, 196)]))
+
+        # 奖励存储 dialog has 点击空白处关闭 too -> MUST NOT be mistaken for 上周存储 overlay!
+        dialog_tokens = [
+            self.Tok("奖励存储", 647, 92),
+            self.Tok("+", 708, 508),
+            self.Tok("储存", 673, 619),
+            self.Tok("点击空白处关闭", 640, 698),
+        ]
+        self.assertFalse(self.mod.has_last_week_overlay(dialog_tokens))
+        plus_xy, confirm_xy = self.mod.find_save_dialog_controls(dialog_tokens)
+        self.assertEqual(plus_xy, (708, 508))
+        self.assertEqual(confirm_xy, (673, 619))
+
+
+class TestShrineAndAffairsRefresh(unittest.TestCase):
+    def test_shrine_bought_text_detection(self):
+        src = (ROOT / "tasks/RichMan/shrine.py").read_text(encoding="utf-8")
+        start = src.index("def is_shrine_slot_bought_text(")
+        end = src.index("\n\nclass Shrine(")
+        ns = {}
+        exec(src[start:end], ns)
+        fn = ns["is_shrine_slot_bought_text"]
+        self.assertTrue(fn("已兑换"))
+        self.assertTrue(fn("已 兑 换"))
+        self.assertFalse(fn("1500"))
+        self.assertFalse(fn(""))
+        self.assertFalse(fn(None))
+
+    def test_kekkai_utilize_affairs_refresh_slot_boundaries(self):
+        src = (ROOT / "tasks/KekkaiUtilize/script_task.py").read_text(encoding="utf-8")
+        start = src.index("    @staticmethod\n    def _affairs_refresh_slot(")
+        end = src.index("\n    def _has_checkin_templates(")
+        fn_src = "\n".join(line[4:] for line in src[start:end].splitlines() if not line.strip().startswith("@staticmethod"))
+        ns = {}
+        exec(fn_src, ns)
+        slot = ns["_affairs_refresh_slot"]
+        self.assertIsNone(slot(0))
+        self.assertIsNone(slot(11))
+        self.assertEqual(slot(12), "pm")
+        self.assertEqual(slot(19), "pm")
+        self.assertEqual(slot(20), "eve")
+        self.assertEqual(slot(23), "eve")
+
+
+if __name__ == "__main__":
+    unittest.main()

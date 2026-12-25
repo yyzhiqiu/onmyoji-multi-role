@@ -24,20 +24,27 @@ class ScriptTask(GameUi, Summon, DailyTriflesAssets):
 
     def run(self):
         con = self.config.daily_trifles.trifles_config
+        notes = []
         # 每日召唤
         if con.one_summon:
             self.run_one_summon()
+            notes.append('每日召唤')
         if con.guild_wish:
             pass
         # 友情点
         if con.friend_love:
             self.run_friend_love()
+            notes.append('友情点')
         # 吉闻
         if con.luck_msg:
             self.run_luck_msg()
+            notes.append('吉闻')
         # 商店签到 or 购买寿司
         if con.store_sign or con.buy_sushi_count > 0:
-            self.run_store()
+            store_note = self.run_store()
+            if store_note:
+                notes.append(store_note)
+        self.result_message = ' · '.join(notes) or '每日琐事已巡检'
         self.set_next_run('DailyTrifles', success=True, finish=False)
         raise TaskEnd('DailyTrifles')
 
@@ -208,30 +215,116 @@ class ScriptTask(GameUi, Summon, DailyTriflesAssets):
         self.ui_click(self.I_UI_BACK_RED, self.I_CHECK_MAIN)
 
     def run_store(self):
+        notes = []
         self.goto_page(page_mall, confirm_wait=3)
 
         if self.config.daily_trifles.trifles_config.store_sign:
-            self.run_store_sign()
+            note = self.run_store_sign()
+            if note:
+                notes.append(note)
         if self.config.daily_trifles.trifles_config.buy_sushi_count > 0:
             self.run_buy_sushi()
+            notes.append('购买体力')
 
         self.goto_page(page_mall, skip_first_screenshot=False, timeout=8)
         self.goto_page(page_main)
+        return ' · '.join(notes)
 
-    def run_store_sign(self):
+    def _ocr_gift_room_tokens(self):
+        from module.ocr.models import get_ocr_model
+        from module.ocr.vision_ocr import prepare_bgr_crop
+        from tasks.DailyTrifles.gift_sign_logic import extract_ocr_tokens
+
+        bgr = prepare_bgr_crop(getattr(self.device, 'image', None), color='rgb')
+        if bgr is None:
+            return []
+        return extract_ocr_tokens(get_ocr_model().detect_and_ocr(bgr), min_score=0.65)
+
+    def run_store_sign(self) -> str:
+        """商店 → 礼包屋 → 右侧「日常」页签 → 领取免费「每日礼包」（累计50天送整黑蛋）。
+
+        严格防误购联锁：只点击标题精确为「每日礼包」且按钮文字严格为「领取/免费领取」、
+        按钮区不含任何数字/魂玉/勾玉标记的卡片，绝不触碰付费礼包。
+        """
+        import time as _time
+        from tasks.DailyTrifles.gift_sign_logic import (
+            find_free_daily_gift_action,
+            find_gift_room_daily_tab,
+            find_gift_room_subtab,
+            is_in_gift_room_daily_view,
+        )
 
         self.goto_page(page_store_gift_room)
-        self.screenshot()
-        self.appear_then_click(self.I_GIFT_RECOMMEND, interval=1)
-        logger.info('Enter store sign')
-        sleep(1)  # 等个动画
-        self.screenshot()
-        if not self.appear(self.I_GIFT_SIGN):
-            logger.warning('There is no gift sign')
-            return
+        logger.info('进入礼包屋，准备领取免费「每日礼包」')
+        sleep(1.2)
 
-        if self.ui_get_reward(self.I_GIFT_SIGN, click_interval=2.5):
-            logger.info('Get reward of gift sign')
+        # 1. 切换到右侧「日常」页签（2026 版默认进入「限时」页签）
+        tab_deadline = _time.monotonic() + 14.0
+        in_daily = False
+        while _time.monotonic() < tab_deadline:
+            self.screenshot()
+            tokens = self._ocr_gift_room_tokens()
+            if is_in_gift_room_daily_view(tokens):
+                in_daily = True
+                break
+            tab_xy = find_gift_room_daily_tab(tokens)
+            if tab_xy is not None:
+                self.device.click(x=tab_xy[0], y=tab_xy[1], control_name='礼包屋日常页签')
+            else:
+                self.device.click(x=1208, y=402, control_name='礼包屋日常页签兜底')
+            sleep(1.5)
+
+        if not in_daily:
+            logger.warning('礼包屋未能确认进入「日常」页签，安全退出')
+            return '礼包屋未确认日常页'
+
+        # 2. 查找并校验免费「每日礼包」卡片
+        claim_deadline = _time.monotonic() + 18.0
+        clicked = 0
+        tried_subtab = False
+        while _time.monotonic() < claim_deadline:
+            self.screenshot()
+            if clicked > 0 and self.ui_reward_appear_click():
+                dismiss_end = min(claim_deadline, _time.monotonic() + 6.0)
+                sleep(0.5)
+                while _time.monotonic() < dismiss_end:
+                    self.screenshot()
+                    if not self.appear(self.I_UI_REWARD, threshold=0.6):
+                        break
+                    self.ui_reward_appear_click()
+                logger.info('礼包屋免费「每日礼包」领取成功')
+                return '礼包屋每日礼包已领取'
+
+            tokens = self._ocr_gift_room_tokens()
+            action, pt = find_free_daily_gift_action(tokens)
+            if action == 'already_claimed':
+                if clicked > 0:
+                    logger.info('礼包屋免费「每日礼包」已变为已领取状态')
+                    return '礼包屋每日礼包已领取'
+                logger.info('礼包屋免费「每日礼包」今日已领取')
+                return '礼包屋每日礼包今日已领'
+            if action == 'claim' and pt is not None:
+                if clicked >= 2:
+                    sleep(0.8)
+                    continue
+                self.device.click(x=pt[0], y=pt[1], control_name='领取礼包屋免费每日礼包')
+                clicked += 1
+                sleep(1.5)
+                continue
+            if action == 'not_found' and not tried_subtab:
+                sub_xy = find_gift_room_subtab(tokens, ('全部', '推荐'))
+                if sub_xy is not None:
+                    self.device.click(x=sub_xy[0], y=sub_xy[1], control_name='礼包屋日常全部页签')
+                    tried_subtab = True
+                    sleep(1.2)
+                    continue
+            if action == 'unsafe':
+                logger.warning('礼包屋「每日礼包」按钮未通过免费安全校验，停止点击防止误购')
+                return '礼包屋安全拦截跳过'
+            sleep(0.8)
+
+        logger.warning('礼包屋免费「每日礼包」领取超时')
+        return '礼包屋每日礼包未确认'
 
     def run_buy_sushi(self):
 

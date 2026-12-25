@@ -34,8 +34,8 @@ class ScriptTask(GameUi, WeeklyTriflesAssets):
         if con.share_secret:
             parts.append(self._share_secret())
         if con.save_touch_fish:
-            self._save_touch_fish()
-            parts.append('摸鱼已处理')
+            tf_note = self._save_touch_fish()
+            parts.append(tf_note or '摸鱼已处理')
         if con.broken_amulet and con.broken_amulet > 0:
             self._broken_amulet(con.broken_amulet)
             parts.append(f'破碎符咒{con.broken_amulet}')
@@ -89,17 +89,129 @@ class ScriptTask(GameUi, WeeklyTriflesAssets):
                 logger.warning('Share timeout. The reward may have been obtained')
                 return False
 
-    def _save_touch_fish(self):
-        """
-        惠比寿的摸鱼行动
-        :return:
-        """
+    @staticmethod
+    def _load_touch_fish_logic():
+        try:
+            from tasks.WeeklyTrifles import touch_fish_logic as mod
+            return mod
+        except ImportError:
+            import importlib.util
+            import sys
+            from pathlib import Path
+
+            mod_name = '_wt_touch_fish_logic_fallback'
+            if mod_name in sys.modules:
+                return sys.modules[mod_name]
+            spec = importlib.util.spec_from_file_location(
+                mod_name,
+                Path(__file__).resolve().parent / 'touch_fish_logic.py',
+            )
+            mod = importlib.util.module_from_spec(spec)
+            sys.modules[mod_name] = mod
+            spec.loader.exec_module(mod)
+            return mod
+
+    def _ocr_touch_fish_tokens(self):
+        try:
+            from module.ocr.models import get_ocr_model
+            from module.ocr.vision_ocr import prepare_bgr_crop
+
+            bgr = prepare_bgr_crop(getattr(self.device, 'image', None), color='rgb')
+            if bgr is None:
+                return []
+            tf_logic = self._load_touch_fish_logic()
+            return tf_logic.extract_touch_fish_tokens(get_ocr_model().detect_and_ocr(bgr), min_score=0.65)
+        except Exception:
+            return []
+
+    def _dismiss_touch_fish_overlays(self, timeout: float = 10.0) -> None:
+        """清除「上周存储 · 点击空白处关闭」气泡或首次进入引导弹窗，避免挡住储存与返回按钮。"""
+        tf_logic = self._load_touch_fish_logic()
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            self.screenshot()
+            if self.appear_then_click(self.I_WT_HAPPY_GET, interval=1.0):
+                sleep(0.8)
+                continue
+            reward_fn = getattr(self, 'ui_reward_appear_click', None)
+            if callable(reward_fn) and reward_fn():
+                sleep(0.5)
+                continue
+            tokens = self._ocr_touch_fish_tokens()
+            if self.appear(self.I_WT_LAST_SAVE) or tf_logic.has_last_week_overlay(tokens):
+                dev = getattr(self, 'device', None)
+                if dev is not None and hasattr(dev, 'click'):
+                    dev.click(x=95, y=360, control_name='关闭摸鱼上周存储提示')
+                else:
+                    self.ui_click_until_smt_disappear(
+                        random_click(ltrb=(True, False, False, False)), self.I_WT_LAST_SAVE, timeout=6
+                    )
+                    return
+                sleep(1.0)
+                continue
+            return
+
+    def _confirm_touch_fish_dialog(self, batch_count: int = 1, timeout: float = 10.0) -> bool:
+        """确认「奖励存储」弹窗：按 batch_count 点 + 号后点击底部「储存」按钮。"""
+        tf_logic = self._load_touch_fish_logic()
+        deadline = time.monotonic() + timeout
+        adjusted = False
+        confirmed = False
+        while time.monotonic() < deadline:
+            self.screenshot()
+            if self.appear_then_click(self.I_WT_HAPPY_GET, interval=1.0):
+                confirmed = True
+                sleep(0.6)
+                continue
+            reward_fn = getattr(self, 'ui_reward_appear_click', None)
+            if callable(reward_fn) and reward_fn():
+                confirmed = True
+                sleep(0.5)
+                continue
+            tokens = self._ocr_touch_fish_tokens()
+            plus_xy, confirm_xy = tf_logic.find_save_dialog_controls(tokens)
+            if confirm_xy is not None:
+                if not adjusted and batch_count > 1 and plus_xy is not None:
+                    for _ in range(batch_count - 1):
+                        self.device.click(x=plus_xy[0], y=plus_xy[1], control_name='增加摸鱼储存次数')
+                        sleep(0.35)
+                    adjusted = True
+                    sleep(0.35)
+                self.device.click(x=confirm_xy[0], y=confirm_xy[1], control_name='确认奖励存储')
+                confirmed = True
+                sleep(1.1)
+                continue
+            if self.appear_then_click(self.I_WT_TF_CONFIRM, interval=1.0):
+                confirmed = True
+                sleep(0.8)
+                continue
+            btn = next(
+                (t for t in tokens if t.text in ('确定', '确认', '确认储存', '确认存储') and 420 <= t.cx <= 880 and 420 <= t.cy <= 650),
+                None,
+            )
+            if btn is not None:
+                self.device.click(x=int(btn.cx), y=int(btn.cy), control_name='确认摸鱼储存')
+                confirmed = True
+                sleep(0.8)
+                continue
+            if confirmed:
+                return True
+            sleep(0.4)
+        return confirmed
+
+    def _save_touch_fish(self) -> str:
+        """惠比寿的摸鱼行动：优先全部储存；御守不足全存时按高价值顺序逐项储存，避免 14/14 溢出。"""
+        tf_logic = self._load_touch_fish_logic()
+
         logger.hr('Touch fish start')
         self.goto_page(page_guild)
-        # 防止入口被折叠
+        # 防止左侧入口被折叠横幅盖住
         fold_timer = Timer(15).start()
+        goto_tf_asset = getattr(self, 'I_GUILD_GOTO_TF', None)
         while 1:
             self.screenshot()
+            if goto_tf_asset is not None and self.appear(goto_tf_asset):
+                break
             if self.appear_then_click(self.I_WT_OPEN_FOLD_WINDOW, interval=1):
                 continue
             if self.appear(self.I_WT_FOLD_WINDOW, interval=1):
@@ -107,43 +219,112 @@ class ScriptTask(GameUi, WeeklyTriflesAssets):
             if fold_timer.reached():
                 logger.warning('Touch fish fold window timeout')
                 break
-        # 保存次数，后续做了也会邮件返还福运御守
+
         self.goto_page(page_touch_fish)
         self.ui_click_until_smt_disappear(
             random_click(ltrb=(True, False, False, False)), self.I_WT_LAST_SAVE, timeout=15
         )
-        sleep(0.5)  # 等待动画
-        if self.appear(self.I_WT_SAVE_ALL):
-            cu_tickts, _, _ = self.O_WT_LUCKY_TICKETS.ocr(self.device.image)
-            logger.info(f"当前的福运御守数量：{cu_tickts}")
-            cost_tickts = self.O_WT_SAVE_COST.ocr(self.device.image)
-            logger.info(f"全部存储需要花费的福运御守数量：{cost_tickts}")
+        self._dismiss_touch_fish_overlays(timeout=6.0)
+        sleep(0.5)
+
+        saved_actions: list[str] = []
+        self.screenshot()
+        tokens = self._ocr_touch_fish_tokens()
+        parsed_counter = tf_logic.parse_lucky_tickets(tokens)
+        if parsed_counter is not None:
+            cu_tickets, cap_tickets = parsed_counter
+        else:
+            cu_tickets, _, cap_tickets = self.O_WT_LUCKY_TICKETS.ocr(self.device.image)
+
+        raw_cost = self.O_WT_SAVE_COST.ocr(self.device.image) if self.appear(self.I_WT_SAVE_ALL) else None
+        cost_tickets = raw_cost if isinstance(raw_cost, int) and 0 < raw_cost <= 30 else None
+        logger.info(f'当前的福运御守数量：{cu_tickets}/{cap_tickets}，全部储存消耗：{cost_tickets}')
+
+        # 路径 A：御守足够「全部储存」——保留标准节流重试点击与确认闭环
+        if self.appear(self.I_WT_SAVE_ALL) and cost_tickets is not None and cu_tickets >= cost_tickets:
             not_save_flag = True
-            get_timer = Timer(15)
-            get_timer.start()
+            get_timer = Timer(15).start()
             while 1:
                 self.screenshot()
                 if self.appear_then_click(self.I_WT_HAPPY_GET, interval=1):
                     continue
-                if cu_tickts >= cost_tickts and not_save_flag:
+                if not_save_flag:
                     if self.appear_then_click(self.I_WT_SAVE_ALL, interval=1):
                         not_save_flag = False
                     continue
                 if self.appear_then_click(self.I_WT_TF_CONFIRM, interval=1):
                     continue
-                if self.appear(self.I_WT_TF_SAVE_SUCCESS) and not self.appear(
-                    self.I_WT_SAVE_ALL
-                ):
-                    logger.info('Touch fish save success')
-                    break
-                if cu_tickts < cost_tickts and not_save_flag:
-                    logger.warning('Touch fish tickts not enough, exit!')
+                if self.appear(self.I_WT_TF_SAVE_SUCCESS) and not self.appear(self.I_WT_SAVE_ALL):
+                    logger.info('Touch fish save all success')
+                    saved_actions.append(f'全部储存(消耗{cost_tickets})')
                     break
                 if get_timer.reached():
-                    logger.warning('Touch fish timeout, exit!')
+                    logger.warning('Touch fish save all timeout, exit!')
                     break
+        else:
+            # 路径 B：御守不足全存（如 13/14 vs 14）或全部储存按钮未识别时，按高价值顺序逐项储存
+            loop_deadline = time.monotonic() + 120.0
+            no_change_streak = 0
+            prev_tickets: int | None = None
+            for step in range(10):
+                if time.monotonic() >= loop_deadline:
+                    logger.warning('摸鱼行动达到总时长上限，结束储存')
+                    break
+                self.screenshot()
+                tokens = self._ocr_touch_fish_tokens()
+                if self.appear(self.I_WT_LAST_SAVE) or tf_logic.has_last_week_overlay(tokens):
+                    self._dismiss_touch_fish_overlays(timeout=4.0)
+                    self.screenshot()
+                    tokens = self._ocr_touch_fish_tokens()
+                parsed_counter = tf_logic.parse_lucky_tickets(tokens)
+                if parsed_counter is not None:
+                    cu_tickets, cap_tickets = parsed_counter
+                else:
+                    cu_tickets, _, cap_tickets = self.O_WT_LUCKY_TICKETS.ocr(self.device.image)
+
+                if prev_tickets is not None and cu_tickets == prev_tickets:
+                    no_change_streak += 1
+                    if no_change_streak >= 2:
+                        logger.info(f'摸鱼御守数量连续未变化({cu_tickets})，停止重试')
+                        break
+                else:
+                    no_change_streak = 0
+
+                rows = tf_logic.parse_touch_fish_rows(tokens)
+                save_all_xy = tf_logic.find_save_all_button(tokens)
+                raw_cost = self.O_WT_SAVE_COST.ocr(self.device.image) if save_all_xy is not None else None
+                save_all_cost = raw_cost if isinstance(raw_cost, int) and 0 < raw_cost <= 30 else None
+
+                action, click_xy, label, batch_count = tf_logic.plan_touch_fish_action(
+                    cu_tickets,
+                    rows,
+                    save_all_xy=save_all_xy,
+                    save_all_cost=save_all_cost,
+                )
+                logger.info(
+                    f'摸鱼逐项巡检 step={step + 1}: 御守={cu_tickets}/{cap_tickets}, '
+                    f'可存行={[(r.spec.display_name, r.remain_saves) for r in rows]}, 决策={action}({label})'
+                )
+                if action in ('done', 'insufficient') or click_xy is None:
+                    break
+                prev_tickets = cu_tickets
+                self.device.click(x=click_xy[0], y=click_xy[1], control_name=label)
+                sleep(1.0)
+                if self._confirm_touch_fish_dialog(batch_count=batch_count, timeout=10.0):
+                    saved_actions.append(label)
+                sleep(0.8)
+                if action == 'save_all':
+                    break
+
+        self._dismiss_touch_fish_overlays(timeout=4.0)
         logger.hr('Touch fish finished')
         self.goto_page(page_main)
+
+        if saved_actions:
+            if any(a.startswith('全部储存') for a in saved_actions):
+                return '摸鱼全部储存'
+            return f'摸鱼储存{len(saved_actions)}次'
+        return '摸鱼已巡检'
 
     def _dismiss_collection_popup(self) -> bool:
         """关闭图鉴内偶发的「下载插画 / 取消」弹窗。"""

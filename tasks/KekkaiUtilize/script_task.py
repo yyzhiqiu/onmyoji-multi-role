@@ -546,8 +546,21 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
             return False
 
     @staticmethod
+    def _now_shanghai() -> datetime:
+        return datetime.now(timezone(timedelta(hours=8)))
+
+    @staticmethod
     def _today_shanghai_str() -> str:
         return datetime.now(timezone(timedelta(hours=8))).strftime('%Y-%m-%d')
+
+    @staticmethod
+    def _affairs_refresh_slot(hour: int) -> str | None:
+        """返回午间/晚间补领时段槽位（12:00-19:59 -> 'pm'，20:00-23:59 -> 'eve'，上午返回 None）。"""
+        if 12 <= hour < 20:
+            return 'pm'
+        if 20 <= hour <= 23:
+            return 'eve'
+        return None
 
     def _has_checkin_templates(self) -> bool:
         from pathlib import Path
@@ -572,17 +585,96 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
             logger.warning(f'每日签到：读取今日签到缓存失败，继续检查：{exc}')
             return False
 
+    def _is_affairs_slot_done(self, slot_token: str) -> bool:
+        pid = self._checkin_role_pid()
+        if not pid or not slot_token:
+            return False
+        try:
+            from module.role_store import database
+            with database() as db:
+                row = db.execute('SELECT v FROM meta WHERE k=?', (f'daily_checkin_slot:{pid}',)).fetchone()
+            return bool(row and row[0] == slot_token)
+        except Exception:
+            return False
+
+    def _mark_affairs_slot_done(self, slot_token: str) -> None:
+        pid = self._checkin_role_pid()
+        if not pid or not slot_token:
+            return
+        try:
+            from module.role_store import database
+            with database() as db:
+                db.execute('INSERT OR REPLACE INTO meta(k,v) VALUES(?,?)', (f'daily_checkin_slot:{pid}', slot_token))
+        except Exception as exc:
+            logger.warning(f'庭院事务补领：写入时段缓存失败：{exc}')
+
     def _mark_daily_checkin_done_today(self) -> None:
         pid = self._checkin_role_pid()
         if not pid:
             return
         try:
             from module.role_store import database
-            today = self._today_shanghai_str()
+            now_sh = self._now_shanghai()
+            today = now_sh.strftime('%Y-%m-%d')
+            slot = self._affairs_refresh_slot(now_sh.hour)
             with database() as db:
                 db.execute('INSERT OR REPLACE INTO meta(k,v) VALUES(?,?)', (f'daily_checkin_done:{pid}', today))
+                if slot:
+                    db.execute(
+                        'INSERT OR REPLACE INTO meta(k,v) VALUES(?,?)',
+                        (f'daily_checkin_slot:{pid}', f'{today}:{slot}'),
+                    )
         except Exception as exc:
             logger.warning(f'每日签到：写入今日签到缓存失败：{exc}')
+
+    def _maybe_refresh_affairs_if_glowing(self):
+        """午间(12-20点)/晚间(20-24点)若庭院事务发光红点重新亮起，顺手一键补领体力/寮包/周末加成。"""
+        now_sh = self._now_shanghai()
+        slot = self._affairs_refresh_slot(now_sh.hour)
+        if not slot:
+            return None
+        slot_token = f"{now_sh.strftime('%Y-%m-%d')}:{slot}"
+        if self._is_affairs_slot_done(slot_token):
+            return None
+        if not self._has_checkin_templates():
+            return None
+        self.goto_page(page_main)
+        glowing = False
+        for _ in range(2):
+            self.screenshot()
+            if self.appear(DC_ICON):
+                glowing = True
+                break
+            time.sleep(0.5)
+        if not glowing:
+            return None
+        logger.info(f'庭院事务：检测到午晚发光红点（{slot}），顺手打开一键补领')
+        if not self.appear_then_click(DC_ICON):
+            return None
+        if not self._wait_appear(DC_AFFAIRS_TITLE, timeout=10):
+            return None
+        aborting = False
+        try:
+            self._dismiss_affairs_guide()
+            self.device.click(x=1155, y=180, control_name='庭院事务日常页签')
+            time.sleep(1.2)
+            if self._click_onekey_complete():
+                self._dismiss_max_level_extract_prompt()
+                self._dismiss_expansion_download_prompt()
+                self._close_fortune_slip(timeout=3)
+                self._mark_affairs_slot_done(slot_token)
+                label = '庭院事务午间补领' if slot == 'pm' else '庭院事务晚间补领'
+                logger.info(f'{label}完成')
+                return label
+            # 发光但未找到一键完成，标记本时段避免反复打开
+            self._mark_affairs_slot_done(slot_token)
+            return None
+        except CRITICAL_TASK_EXCEPTIONS:
+            aborting = True
+            raise
+        finally:
+            if not aborting:
+                self._close_affairs()
 
     def _sign_row_already_completed(self, row_y: int) -> bool:
         """检查「每日一签」行右侧按钮区域是否已盖「已完成」章（新版列表签到后行仍保留）。"""
@@ -606,6 +698,9 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
 
     def _daily_checkin(self):
         if self._is_daily_checkin_done_today():
+            refreshed = self._maybe_refresh_affairs_if_glowing()
+            if refreshed:
+                return refreshed
             logger.info('每日签到：今日已记录完成，跳过重复检查')
             return None
         # 模板缺失时不要静默跳过（会被误读成“今日已签到”），明确记一条警告。
