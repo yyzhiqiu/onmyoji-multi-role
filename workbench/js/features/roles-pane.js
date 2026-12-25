@@ -1,3 +1,4 @@
+import { buildDigestView } from "../core/digest-model.js";
 import { cssEscape, esc, roleMetaText } from "../core/format.js";
 import { roleQuietHomeHint } from "../core/quiet-model.js";
 import { filterRoles, hasNotice, isRoleRestricted, roleDotCls, roleNextHint } from "../core/selectors.js";
@@ -18,7 +19,9 @@ import {
   archiveSvg,
   arrowDownSvg,
   arrowUpSvg,
+  chevDownSvg,
   chevRightSvg,
+  chevUpSvg,
   gripSvg,
   moonSvg,
   pencilSvg,
@@ -74,6 +77,66 @@ export function renderRoles() {
           .join("")
       : '<div class="bin-none">回收站是空的</div>';
     setHtml("bin", $("binList"), bHtml);
+  }
+
+  const digestBox = $("digestCard");
+  if (digestBox) {
+    const view = !state.managing
+      ? buildDigestView(data.lastBoard && data.lastBoard.digest, data.lastRoles)
+      : null;
+    if (view && view.rows.length) {
+      const sm = view.summary;
+      const open = !!state.digestOpen;
+      const sumParts = [];
+      if (sm.dayTotal > 0) {
+        sumParts.push(
+          `<span class="dg-stat num${sm.allDayDone ? " all-done" : ""}">今日 ${sm.dayDone}/${sm.dayTotal}</span>`,
+        );
+      }
+      if (sm.weekTotal > 0) {
+        sumParts.push(
+          `<span class="dg-stat num${sm.allWeekDone ? " all-done" : ""}">本周 ${sm.weekDone}/${sm.weekTotal}</span>`,
+        );
+      }
+      if (sm.warnCount > 0) {
+        sumParts.push(`<span class="dg-stat warn num">${sm.warnCount} 项提醒</span>`);
+      }
+
+      const renderCell = (pid, c) =>
+        `<button type="button" class="dg-pill st-${esc(c.state)}" data-q-open-pid="${esc(pid)}" data-q-open-task="${esc(c.task)}" title="${esc(c.title)}"><span class="dg-sym" aria-hidden="true">${esc(c.symbol)}</span><span>${esc(c.label)}</span></button>`;
+
+      const bodyHtml = open
+        ? '<div class="dg-body">' +
+          '<div class="dg-legend"><span class="dg-leg-role">角色</span><span class="dg-leg-grp"><span>今日</span><span class="dg-leg-dot" aria-hidden="true">·</span><span>本周</span></span></div>' +
+          view.rows
+            .map(
+              (row) =>
+                `<div class="dg-row${row.enabled ? "" : " paused"}">` +
+                `<button type="button" class="dg-role" data-open="${esc(row.pid)}" title="打开 ${esc(row.name)} 配置">${esc(row.name)}</button>` +
+                '<div class="dg-pills">' +
+                row.dayCells.map((c) => renderCell(row.pid, c)).join("") +
+                (row.weekCells.length ? '<span class="dg-sep" aria-hidden="true"></span>' : "") +
+                row.weekCells.map((c) => renderCell(row.pid, c)).join("") +
+                "</div></div>",
+            )
+            .join("") +
+          "</div>"
+        : "";
+
+      const dgHtml =
+        `<button type="button" class="dg-hd" data-digest-toggle aria-expanded="${open ? "true" : "false"}">` +
+        `<span class="dg-ttl">收菜总览</span>` +
+        (view.shortDate ? `<span class="dg-date num">${esc(view.shortDate)}</span>` : "") +
+        `<span class="dg-stats">${sumParts.join('<span class="dg-dot" aria-hidden="true">·</span>')}</span>` +
+        `<span class="dg-chev" aria-hidden="true">${open ? chevUpSvg(14) : chevDownSvg(14)}</span>` +
+        `</button>` +
+        bodyHtml;
+      setHtml("digest", digestBox, dgHtml);
+      digestBox.hidden = false;
+    } else {
+      setHtml("digest", digestBox, "");
+      digestBox.hidden = true;
+    }
   }
 
   const filterBar = $("rolesFilterBar");

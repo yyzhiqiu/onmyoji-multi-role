@@ -4,7 +4,23 @@ import { api, data, rvState, state } from "../state/store.js";
 
 export const ORDER_KEY = "oas-role-order-v1";
 export const CACHE_KEY = "oas-workbench-cache-v1";
+export const DIGEST_OPEN_KEY = "oas-digest-open-v1";
 export const CACHE_TTL_MS = 5 * 60 * 1000;
+
+export function loadDigestOpen() {
+  try {
+    const v = localStorage.getItem(DIGEST_OPEN_KEY);
+    return v === null ? true : v !== "0";
+  } catch (_) {
+    return true;
+  }
+}
+
+export function saveDigestOpen(open) {
+  try {
+    localStorage.setItem(DIGEST_OPEN_KEY, open ? "1" : "0");
+  } catch (_) {}
+}
 
 export function loadOrder() {
   try {

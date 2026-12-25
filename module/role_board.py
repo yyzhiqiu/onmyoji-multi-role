@@ -12,6 +12,27 @@ from module.role_store import database
 
 LIMIT = 2000
 _NEXT_RUN_CACHE: dict[str, tuple[int, list[tuple[str, str]]]] = {}
+_TASK_FLAGS_CACHE: dict[str, tuple[int, dict[str, bool]]] = {}
+
+DIGEST_COLUMNS = (
+    {"key": "checkin", "label": "签到", "period": "day", "task": "KekkaiUtilize"},
+    {"key": "gift", "label": "礼包", "period": "day", "task": "KekkaiUtilize"},
+    {"key": "area_boss", "label": "地鬼", "period": "day", "task": "AreaBoss"},
+    {"key": "demon", "label": "逢魔", "period": "day", "task": "DemonEncounter"},
+    {"key": "rich_man", "label": "商店", "period": "week", "task": "RichMan"},
+    {"key": "weekly", "label": "摸鱼", "period": "week", "task": "WeeklyTrifles"},
+)
+_DIGEST_HISTORY_TASKS = ("AreaBoss", "DemonEncounter", "RichMan", "WeeklyTrifles")
+_DIGEST_WARN_MARKERS = (
+    "已跳过",
+    "失败",
+    "已延后",
+    "中断",
+    "进度不可确认",
+    "未完成",
+    "未识别",
+    "异常",
+)
 
 
 def reason(raw):
@@ -261,9 +282,149 @@ def next_upcoming(names, enabled=None, eff_windows=None, *, excluded_pids=None):
     return {'pid': pid, 'task': command, 'due': int(dt.timestamp())}
 
 
+def _read_task_flags(pid: str) -> dict[str, bool]:
+    """按文件 mtime 轻量读取收菜总览所需的任务启用状态与每日礼包开关。"""
+    path = profiles.CONFIG / (pid + '.json')
+    try:
+        mtime = path.stat().st_mtime_ns
+    except OSError:
+        _TASK_FLAGS_CACHE.pop(pid, None)
+        return {}
+    cached = _TASK_FLAGS_CACHE.get(pid)
+    if cached is not None and cached[0] == mtime:
+        return cached[1]
+    try:
+        data = json.loads(path.read_text(encoding='utf-8'))
+    except Exception:
+        return {}
+    if not isinstance(data, dict):
+        return {}
+
+    def _task_on(key: str) -> bool:
+        block = data.get(key)
+        sched = block.get('scheduler') if isinstance(block, dict) else None
+        return bool(isinstance(sched, dict) and sched.get('enable'))
+
+    ku = data.get('kekkai_utilize')
+    ku_cfg = ku.get('utilize_config') if isinstance(ku, dict) else None
+    gift_on = _task_on('kekkai_utilize') and bool(
+        ku_cfg.get('gift_room_daily_free', True) if isinstance(ku_cfg, dict) else True
+    )
+    flags = {
+        'KekkaiUtilize': _task_on('kekkai_utilize'),
+        'gift_room_daily_free': gift_on,
+        'AreaBoss': _task_on('area_boss'),
+        'DemonEncounter': _task_on('demon_encounter'),
+        'RichMan': _task_on('rich_man'),
+        'WeeklyTrifles': _task_on('weekly_trifles'),
+    }
+    if len(_TASK_FLAGS_CACHE) > 256:
+        _TASK_FLAGS_CACHE.clear()
+    _TASK_FLAGS_CACHE[pid] = (mtime, flags)
+    return flags
+
+
+def _classify_digest_status(task: str, status: str | None) -> str:
+    """将 history.status 归类为 done / pending / warn。"""
+    text = str(status or '').strip()
+    if not text or text in ('待核对', '允许重试'):
+        return 'pending'
+    if any(marker in text for marker in _DIGEST_WARN_MARKERS):
+        return 'warn'
+    if task == 'DemonEncounter' and '未开始首领' in text:
+        return 'pending'
+    return 'done'
+
+
+def compute_harvest_digest(db, rows, now_dt=None) -> dict:
+    """汇总各角色今日（签到/礼包/地鬼/逢魔）与本周（商店/摸鱼）收菜完成度。"""
+    now_sh = to_shanghai(now_dt) if now_dt is not None else datetime.now(TZ)
+    today_str = now_sh.strftime('%Y-%m-%d')
+    day_start_sh = now_sh.replace(hour=0, minute=0, second=0, microsecond=0)
+    monday_sh = day_start_sh - timedelta(days=day_start_sh.weekday())
+    # SQLite history.stamp 为 UTC (CURRENT_TIMESTAMP)，换算为上海 00:00 对应的 UTC 边界。
+    day_start_utc = (day_start_sh - timedelta(hours=8)).strftime('%Y-%m-%d %H:%M:%S')
+    week_start_utc = (monday_sh - timedelta(hours=8)).strftime('%Y-%m-%d %H:%M:%S')
+
+    meta_map: dict[str, str] = {}
+    try:
+        for m in db.execute(
+            "SELECT k, v FROM meta WHERE k LIKE 'daily_checkin_done:%' OR k LIKE 'gift_room_free_done:%'"
+        ).fetchall():
+            meta_map[m[0]] = str(m[1] or '')
+    except Exception:
+        meta_map = {}
+
+    day_hist: dict[tuple[str, str, str], str] = {}
+    week_hist: dict[tuple[str, str, str], str] = {}
+    try:
+        marks = ','.join('?' for _ in _DIGEST_HISTORY_TASKS)
+        hist_rows = db.execute(
+            f"""SELECT task, a, zone, status, stamp FROM history
+            WHERE stamp >= ? AND task IN ({marks})
+            ORDER BY stamp DESC, rowid DESC""",
+            (week_start_utc, *_DIGEST_HISTORY_TASKS),
+        ).fetchall()
+        for h in hist_rows:
+            h_key = (h[1], h[2], h[0])
+            h_status = str(h[3] or '')
+            h_stamp = str(h[4] or '')
+            if h_key not in week_hist:
+                week_hist[h_key] = h_status
+            if h_stamp >= day_start_utc and h_key not in day_hist:
+                day_hist[h_key] = h_status
+    except Exception:
+        day_hist = {}
+        week_hist = {}
+
+    digest_rows = []
+    for r in rows:
+        pid = r['id']
+        acct = r['account']
+        zone = r['zone']
+        role_enabled = bool(r['enabled'])
+        flags = _read_task_flags(pid)
+
+        def _meta_item(meta_key: str, task_cmd: str, flag_enabled: bool, done_label: str) -> dict:
+            if meta_map.get(meta_key) == today_str:
+                return {'state': 'done', 'task': task_cmd, 'detail': done_label}
+            if not role_enabled or not flag_enabled:
+                return {'state': 'off', 'task': task_cmd, 'detail': '未启用'}
+            return {'state': 'pending', 'task': task_cmd, 'detail': '待执行'}
+
+        def _hist_item(hist_map: dict, task_cmd: str, flag_enabled: bool) -> dict:
+            raw = hist_map.get((acct, zone, task_cmd))
+            if raw is not None:
+                st = _classify_digest_status(task_cmd, raw)
+                if st == 'pending' and (not role_enabled or not flag_enabled):
+                    return {'state': 'off', 'task': task_cmd, 'detail': raw or '未启用'}
+                return {'state': st, 'task': task_cmd, 'detail': raw}
+            if not role_enabled or not flag_enabled:
+                return {'state': 'off', 'task': task_cmd, 'detail': '未启用'}
+            return {'state': 'pending', 'task': task_cmd, 'detail': '待执行'}
+
+        items = {
+            'checkin': _meta_item(f'daily_checkin_done:{pid}', 'KekkaiUtilize', flags.get('KekkaiUtilize', False), '今日已签到'),
+            'gift': _meta_item(f'gift_room_free_done:{pid}', 'KekkaiUtilize', flags.get('gift_room_daily_free', False), '今日已领免费礼包'),
+            'area_boss': _hist_item(day_hist, 'AreaBoss', flags.get('AreaBoss', False)),
+            'demon': _hist_item(day_hist, 'DemonEncounter', flags.get('DemonEncounter', False)),
+            'rich_man': _hist_item(week_hist, 'RichMan', flags.get('RichMan', False)),
+            'weekly': _hist_item(week_hist, 'WeeklyTrifles', flags.get('WeeklyTrifles', False)),
+        }
+        digest_rows.append({'pid': pid, 'enabled': role_enabled, 'items': items})
+
+    return {
+        'date': today_str,
+        'week_start': monday_sh.strftime('%Y-%m-%d'),
+        'columns': [dict(c) for c in DIGEST_COLUMNS],
+        'rows': digest_rows,
+    }
+
+
 def overview(pid="", errors=False):
     from module import role_quiet
     dictionary = translations()
+    now_dt = datetime.now(TZ)
     with database() as db:
         row = db.execute("SELECT v FROM meta WHERE k='board_plan'").fetchone()
         plan = json.loads(row[0]) if row else {"at": 0, "ready": [], "waiting": [], "blocked": [], "quiet": [], "idle": []}
@@ -333,6 +494,7 @@ def overview(pid="", errors=False):
             expired = expired_accounts(db=db) or {}
         except Exception:
             expired = {}
+        digest = compute_harvest_digest(db, rows, now_dt=now_dt)
 
     enabled_pids = {r["id"] for r in rows if r["enabled"] and not r["problem"]}
     excluded_pids = {
@@ -342,7 +504,6 @@ def overview(pid="", errors=False):
     eff_windows = role_quiet.effective_windows_by_role([dict(r) for r in rows], stored_quiet)
     # 实时叠加最新免打扰规则，消除后台看板 5s 发布节流导致的短暂延迟；
     # 基于 raw_due 投影，删除免打扰窗口时可立刻恢复原始到期时间与就绪状态。
-    now_dt = datetime.now(TZ)
     live_quiet = []
     live_quiet_pids = set()
     for r in rows:
@@ -405,4 +566,4 @@ def overview(pid="", errors=False):
     nxt = next_upcoming(names, enabled_pids, eff_windows, excluded_pids=excluded_pids)
     for item in [*plan["ready"], *plan["waiting"], *logs] + ([live] if live else []) + ([nxt] if nxt else []):
         item["task_name"] = dictionary.get(item["task"], item["task"])
-    return {**plan, "roles": names, "live": live, "logs": logs, "now": int(time.time()), "next": nxt}
+    return {**plan, "roles": names, "live": live, "logs": logs, "now": int(time.time()), "next": nxt, "digest": digest}

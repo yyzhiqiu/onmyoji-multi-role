@@ -1,0 +1,552 @@
+"""Pure-Python regression tests for:
+1. Pillar 1: LoginNotices OCR gating, role_vision smart OCR skip + stall fallback, and Wanhua modal escalation.
+2. Pillar 2: Dispatcher zero-spin pre-exec skip backoff, same-role lookahead coalescing, and diagnostics/meta pruning.
+3. Pillar 3: role_board.compute_harvest_digest() Shanghai day/week boundaries & status classification.
+"""
+from __future__ import annotations
+
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
+import functools
+import json
+import os
+from pathlib import Path
+import sqlite3
+import sys
+import tempfile
+import time
+import types
+import unittest
+from unittest.mock import patch
+
+from tests._helpers import REPO_ROOT, isolated_modules, load_module_from_path
+
+
+class _GridImage:
+    def __init__(self, height: int = 720, width: int = 1280, fill=(10, 20, 30)):
+        self.height = height
+        self.width = width
+        self.shape = (height, width, len(fill))
+        self.ndim = 3
+        self.size = height * width * len(fill)
+        self._pixel = tuple(fill)
+
+    def __getitem__(self, key):
+        return self
+
+    def copy(self):
+        return self
+
+
+class _Word:
+    def __init__(self, text: str, cx: float, cy: float, score: float = 0.96):
+        self.ocr_text = text
+        self.score = score
+        self.box = [[cx - 20, cy - 10], [cx + 20, cy - 10], [cx + 20, cy + 10], [cx - 20, cy + 10]]
+
+
+class _DummyLock:
+    def __init__(self, *a, **k):
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+def _stub_mod(name: str, **attrs):
+    m = types.ModuleType(name)
+    for k, v in attrs.items():
+        setattr(m, k, v)
+    return m
+
+
+def _logger_stub():
+    return types.SimpleNamespace(
+        info=lambda *a, **k: None,
+        warning=lambda *a, **k: None,
+        error=lambda *a, **k: None,
+        debug=lambda *a, **k: None,
+        exception=lambda *a, **k: None,
+        hr=lambda *a, **k: None,
+    )
+
+
+class TestPillar1VisionOcrGatingAndWanhuaEscalation(unittest.TestCase):
+    def test_login_notices_allow_ocr_false_runs_template_and_skips_ocr(self):
+        ocr_calls = {"n": 0}
+
+        def fake_ocr(_im):
+            ocr_calls["n"] += 1
+            return [
+                _Word("服务器压力过大，请稍后重试", 640, 300),
+                _Word("确认", 760, 480),
+            ]
+
+        stubs = {
+            "cv2": _stub_mod(
+                "cv2",
+                TM_SQDIFF_NORMED=1,
+                inRange=lambda *a, **k: _GridImage(10, 10),
+                countNonZero=lambda *a, **k: 0,
+                matchTemplate=lambda *a, **k: types.SimpleNamespace(min=lambda: 1.0),
+                imread=lambda *a, **k: None,
+            ),
+            "numpy": _stub_mod("numpy", ascontiguousarray=lambda x: x),
+            "module": _stub_mod("module", __path__=[str(REPO_ROOT / "module")]),
+            "module.logger": _stub_mod("module.logger", logger=_logger_stub()),
+            "module.ocr": _stub_mod("module.ocr", __path__=[str(REPO_ROOT / "module" / "ocr")]),
+            "module.ocr.models": _stub_mod(
+                "module.ocr.models",
+                get_ocr_model=lambda: types.SimpleNamespace(detect_and_ocr=fake_ocr),
+            ),
+        }
+
+        with isolated_modules(stubs):
+            ln = load_module_from_path("module.login_notices", REPO_ROOT / "module" / "login_notices.py")
+            img = _GridImage()
+            taps = []
+
+            # Template notice ALWAYS runs even when allow_ocr=False
+            ln._notice = lambda im: ("协助悬赏封印", (865, 474))
+            notices = ln.LoginNotices()
+            self.assertTrue(notices.handle(img, lambda x, y: taps.append((x, y)), allow_ocr=False))
+            self.assertEqual(taps, [(865, 474)])
+            self.assertEqual(ocr_calls["n"], 0)
+
+            # Without template notice, allow_ocr=False skips expensive detect_and_ocr
+            ln._notice = lambda im: None
+            taps.clear()
+            notices2 = ln.LoginNotices()
+            self.assertFalse(notices2.handle(img, lambda x, y: taps.append((x, y)), allow_ocr=False))
+            self.assertEqual(ocr_calls["n"], 0)
+            self.assertEqual(taps, [])
+
+            # Enabling allow_ocr=True runs OCR and clicks confirm
+            self.assertTrue(notices2.handle(img, lambda x, y: taps.append((x, y)), allow_ocr=True))
+            self.assertEqual(ocr_calls["n"], 1)
+            self.assertEqual(taps, [(760, 480)])
+
+    def test_role_vision_should_scan_ocr_and_fast_paths(self):
+        stubs = {
+            "cv2": _stub_mod("cv2", TM_SQDIFF_NORMED=1, TM_CCOEFF_NORMED=5, COLOR_BGR2RGB=4, imread=lambda *a: None),
+            "numpy": _stub_mod("numpy", ascontiguousarray=lambda x: x),
+            "module": _stub_mod("module", __path__=[str(REPO_ROOT / "module")]),
+            "module.ocr": _stub_mod("module.ocr", __path__=[str(REPO_ROOT / "module" / "ocr")]),
+            "module.ocr.models": _stub_mod("module.ocr.models", get_ocr_model=lambda: None),
+            "module.logger": _stub_mod("module.logger", logger=_logger_stub()),
+        }
+        with isolated_modules(stubs):
+            rv = load_module_from_path("module.role_vision", REPO_ROOT / "module" / "role_vision.py")
+
+            # Clean known pages skip OCR before stall threshold, escalate at >= 4.0s
+            for pg in ("center", "login", "list", "roles", "role_confirm", "profile"):
+                self.assertFalse(rv.should_scan_login_ocr(pg, entering_game=False, stalled_seconds=0.0))
+                self.assertTrue(rv.should_scan_login_ocr(pg, entering_game=False, stalled_seconds=4.0))
+
+            # Unknown page always scans OCR
+            self.assertTrue(rv.should_scan_login_ocr("other", entering_game=False, stalled_seconds=0.0))
+
+            # Reached non-yard target always skips OCR immediately
+            self.assertFalse(rv.should_scan_login_ocr("list", entering_game=False, stalled_seconds=10.0, targets={"list"}))
+
+            # Entering game keeps OCR active on yard and title
+            self.assertTrue(rv.should_scan_login_ocr("yard", entering_game=True, stalled_seconds=0.0, targets={"yard"}))
+            self.assertTrue(rv.should_scan_login_ocr("title", entering_game=True, stalled_seconds=0.0, targets={"yard"}))
+
+            # Verify follow_login_link passes allow_ocr=False on clean source -> target, then True on stall
+            seen_allow_ocr = []
+
+            class _FakeNotices:
+                def handle(self, im, tap_fn, *, allow_login_close=False, allow_ocr=True):
+                    seen_allow_ocr.append(allow_ocr)
+                    return False
+
+            sys.modules["module.login_notices"] = _stub_mod("module.login_notices", LoginNotices=_FakeNotices)
+            pages = iter(["profile", "center"])
+            taps = []
+            now = {"t": 100.0}
+            rv.frame = lambda: _GridImage()
+            rv.kind = lambda im: next(pages)
+            rv.tap = lambda x, y: taps.append((x, y))
+            with patch.object(rv.time, "monotonic", side_effect=lambda: now["t"]), patch.object(rv.time, "sleep"):
+                pg, _ = rv.follow_login_link("profile", {"center"}, (250, 480), "打开用户中心")
+            self.assertEqual(pg, "center")
+            self.assertEqual(taps, [(250, 480)])
+            self.assertEqual(seen_allow_ocr, [False, False])
+
+            # Verify wait_profile_identity skips OCR on clean profile frames and returns on 2 matching reads
+            seen_allow_ocr.clear()
+            rv.kind = lambda im: "profile"
+            rv.verify_profile = lambda im, *a: ("角色甲", "12345678")
+            with patch.object(rv.time, "monotonic", side_effect=lambda: now["t"]), patch.object(rv.time, "sleep"):
+                name, uid = rv.wait_profile_identity("角色甲")
+            self.assertEqual((name, uid), ("角色甲", "12345678"))
+            self.assertEqual(seen_allow_ocr, [False, False])
+
+    def test_wanhua_modal_escalates_after_two_cancel_clicks(self):
+        stubs = {
+            "cached_property": _stub_mod("cached_property", cached_property=functools.cached_property),
+            "cv2": _stub_mod("cv2"),
+            "numpy": _stub_mod("numpy", ascontiguousarray=lambda x: x),
+            "module": _stub_mod("module", __path__=[str(REPO_ROOT / "module")]),
+            "module.base": _stub_mod("module.base", __path__=[]),
+            "module.base.timer": _stub_mod("module.base.timer", Timer=object),
+            "module.base.utils": _stub_mod("module.base.utils", point2str=lambda *a: ""),
+            "module.atom": _stub_mod("module.atom", __path__=[]),
+            "module.atom.image": _stub_mod("module.atom.image", RuleImage=lambda *a, **k: types.SimpleNamespace(name="img")),
+            "module.atom.image_grid": _stub_mod("module.atom.image_grid", ImageGrid=object),
+            "module.logger": _stub_mod("module.logger", logger=_logger_stub()),
+            "module.ocr": _stub_mod("module.ocr", __path__=[str(REPO_ROOT / "module" / "ocr")]),
+            "module.ocr.models": _stub_mod("module.ocr.models", get_ocr_model=lambda: None),
+            "tasks": _stub_mod("tasks", __path__=[str(REPO_ROOT / "tasks")]),
+            "tasks.GameUi": _stub_mod("tasks.GameUi", __path__=[]),
+            "tasks.GameUi.game_ui": _stub_mod("tasks.GameUi.game_ui", GameUi=type("GameUi", (), {})),
+            "tasks.GameUi.default_pages": _stub_mod("tasks.GameUi.default_pages", friend_foster_list=object()),
+            "tasks.GameUi.page": _stub_mod(
+                "tasks.GameUi.page",
+                page_main=object(),
+                page_guild=object(),
+                page_own_growth=object(),
+                page_own_realm=object(),
+                page_friend_realm=object(),
+                page_friend_growth=object(),
+            ),
+            "tasks.Component": _stub_mod("tasks.Component", __path__=[]),
+            "tasks.Component.ReplaceShikigami": _stub_mod("tasks.Component.ReplaceShikigami", __path__=[]),
+            "tasks.Component.ReplaceShikigami.replace_shikigami": _stub_mod(
+                "tasks.Component.ReplaceShikigami.replace_shikigami",
+                ReplaceShikigami=type("RS", (), {}),
+            ),
+            "tasks.Utils": _stub_mod("tasks.Utils", __path__=[]),
+            "tasks.Utils.config_enum": _stub_mod("tasks.Utils.config_enum", ShikigamiClass=types.SimpleNamespace(N="N")),
+            "tasks.KekkaiUtilize": _stub_mod("tasks.KekkaiUtilize", __path__=[str(REPO_ROOT / "tasks" / "KekkaiUtilize")]),
+            "tasks.KekkaiUtilize.assets": _stub_mod("tasks.KekkaiUtilize.assets", KekkaiUtilizeAssets=type("A", (), {})),
+            "tasks.KekkaiUtilize.config": _stub_mod(
+                "tasks.KekkaiUtilize.config",
+                UtilizeRule=object,
+                SelectFriendList=types.SimpleNamespace(SAME_SERVER="S"),
+            ),
+            "tasks.KekkaiUtilize.utils": _stub_mod("tasks.KekkaiUtilize.utils", CardClass=object, target_to_card_class=lambda *a: None),
+        }
+
+        with isolated_modules(stubs):
+            load_module_from_path("module.exception", REPO_ROOT / "module" / "exception.py")
+            ku = load_module_from_path("tasks.KekkaiUtilize.script_task", REPO_ROOT / "tasks" / "KekkaiUtilize" / "script_task.py")
+            task = ku.ScriptTask.__new__(ku.ScriptTask)
+            clicks = []
+            task.device = types.SimpleNamespace(
+                image=_GridImage(),
+                click=lambda x=0, y=0, control_name=None: clicks.append((x, y, control_name)),
+            )
+            task.screenshot = lambda: None
+            hits = [
+                ("wanhua_modal", (525, 438)),
+                ("wanhua_modal", (525, 438)),
+                ("wanhua_modal", (525, 438)),  # 3rd hit -> must escalate to X (1186, 62)!
+                ("wanhua_modal", (525, 438)),  # 4th hit -> must escalate to blank (80, 360)!
+                None,
+            ]
+            task._detect_expansion_or_wanhua = lambda: hits.pop(0) if hits else None
+            with patch.object(ku.time, "sleep"):
+                self.assertTrue(task._dismiss_expansion_download_prompt())
+            self.assertEqual(
+                clicks,
+                [
+                    (525, 438, "取消万华牌弹窗"),
+                    (525, 438, "取消万华牌弹窗"),
+                    (1186, 62, "关闭获得万华牌"),
+                    (80, 360, "关闭获得万华牌（点空白处）"),
+                ],
+            )
+
+
+class TestPillar2DispatcherAntiSpinLookaheadAndPruning(unittest.TestCase):
+    def _load_dispatcher(self, rot_dir: Path, db_fn=None):
+        stubs = {
+            "filelock": _stub_mod("filelock", FileLock=_DummyLock, Timeout=TimeoutError),
+            "module.logger": _stub_mod("module.logger", logger=_logger_stub(), set_file_logger=lambda *a: None),
+            "module.config": _stub_mod("module.config", __path__=[]),
+            "module.config.config": _stub_mod("module.config.config", Config=object),
+            "module.config.anti_ban": _stub_mod("module.config.anti_ban", AntiBanGuard=object),
+            "module.config.utils": _stub_mod(
+                "module.config.utils",
+                read_file=lambda p: {},
+                write_file=lambda p, d: None,
+                convert_to_underscore=lambda s: s.lower(),
+            ),
+            "module.role_store": _stub_mod(
+                "module.role_store",
+                D=rot_dir,
+                database=db_fn or (lambda: None),
+                device_lock=lambda **k: _DummyLock(),
+                verified=lambda *a, **k: None,
+            ),
+            "module.role_profiles": _stub_mod("module.role_profiles", D=rot_dir),
+            "module.role_board": _stub_mod("module.role_board", add=lambda *a, **k: None, record=lambda *a, **k: None, reason=str),
+            "module.role_displacement": _stub_mod("module.role_displacement", cooling=lambda: {}, service_pause=lambda: None),
+        }
+        return stubs
+
+    def test_anti_spin_backoff_and_same_role_lookahead_boundaries(self):
+        with tempfile.TemporaryDirectory() as td:
+            rot_dir = Path(td)
+            stubs = self._load_dispatcher(rot_dir)
+            with isolated_modules(stubs):
+                from module import role_clock
+                rd = load_module_from_path("module.role_dispatcher", REPO_ROOT / "module" / "role_dispatcher.py")
+
+                # Pre-exec skip triggers backoff even when disk next_run already moved/differs from cache
+                with patch.object(rd, "_task_due_unchanged", return_value=False):
+                    self.assertEqual(
+                        rd._should_apply_noop_backoff("r1", "KekkaiActivation", "2026-12-25 06:30:00", end_detail="任务设置或到期时间已变，本轮跳过"),
+                        (True, "pre_exec_skip"),
+                    )
+                    self.assertEqual(
+                        rd._should_apply_noop_backoff("r1", "KekkaiActivation", "2026-12-25 06:30:00", end_detail="任务已进入免打扰时段（夜间），本轮跳过"),
+                        (True, "pre_exec_skip"),
+                    )
+                    self.assertEqual(
+                        rd._should_apply_noop_backoff("r1", "KekkaiActivation", "2026-12-25 06:30:00", end_detail="结界挂卡完成"),
+                        (False, ""),
+                    )
+
+                # Same-role lookahead coalescing
+                now_dt = datetime(2026, 12, 25, 14, 0, 0)
+                now_ep = role_clock.shanghai_timestamp(now_dt)
+                acct_map = {"pid_a": "acct_a", "pid_b": "acct_b"}
+                other_choice = (now_dt - timedelta(minutes=2), 3, "acct_b", "Z2", "pid_b", "AreaBoss")
+                plan = {
+                    "service": None,
+                    "waiting": [{"pid": "pid_a", "task": "KekkaiUtilize", "due": int(now_ep + 45)}],
+                }
+                # 1) Switching away when acct_a has a task in 45s -> hold 45s!
+                self.assertAlmostEqual(
+                    rd.same_role_lookahead_wait_seconds(now_ep, plan, "acct_a", other_choice, account_by_pid=acct_map),
+                    45.0,
+                )
+                # 2) Idle (choice=None) when acct_a has a task in 45s -> hold 45s so role_idle doesn't log out!
+                self.assertAlmostEqual(
+                    rd.same_role_lookahead_wait_seconds(now_ep, plan, "acct_a", None, account_by_pid=acct_map),
+                    45.0,
+                )
+                # 3) Already choosing acct_a -> 0s (run immediately)
+                same_choice = (now_dt, 3, "acct_a", "Z1", "pid_a", "Delegation")
+                self.assertEqual(
+                    rd.same_role_lookahead_wait_seconds(now_ep, plan, "acct_a", same_choice, account_by_pid=acct_map),
+                    0.0,
+                )
+                # 4) Other role's DemonEncounter is never delayed
+                demon_choice = (now_dt, 1, "acct_b", "Z2", "pid_b", "DemonEncounter")
+                self.assertEqual(
+                    rd.same_role_lookahead_wait_seconds(now_ep, plan, "acct_a", demon_choice, account_by_pid=acct_map),
+                    0.0,
+                )
+                # 5) Other role overdue > 10 minutes is never delayed
+                overdue_choice = (now_dt - timedelta(minutes=12), 3, "acct_b", "Z2", "pid_b", "AreaBoss")
+                self.assertEqual(
+                    rd.same_role_lookahead_wait_seconds(now_ep, plan, "acct_a", overdue_choice, account_by_pid=acct_map),
+                    0.0,
+                )
+                # 6) Waiting item > 90s away -> 0s
+                far_plan = {"service": None, "waiting": [{"pid": "pid_a", "task": "KekkaiUtilize", "due": int(now_ep + 120)}]}
+                self.assertEqual(
+                    rd.same_role_lookahead_wait_seconds(now_ep, far_plan, "acct_a", other_choice, account_by_pid=acct_map),
+                    0.0,
+                )
+                # 7) Backed-off no-op waiting item must NOT hold switch
+                bo_plan = {"service": None, "waiting": [{"pid": "pid_a", "task": "KekkaiActivation", "due": int(now_ep + 30), "noop_backoff": True}]}
+                self.assertEqual(
+                    rd.same_role_lookahead_wait_seconds(now_ep, bo_plan, "acct_a", other_choice, account_by_pid=acct_map),
+                    0.0,
+                )
+
+    def test_prune_old_diagnostics_and_extended_meta_keys(self):
+        with tempfile.TemporaryDirectory() as td:
+            rot_dir = Path(td)
+            diag_dir = rot_dir / "diagnostics"
+            diag_dir.mkdir()
+            old_diag = diag_dir / "r1-AreaBoss.png"
+            new_diag = diag_dir / "r2-Hunt.png"
+            old_now = rot_dir / "now.png"
+            keep_unknown = rot_dir / "last-unknown.png"
+            for f in (old_diag, new_diag, old_now, keep_unknown):
+                f.write_bytes(b"PNG")
+            old_ts = time.time() - 40 * 86400
+            for f in (old_diag, old_now, keep_unknown):
+                os.utime(f, (old_ts, old_ts))
+
+            db_path = rot_dir / "accounts.sqlite"
+            init_c = sqlite3.connect(db_path)
+            init_c.executescript(
+                """
+                CREATE TABLE meta(k TEXT PRIMARY KEY, v TEXT);
+                CREATE TABLE history(task TEXT, due TEXT, a TEXT, zone TEXT, status TEXT, stamp TEXT);
+                """
+            )
+            init_c.commit()
+            init_c.close()
+
+            @contextmanager
+            def fake_db():
+                c = sqlite3.connect(db_path)
+                c.row_factory = sqlite3.Row
+                try:
+                    with c:
+                        yield c
+                finally:
+                    c.close()
+
+            today_sh = (datetime.now(timezone.utc) + timedelta(hours=8)).strftime("%Y-%m-%d")
+            with fake_db() as db:
+                db.execute("INSERT INTO meta VALUES('daily_checkin_done:r1', '2026-01-01')")
+                db.execute("INSERT INTO meta VALUES('gift_room_free_done:r1', '2026-01-01')")
+                db.execute("INSERT INTO meta VALUES('daily_checkin_slot:r1', '2026-01-01|pm')")
+                db.execute("INSERT INTO meta VALUES('gift_room_free_done:r2', ?)", (today_sh,))
+                db.execute("INSERT INTO meta VALUES('daily_checkin_slot:r2', ?)", (f"{today_sh}|eve",))
+
+            stubs = self._load_dispatcher(rot_dir, db_fn=fake_db)
+            with isolated_modules(stubs):
+                rd = load_module_from_path("module.role_dispatcher", REPO_ROOT / "module" / "role_dispatcher.py")
+                d_res = rd.prune_old_diagnostics(rot_dir, keep_days=30)
+                self.assertEqual(d_res, {"diagnostics": 1, "scratch": 1})
+                self.assertFalse(old_diag.exists())
+                self.assertFalse(old_now.exists())
+                self.assertTrue(new_diag.exists())
+                self.assertTrue(keep_unknown.exists())
+
+                db_res = rd.prune_old_db_records(keep_days=30)
+                self.assertEqual(db_res, {"history": 0, "checkin_meta": 3})
+                with fake_db() as db:
+                    left = sorted(r[0] for r in db.execute("SELECT k FROM meta").fetchall())
+                self.assertEqual(left, ["daily_checkin_slot:r2", "gift_room_free_done:r2"])
+
+
+class TestPillar3HarvestDigest(unittest.TestCase):
+    def test_compute_harvest_digest_shanghai_day_week_boundaries_and_overview(self):
+        with tempfile.TemporaryDirectory() as td:
+            cfg_dir = Path(td)
+            rot_dir = cfg_dir / "rotation"
+            stubs = {
+                "filelock": _stub_mod("filelock", FileLock=_DummyLock, Timeout=TimeoutError),
+                "module.logger": _stub_mod("module.logger", logger=_logger_stub()),
+                "module.config.utils": _stub_mod(
+                    "module.config.utils",
+                    read_file=lambda p: json.loads(Path(p).read_text(encoding="utf-8")),
+                    write_file=lambda p, d: Path(p).write_text(json.dumps(d), encoding="utf-8"),
+                ),
+                "module.server.i18n": _stub_mod("module.server.i18n", I18n=types.SimpleNamespace(load_zh_cn=lambda: {})),
+            }
+            with patch.dict(os.environ, {"OAS_ROTATION_DIR": str(rot_dir)}), isolated_modules(stubs):
+                from module import role_board, role_profiles, role_store
+
+                role_profiles.CONFIG = cfg_dir
+                pid1 = "r" + "1" * 24
+                pid2 = "r" + "2" * 24
+                (cfg_dir / f"{pid1}.json").write_text(
+                    json.dumps(
+                        {
+                            "kekkai_utilize": {"scheduler": {"enable": True}, "utilize_config": {"gift_room_daily_free": True}},
+                            "area_boss": {"scheduler": {"enable": True}},
+                            "demon_encounter": {"scheduler": {"enable": True}},
+                            "rich_man": {"scheduler": {"enable": True}},
+                            "weekly_trifles": {"scheduler": {"enable": True}},
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                (cfg_dir / f"{pid2}.json").write_text(
+                    json.dumps(
+                        {
+                            "kekkai_utilize": {"scheduler": {"enable": True}, "utilize_config": {"gift_room_daily_free": False}},
+                            "area_boss": {"scheduler": {"enable": False}},
+                            "demon_encounter": {"scheduler": {"enable": True}},
+                            "rich_man": {"scheduler": {"enable": True}},
+                            "weekly_trifles": {"scheduler": {"enable": False}},
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+
+                with role_store.database() as db:
+                    db.executescript(
+                        """
+                        CREATE TABLE IF NOT EXISTS workspace(
+                            id TEXT PRIMARY KEY, account TEXT NOT NULL, zone TEXT NOT NULL,
+                            enabled INTEGER NOT NULL, problem TEXT NOT NULL DEFAULT '',
+                            running TEXT NOT NULL DEFAULT '', due TEXT NOT NULL DEFAULT ''
+                        );
+                        CREATE TABLE IF NOT EXISTS schedule_events(
+                            id INTEGER PRIMARY KEY, at INTEGER NOT NULL, pid TEXT NOT NULL,
+                            task TEXT NOT NULL, phase TEXT NOT NULL, level TEXT NOT NULL, detail TEXT NOT NULL
+                        );
+                        """
+                    )
+                    db.execute("INSERT INTO acct(id,login,label,present) VALUES('a1','l1','A1',1)")
+                    db.execute("INSERT INTO acct(id,login,label,present) VALUES('a2','l2','A2',1)")
+                    db.execute("INSERT INTO role(a,zone,name,uid,present) VALUES('a1','Z1','角1','1',1)")
+                    db.execute("INSERT INTO role(a,zone,name,uid,present) VALUES('a2','Z2','角2','2',1)")
+                    db.execute("INSERT INTO workspace VALUES(?, 'a1', 'Z1', 1, '', '', '')", (pid1,))
+                    db.execute("INSERT INTO workspace VALUES(?, 'a2', 'Z2', 1, '', '', '')", (pid2,))
+
+                    # Reference time: Fri 2026-12-25 14:00:00 +08:00 (Monday = 2026-12-21 00:00 +08:00 = 2026-12-20 16:00 UTC)
+                    # Day start: 2026-12-25 00:00 +08:00 = 2026-12-24 16:00:00 UTC
+                    db.execute("INSERT INTO meta VALUES(?, '2026-12-25')", (f"daily_checkin_done:{pid1}",))
+                    db.execute("INSERT INTO meta VALUES(?, '2026-12-25')", (f"gift_room_free_done:{pid1}",))
+                    # Yesterday's checkin must NOT count as today's done
+                    db.execute("INSERT INTO meta VALUES(?, '2026-12-24')", (f"daily_checkin_done:{pid2}",))
+
+                    # AreaBoss: pid1 succeeded at 2026-12-24 16:30:00 UTC (== 2026-12-25 00:30 SH -> TODAY!)
+                    db.execute(
+                        "INSERT INTO history(task,due,a,zone,status,stamp) VALUES('AreaBoss','d1','a1','Z1','胜利','2026-12-24 16:30:00')"
+                    )
+                    # DemonEncounter: pid1 finished exploration only -> still pending boss!
+                    db.execute(
+                        "INSERT INTO history(task,due,a,zone,status,stamp) VALUES('DemonEncounter','d2','a1','Z1','现世探索剩余 0/4；未开始首领挑战','2026-12-25 09:05:00')"
+                    )
+                    # RichMan: pid1 ran on Tuesday (2026-12-22 02:00 UTC) -> counts as THIS WEEK!
+                    db.execute(
+                        "INSERT INTO history(task,due,a,zone,status,stamp) VALUES('RichMan','d3','a1','Z1','每周商店完成','2026-12-22 02:00:00')"
+                    )
+                    # WeeklyTrifles: pid1 skipped today -> warn!
+                    db.execute(
+                        "INSERT INTO history(task,due,a,zone,status,stamp) VALUES('WeeklyTrifles','d4','a1','Z1','已跳过：页面超时','2026-12-25 03:00:00')"
+                    )
+                    # RichMan last week (Sun 2026-12-20 15:59:59 UTC == Sun 23:59:59 SH) -> must NOT count for this week!
+                    db.execute(
+                        "INSERT INTO history(task,due,a,zone,status,stamp) VALUES('RichMan','d5','a2','Z2','每周商店完成','2026-12-20 15:59:59')"
+                    )
+
+                class _FixedDT(datetime):
+                    @classmethod
+                    def now(cls, tz=None):
+                        return datetime(2026, 12, 25, 14, 0, 0, tzinfo=tz)
+
+                with patch.object(role_board, "datetime", _FixedDT):
+                    ov = role_board.overview()
+
+                self.assertIn("digest", ov)
+                dg = ov["digest"]
+                self.assertEqual(dg["date"], "2026-12-25")
+                self.assertEqual(dg["week_start"], "2026-12-21")
+                by_pid = {r["pid"]: r["items"] for r in dg["rows"]}
+
+                self.assertEqual(by_pid[pid1]["checkin"]["state"], "done")
+                self.assertEqual(by_pid[pid1]["gift"]["state"], "done")
+                self.assertEqual(by_pid[pid1]["area_boss"]["state"], "done")
+                self.assertEqual(by_pid[pid1]["demon"]["state"], "pending")
+                self.assertEqual(by_pid[pid1]["rich_man"]["state"], "done")
+                self.assertEqual(by_pid[pid1]["weekly"]["state"], "warn")
+
+                self.assertEqual(by_pid[pid2]["checkin"]["state"], "pending")
+                self.assertEqual(by_pid[pid2]["gift"]["state"], "off")
+                self.assertEqual(by_pid[pid2]["area_boss"]["state"], "off")
+                self.assertEqual(by_pid[pid2]["demon"]["state"], "pending")
+                self.assertEqual(by_pid[pid2]["rich_man"]["state"], "pending")
+                self.assertEqual(by_pid[pid2]["weekly"]["state"], "off")
+
+
+if __name__ == "__main__":
+    unittest.main()

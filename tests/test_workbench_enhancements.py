@@ -372,6 +372,9 @@ class TestWorkbenchEnhancements(unittest.TestCase):
             "logSheetHist",
             "parseRecentLogPayload",
             "data-rv-run-now",
+            "digestCard",
+            "buildDigestView",
+            "data-digest-toggle",
         ):
             self.assertIn(token, html)
         for hidden_token in ("role-tags", "panel.html", "rvLegacy", "原版面板"):

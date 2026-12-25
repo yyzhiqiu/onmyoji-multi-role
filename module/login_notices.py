@@ -325,7 +325,7 @@ class LoginNotices:
             return None
         return '扩展包下载（点取消）', point
 
-    def handle(self, image, tap, *, allow_login_close=False):
+    def handle(self, image, tap, *, allow_login_close=False, allow_ocr=True):
         notice = _notice(image)
         if notice is None and allow_login_close:
             notice = _login_close(image)
@@ -337,7 +337,7 @@ class LoginNotices:
                 and getattr(image, 'shape', None) is not None
                 and image.shape[:2] == (720, 1280)
             )
-            if valid_shape and time.monotonic() >= self.next_ocr_scan:
+            if allow_ocr and valid_shape and time.monotonic() >= self.next_ocr_scan:
                 self._in_handle = True
                 self._frame_ocr = None
                 try:
@@ -361,8 +361,8 @@ class LoginNotices:
                     self._in_handle = False
                     self._frame_ocr = None
             else:
-                # 本帧因 OCR 节流未执行 OCR 检测：保留上一次 OCR 弹窗的熔断计数，
-                # 避免节流帧把 attempts 清零导致熔断器永远不触发。
+                # 本帧因 OCR 节流或已知干净页面跳过 OCR 检测：保留上一次 OCR 弹窗的熔断计数，
+                # 避免非 OCR 帧把 attempts 清零导致熔断器永远不触发。
                 if self.last is not None and not self._last_was_ocr:
                     self.last, self.attempts, self.next_click = None, 0, 0.
                 return False

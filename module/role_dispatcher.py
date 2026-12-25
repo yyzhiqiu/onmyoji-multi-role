@@ -55,8 +55,12 @@ HARD_STOP_EXIT_CODE = 78
 KEKKAI_TASK_TIMEOUT_SECONDS = 25 * 60
 DEFAULT_TASK_TIMEOUT_SECONDS = 45 * 60
 SAME_ROLE_FAST_RELAY_SECONDS = 10 * 60
+SAME_ROLE_LOOKAHEAD_SECONDS = 90
+LOOKAHEAD_MAX_OTHER_OVERDUE_SECONDS = 10 * 60
 VERIFIED_YARD_META_KEY = 'verified_yard_role'
 NOOP_BACKOFF_STEPS = (30, 60, 120, 300)
+_PRE_EXEC_SKIP_MARKERS = ('本轮跳过', '到期时间已变', '免打扰时段', '该角色已暂停')
+_SCRATCH_ROTATION_IMAGES = frozenset({'now.png', 'now2.png'})
 
 _DEFAULT_IDEMPOTENT_TASKS = frozenset({'KekkaiActivation', 'KekkaiUtilize', 'Delegation'})
 
@@ -320,6 +324,85 @@ def _prune_noop_backoff(noop_backoff: dict, now_mono: float | None = None) -> No
             noop_backoff.pop(k, None)
 
 
+def _is_pre_exec_skip_detail(detail: str | None) -> bool:
+    text = str(detail or '')
+    return any(marker in text for marker in _PRE_EXEC_SKIP_MARKERS)
+
+
+def _should_apply_noop_backoff(pid: str, command: str, due_str: str, *, end_detail: str = '') -> tuple[bool, str]:
+    """判定返回 0 的子进程是否需要进入退避，防止因配置缓存偏差或未执行跳过触发高频空转。"""
+    if _task_due_unchanged(pid, command, due_str):
+        return True, 'next_run_unchanged'
+    if _is_pre_exec_skip_detail(end_detail):
+        return True, 'pre_exec_skip'
+    return False, ''
+
+
+def _recent_end_detail(pid: str, command: str, since_epoch: float) -> str:
+    try:
+        with database() as db:
+            row = db.execute(
+                """SELECT at, detail FROM schedule_events
+                WHERE pid=? AND task=? AND phase='结束'
+                ORDER BY id DESC LIMIT 1""",
+                (pid, command),
+            ).fetchone()
+        if row and float(row['at']) >= since_epoch - 2:
+            return str(row['detail'] or '')
+    except Exception:
+        pass
+    return ''
+
+
+def _current_emulator_account() -> str:
+    try:
+        with database() as db:
+            row = db.execute("SELECT v FROM meta WHERE k='emulator_login_account'").fetchone()
+        return str(row[0] or '') if row else ''
+    except Exception:
+        return ''
+
+
+def same_role_lookahead_wait_seconds(
+    now_epoch: float,
+    plan: dict | None,
+    last_account: str | None,
+    choice,
+    *,
+    account_by_pid: dict[str, str] | None = None,
+    max_wait_seconds: int = SAME_ROLE_LOOKAHEAD_SECONDS,
+) -> float:
+    """若当前已登录账号在短窗口（默认 90s）内即将有新任务到期，且无其他高优/久等任务，
+    返回需等待的秒数以便就地接力（~7s），避免先切走再切回浪费 ~155s。"""
+    if not last_account or not isinstance(plan, dict) or plan.get('service') or max_wait_seconds <= 0:
+        return 0.0
+    if choice is not None:
+        when, _, choice_acct, _, _, choice_cmd = choice
+        if choice_acct == last_account:
+            return 0.0
+        if choice_cmd == 'DemonEncounter':
+            return 0.0
+        if (now_epoch - shanghai_timestamp(when)) > LOOKAHEAD_MAX_OTHER_OVERDUE_SECONDS:
+            return 0.0
+
+    acct_map = account_by_pid or {}
+    best_wait = None
+    for item in plan.get('waiting') or ():
+        if not isinstance(item, dict) or item.get('noop_backoff'):
+            continue
+        pid = item.get('pid')
+        if acct_map.get(pid) != last_account:
+            continue
+        due_ts = item.get('due')
+        if not isinstance(due_ts, (int, float)):
+            continue
+        wait_sec = float(due_ts) - float(now_epoch)
+        if 0.0 < wait_sec <= float(max_wait_seconds):
+            if best_wait is None or wait_sec < best_wait:
+                best_wait = wait_sec
+    return float(best_wait) if best_wait is not None else 0.0
+
+
 # 同账号粘性：切一次号要走登录、选区、双帧 UID 核验、回庭院，耗时
 # 几分钟且多一次顶号/风控风险。用“虚拟到期时间”实现软粘性：刚跑完
 # 的账号的任务，到期时间视作提前 STICKY_BONUS 秒参与排序；其他账号
@@ -438,6 +521,7 @@ def schedule_plan(now, guards, cache, deferred=None, last_account=None, noop_bac
                             task=task.command,
                             due=max(eff_ts, int(now_epoch + rem)),
                             raw_due=raw_ts,
+                            noop_backoff=True,
                         ))
                         continue
                 entry = dict(pid=pid, task=task.command, due=eff_ts, raw_due=raw_ts)
@@ -1150,8 +1234,37 @@ def prune_old_logs(log_dir=None, keep_days: int = LOG_RETENTION_DAYS):
     return {'logs': removed_logs, 'screenshots': removed_shots}
 
 
+def prune_old_diagnostics(rotation_dir=None, keep_days: int = LOG_RETENTION_DAYS):
+    """定期清理过期的任务排障截图与遗留的临时调试图片，保留最近排障现场与必要状态图。"""
+    base = Path(rotation_dir) if rotation_dir is not None else Path(profiles.D)
+    now_ts = time.time()
+    cutoff = now_ts - max(1, int(keep_days)) * 86400
+    scratch_cutoff = now_ts - 86400
+    removed_diag = 0
+    removed_scratch = 0
+    if base.is_dir():
+        diag_dir = base / 'diagnostics'
+        if diag_dir.is_dir():
+            for entry in diag_dir.glob('*.png'):
+                try:
+                    if entry.is_file() and not entry.is_symlink() and entry.stat().st_mtime < cutoff:
+                        entry.unlink()
+                        removed_diag += 1
+                except OSError:
+                    pass
+        for name in _SCRATCH_ROTATION_IMAGES:
+            entry = base / name
+            try:
+                if entry.is_file() and not entry.is_symlink() and entry.stat().st_mtime < scratch_cutoff:
+                    entry.unlink()
+                    removed_scratch += 1
+            except OSError:
+                pass
+    return {'diagnostics': removed_diag, 'scratch': removed_scratch}
+
+
 def prune_old_db_records(keep_days: int = LOG_RETENTION_DAYS):
-    """定期清理超过保留天数的已完成 history 记录与过期每日签到缓存，保持 SQLite 轻量。"""
+    """定期清理超过保留天数的已完成 history 记录与过期每日缓存（签到/礼包/补领时段），保持 SQLite 轻量。"""
     days = max(1, int(keep_days))
     now_utc = datetime.now(timezone.utc)
     history_cutoff = (now_utc - timedelta(days=days)).strftime('%Y-%m-%d %H:%M:%S')
@@ -1162,7 +1275,12 @@ def prune_old_db_records(keep_days: int = LOG_RETENTION_DAYS):
             (history_cutoff,),
         ).rowcount
         removed_checkin = db.execute(
-            "DELETE FROM meta WHERE k LIKE 'daily_checkin_done:%' AND v < ?",
+            """DELETE FROM meta
+            WHERE (
+                k LIKE 'daily_checkin_done:%'
+                OR k LIKE 'gift_room_free_done:%'
+                OR k LIKE 'daily_checkin_slot:%'
+            ) AND substr(v, 1, 10) < ?""",
             (checkin_cutoff,),
         ).rowcount
     return {
@@ -1218,6 +1336,7 @@ def serve():
     child = None
     stopping = False
     last_account = None  # 上一个开始执行的任务所属账号，用于同账号粘性排序
+    lookahead_logged = None
     idle_check_at = 0.0
     prune_at = 0.0
 
@@ -1240,11 +1359,20 @@ def serve():
                 if time.monotonic() >= prune_at:
                     prune_at = time.monotonic() + LOG_PRUNE_INTERVAL
                     pruned = prune_old_logs()
+                    diag_pruned = prune_old_diagnostics()
                     db_pruned = prune_old_db_records()
                     _prune_noop_backoff(noop_backoff)
-                    if pruned['logs'] or pruned['screenshots'] or db_pruned['history'] or db_pruned['checkin_meta']:
+                    if (
+                        pruned['logs']
+                        or pruned['screenshots']
+                        or diag_pruned['diagnostics']
+                        or diag_pruned['scratch']
+                        or db_pruned['history']
+                        or db_pruned['checkin_meta']
+                    ):
                         logger.info(
                             f"日志维护 | 已清理过期日志 {pruned['logs']} 个、旧截图 {pruned['screenshots']} 张、"
+                            f"排障截图 {diag_pruned['diagnostics'] + diag_pruned['scratch']} 张、"
                             f"旧历史记录 {db_pruned['history']} 条（保留 {LOG_RETENTION_DAYS} 天）"
                         )
 
@@ -1253,6 +1381,26 @@ def serve():
                     board.publish(plan)
                 except Exception:
                     logger.exception('发布调度看板失败')
+
+                active_account = _current_emulator_account() if last_account else ''
+                lookahead_acct = last_account if (last_account and active_account == last_account) else None
+                lookahead_wait = 0.0
+                if lookahead_acct and plan.get('waiting'):
+                    acct_by_pid = {r['id']: r['account'] for r in profiles.available()}
+                    lookahead_wait = same_role_lookahead_wait_seconds(
+                        time.time(), plan, lookahead_acct, choice, account_by_pid=acct_by_pid
+                    )
+
+                if lookahead_wait > 0:
+                    log_token = (lookahead_acct, choice[4] if choice else 'idle')
+                    if lookahead_logged != log_token:
+                        lookahead_logged = log_token
+                        logger.info(
+                            f'同号顺带等待 | 当前已登录账号约 {int(round(lookahead_wait))}s 后有任务到期，暂缓切号/退出以便直接接力'
+                        )
+                    time.sleep(2)
+                    continue
+                lookahead_logged = None
 
                 if not choice:
                     if time.monotonic() >= idle_check_at:
@@ -1296,6 +1444,7 @@ def serve():
                     pass
 
                 started = time.monotonic()
+                started_epoch = time.time()
                 timeout_sec = task_timeout_seconds(command)
                 try:
                     oom_before = container_oom_kills()
@@ -1411,14 +1560,20 @@ def serve():
                             _mark_emulator_dirty(why or '子进程异常退出', db=db)
                     elif code == 0:
                         job_key = (pid, command, due_str)
-                        if _task_due_unchanged(pid, command, due_str):
+                        end_detail = _recent_end_detail(pid, command, started_epoch)
+                        should_backoff, backoff_reason = _should_apply_noop_backoff(
+                            pid, command, due_str, end_detail=end_detail
+                        )
+                        if should_backoff:
                             backoff_sec = _record_noop_backoff(noop_backoff, job_key)
+                            reason_cn = '未推进 next_run' if backoff_reason == 'next_run_unchanged' else f'子进程跳过（{end_detail}）'
                             logger.warning(
-                                f'任务无操作退出保护 | {pid} {command} ({due_str}) 返回 0 但未推进 next_run，退避 {int(backoff_sec)}s'
+                                f'任务无操作退出保护 | {pid} {command} ({due_str}) 返回 0 但{reason_cn}，退避 {int(backoff_sec)}s'
                             )
                         else:
                             noop_backoff.pop(job_key, None)
 
+                    cache.pop(pid, None)
                     profiles.release(pid, problem)
                     try:
                         _, done_plan = schedule_plan(now_naive_shanghai(), copy.deepcopy(guard), cache, deferred, last_account, noop_backoff)

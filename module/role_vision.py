@@ -260,10 +260,40 @@ def kind(im):
         if find(im,n,(134,140,154,170),tol=.065) and (find(im,n,(541,135,557,169),(515,112,587,195),.08) or find(im,n,(1175,145,1223,178),tol=.085)):return 'yard'
     if courtyard_controls(view):return 'yard'
     return 'other'
-def read_login_page(notices, *, entering_game):
+CLEAN_KNOWN_PAGES = frozenset({'center', 'login', 'list', 'roles', 'role_confirm', 'profile'})
+OCR_STALL_FALLBACK_SECONDS = 4.0
+
+
+def should_scan_login_ocr(page, *, entering_game=False, stalled_seconds=0.0, targets=None):
+    """判定当前页面是否需要执行全帧 OCR 弹窗扫描（模板弹窗始终每帧检测）。
+    - 已明确匹配非庭院目标页：跳过 2.3s 全帧 OCR，立刻推进下一步；
+    - 未知页面 ('other') 或进入庭院流程中的庭院/标题页：保持全帧 OCR，捕获未完成战斗/自动加成/扩展包/运签/热更新；
+    - 已知干净页面（用户中心/登录/账号列表/选角/设置/庭院离开）：仅在卡顿 >= 4s 时兜底扫描 OCR。"""
+    if targets and page in targets and not entering_game:
+        return False
+    if page == 'other':
+        return True
+    if entering_game and page in ('yard', 'title'):
+        return True
+    if page in CLEAN_KNOWN_PAGES:
+        return stalled_seconds >= OCR_STALL_FALLBACK_SECONDS
+    return stalled_seconds >= OCR_STALL_FALLBACK_SECONDS
+
+
+def read_login_page(notices, *, entering_game, targets=None, stalled_seconds=0.0, allow_ocr=None):
     im = frame()
     page = kind(im)
-    if notices.handle(im, tap, allow_login_close=entering_game and page == 'other'):
+    use_ocr = (
+        should_scan_login_ocr(
+            page,
+            entering_game=entering_game,
+            stalled_seconds=stalled_seconds,
+            targets=targets,
+        )
+        if allow_ocr is None
+        else bool(allow_ocr)
+    )
+    if notices.handle(im, tap, allow_login_close=entering_game and page == 'other', allow_ocr=use_ocr):
         return None, im
     return page, im
 
@@ -272,9 +302,14 @@ def initial_page():
     """上次切号若停在登录推广页，先按登录流程关闭，再让任务导航接管。"""
     from module.login_notices import LoginNotices
     notices = LoginNotices()
-    end = time.monotonic() + 30
+    started = time.monotonic()
+    end = started + 30
     while time.monotonic() < end:
-        page, _ = read_login_page(notices, entering_game=True)
+        page, _ = read_login_page(
+            notices,
+            entering_game=True,
+            stalled_seconds=time.monotonic() - started,
+        )
         if page is not None:
             return page
         time.sleep(.7)
@@ -311,14 +346,29 @@ def crop_auth_qr(im, auth_info=None):
 def wait(types,limit=55,*,enter_zone=None,detect_auth=False):
     from module.login_notices import LoginNotices
     notices = LoginNotices()
-    end=time.monotonic()+limit; last='other'
+    started = time.monotonic()
+    end = started + limit; last = 'other'
+    same_page_since = started
     title_since=None; next_entry=0; entries=0
     auth_hits = 0; next_auth_check = 0.0
-    while time.monotonic()<end:
-        page, im = read_login_page(notices, entering_game='yard' in types and types <= {'yard','role_confirm'})
+    entering_game = 'yard' in types and types <= {'yard','role_confirm'}
+    while True:
+        loop_now = time.monotonic()
+        if loop_now >= end:
+            break
+        stalled = max(0.0, loop_now - same_page_since)
+        page, im = read_login_page(
+            notices,
+            entering_game=entering_game,
+            targets=types,
+            stalled_seconds=stalled,
+        )
         if page is None:
+            same_page_since = loop_now
             time.sleep(.7)
             continue
+        if page != last:
+            same_page_since = loop_now
         last = page
         if last in types:return last,im
         if last != 'other':
@@ -526,11 +576,23 @@ def follow_login_link(source, targets, locate, label, limit=90):
     from module.login_notices import LoginNotices
     from module.logger import logger
     notices = LoginNotices()
-    end = time.monotonic() + limit
+    started = time.monotonic()
+    end = started + limit
+    stalled_since = started
     next_tap = 0
     attempts = 0
     while time.monotonic() < end:
-        page, image = read_login_page(notices, entering_game=False)
+        stalled = max(0.0, time.monotonic() - stalled_since)
+        page, image = read_login_page(
+            notices,
+            entering_game=False,
+            targets=targets,
+            stalled_seconds=stalled,
+        )
+        if page is None:
+            stalled_since = time.monotonic()
+            time.sleep(.7)
+            continue
         if page in targets:
             return page, image
         now = time.monotonic()
@@ -541,6 +603,7 @@ def follow_login_link(source, targets, locate, label, limit=90):
                 logger.info(f'{label}，第 {attempts} 次点击')
                 tap(*point)
                 next_tap = now + 12
+                stalled_since = now
         time.sleep(.7)
     raise RotationError(f'{limit} 秒内未能{label}，已点击 {attempts} 次，已停止切号')
 
@@ -618,17 +681,22 @@ def wait_profile_identity(expected_name=None, corrected_name=None, ocr_at_edit=N
     from module.logger import logger
     from module.login_notices import LoginNotices
     notices = LoginNotices()
-    end = time.monotonic() + limit
+    started = time.monotonic()
+    end = started + limit
+    stalled_since = started
     previous = None
     announced = False
     while time.monotonic() < end:
         image = frame()
-        if notices.handle(image, tap):
+        page = kind(image)
+        use_ocr = page != 'profile' or (time.monotonic() - stalled_since) >= OCR_STALL_FALLBACK_SECONDS
+        if notices.handle(image, tap, allow_ocr=use_ocr):
             previous = None
+            stalled_since = time.monotonic()
             time.sleep(.8)
             continue
         identity = None
-        if kind(image) == 'profile':
+        if page == 'profile':
             try:
                 identity = verify_profile(image, expected_name, corrected_name, ocr_at_edit)
             except RotationError:
@@ -638,6 +706,8 @@ def wait_profile_identity(expected_name=None, corrected_name=None, ocr_at_edit=N
         if identity is not None and identity == previous:
             logger.info('已连续两次读到一致的角色姓名和编号')
             return identity
+        if identity is not None:
+            stalled_since = time.monotonic()
         previous = identity
         time.sleep(.8)
     raise RotationError(f'{limit} 秒内未连续读到稳定的角色名和编号，未执行任务')
@@ -670,14 +740,16 @@ def activate(s,zone,stored_uid=None,*,before_verify=None):
     # 弱性能设备可能在设置页动画尚未结束时吞掉关闭点击。只在仍看得到设置页时重试。
     from module.login_notices import LoginNotices
     notices = LoginNotices()
-    end = time.monotonic() + 65
+    close_started = time.monotonic()
+    end = close_started + 65
     next_tap = 0
     while time.monotonic() < end:
         image = frame()
-        if notices.handle(image, tap):
+        page = kind(image)
+        use_ocr = page == 'other' or (time.monotonic() - close_started) >= OCR_STALL_FALLBACK_SECONDS
+        if notices.handle(image, tap, allow_ocr=use_ocr):
             time.sleep(0.8)
             continue
-        page = kind(image)
         if page == 'yard':
             return name, uid
         if page == 'profile' and time.monotonic() >= next_tap:

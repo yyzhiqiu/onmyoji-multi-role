@@ -20,6 +20,7 @@ export const state = {
   actAbn: false,
   actShown: 8,
   binOpen: false,
+  digestOpen: true,
   recycleLoaded: false,
   previewOpen: false,
   statActive: null,

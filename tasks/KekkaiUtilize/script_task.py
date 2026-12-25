@@ -342,12 +342,15 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
         """注册到 navigator.local_unknown_closers：未知页恢复时优先取消万华牌/扩展包弹窗，防止误点 I_UI_CONFIRM。"""
         hit = self._detect_expansion_or_wanhua()
         if hit is None:
+            self._nav_wanhua_modal_hits = 0
             return False
         kind, point = hit
         if kind == 'expansion':
+            self._nav_wanhua_modal_hits = 0
             logger.info('未知页恢复：检测到扩展包下载弹窗，点击「取消」')
             self.device.click(x=point[0], y=point[1], control_name='取消扩展包下载')
-        elif kind == 'wanhua_modal':
+        elif kind == 'wanhua_modal' and getattr(self, '_nav_wanhua_modal_hits', 0) < 2:
+            self._nav_wanhua_modal_hits = getattr(self, '_nav_wanhua_modal_hits', 0) + 1
             logger.info('未知页恢复：检测到万华牌顶层确认弹窗，点击「取消」')
             self.device.click(x=point[0], y=point[1], control_name='取消万华牌弹窗')
         else:
@@ -371,7 +374,7 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
 
     def _dismiss_expansion_download_prompt(self):
         """处理一键完成领到万华牌后弹出的顶层确认框、「扩展包下载」与「获得万华牌」页面。
-        若获得万华牌上方叠有标准 [取消][确定] 弹窗，先点「取消」再按 X -> 空白处 -> 卡牌 -> X 关闭结算页。"""
+        若获得万华牌上方叠有标准 [取消][确定] 弹窗，最多点 2 次「取消」，若仍停留则立刻升级按 X -> 空白处 -> 卡牌关闭。"""
         dismissed = False
         wanhua_taps = (
             ((1186, 62), '关闭获得万华牌'),
@@ -380,6 +383,7 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
             ((1186, 62), '关闭获得万华牌'),
         )
         wanhua_idx = 0
+        wanhua_modal_hits = 0
         for attempt in range(6):
             self.screenshot()
             hit = self._detect_expansion_or_wanhua()
@@ -389,15 +393,19 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
             if kind == 'expansion':
                 logger.info(f'每日签到：检测到扩展包下载弹窗，第 {attempt + 1} 次点击「取消」')
                 self.device.click(x=point[0], y=point[1], control_name='取消扩展包下载')
-            elif kind == 'wanhua_modal':
-                logger.info(f'每日签到：检测到万华牌顶层确认弹窗，第 {attempt + 1} 次点击「取消」')
+            elif kind == 'wanhua_modal' and wanhua_modal_hits < 2:
+                wanhua_modal_hits += 1
+                logger.info(f'每日签到：检测到万华牌顶层确认弹窗，第 {wanhua_modal_hits} 次点击「取消」')
                 self.device.click(x=point[0], y=point[1], control_name='取消万华牌弹窗')
             else:
                 if wanhua_idx >= len(wanhua_taps):
                     break
                 tap_pt, ctrl = wanhua_taps[wanhua_idx]
                 wanhua_idx += 1
-                logger.info(f'每日签到：检测到获得万华牌页面，第 {wanhua_idx} 次尝试（{ctrl}）')
+                if kind == 'wanhua_modal':
+                    logger.info(f'每日签到：万华牌取消点击 2 次后仍在，升级为 {ctrl}')
+                else:
+                    logger.info(f'每日签到：检测到获得万华牌页面，第 {wanhua_idx} 次尝试（{ctrl}）')
                 self.device.click(x=tap_pt[0], y=tap_pt[1], control_name=ctrl)
             dismissed = True
             time.sleep(1.5)

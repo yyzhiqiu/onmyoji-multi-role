@@ -40,7 +40,7 @@ import {
   openTaskDetail,
   renderRvTask,
 } from "./features/task-editor.js";
-import { hydrateCache } from "./services/cache.js";
+import { hydrateCache, loadDigestOpen, saveDigestOpen } from "./services/cache.js";
 import {
   initVisibilityLifecycle,
   loadBoard,
@@ -305,6 +305,15 @@ function bindGlobalClicks() {
       return;
     }
 
+    const dgTog = e.target.closest("[data-digest-toggle]");
+    if (dgTog) {
+      state.digestOpen = !state.digestOpen;
+      saveDigestOpen(state.digestOpen);
+      renderRoles();
+      syncPaneHeight(false);
+      return;
+    }
+
     const rfChip = e.target.closest("[data-role-filter]");
     if (rfChip) {
       const nextRf = rfChip.getAttribute("data-role-filter");
@@ -518,6 +527,7 @@ function bindGlobalKeyboardAndToolbar() {
 async function initPicker() {
   rvState.pickerBooted = true;
   $("picker").hidden = false;
+  state.digestOpen = loadDigestOpen();
   hydrateCache();
   renderCtrlCard();
   renderRoles();
