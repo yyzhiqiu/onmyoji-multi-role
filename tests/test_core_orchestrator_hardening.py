@@ -207,6 +207,48 @@ class TestRoleStoreHardening(unittest.TestCase):
 
 
 class TestRoleProfilesHardening(unittest.TestCase):
+    def test_initialize_cold_db_does_not_deadlock(self):
+        with tempfile.TemporaryDirectory() as td:
+            cfg_dir = Path(td)
+            rot_dir = cfg_dir / "rotation"
+            stubs = {
+                "filelock": types.SimpleNamespace(FileLock=_DummyLock, Timeout=TimeoutError),
+                "module.logger": _stub_logger(),
+                "module.config.utils": types.SimpleNamespace(read_file=lambda p: {}, write_file=lambda p, d: None),
+                "module.server.i18n": types.SimpleNamespace(
+                    I18n=types.SimpleNamespace(load_zh_cn=lambda: {})
+                ),
+            }
+            with patch.dict(os.environ, {"OAS_ROTATION_DIR": str(rot_dir)}), isolated_modules(stubs):
+                from module import role_profiles, role_store
+
+                role_profiles.CONFIG = cfg_dir
+                role_store.reset_db_init_cache()
+
+                done = threading.Event()
+                err: list[BaseException] = []
+
+                def _run():
+                    try:
+                        role_profiles.initialize()
+                    except BaseException as exc:
+                        err.append(exc)
+                    finally:
+                        done.set()
+
+                t = threading.Thread(target=_run, daemon=True)
+                t.start()
+                self.assertTrue(done.wait(timeout=5.0), "role_profiles.initialize() deadlocked on cold DB")
+                self.assertEqual(err, [])
+                with role_store.database() as db:
+                    tables = {
+                        r[0]
+                        for r in db.execute(
+                            "SELECT name FROM sqlite_master WHERE type='table'"
+                        ).fetchall()
+                    }
+                self.assertTrue({"workspace", "role_notices", "schedule_events"}.issubset(tables))
+
     def test_catalog_public_opens_sqlite_once_and_refresh_falls_back_to_template(self):
         with tempfile.TemporaryDirectory() as td:
             cfg_dir = Path(td)

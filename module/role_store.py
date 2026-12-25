@@ -30,7 +30,7 @@ class RoleIdentityMismatch(_IdentityMismatchError, Issue):
     """Observed in-game role UID conflicts with persisted role identity."""
 
 
-_DB_INIT_LOCK = threading.Lock()
+_DB_INIT_LOCK = threading.RLock()
 _INITIALIZED_DBS: dict[str, tuple[int, int]] = {}
 _SCHEMA_RESET_HOOKS: list = []
 

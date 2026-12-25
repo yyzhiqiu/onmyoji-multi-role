@@ -19,7 +19,7 @@ MAX_LABEL_LEN = 24
 _HHMM_RE = re.compile(r'^([01]\d|2[0-3]):([0-5]\d)\Z')
 _TASK_RE = re.compile(r'^[A-Za-z][A-Za-z0-9_]{0,63}\Z')
 
-_QUIET_INIT_LOCK = threading.Lock()
+_QUIET_INIT_LOCK = threading.RLock()
 _INITIALIZED_QUIET_DBS: dict[str, tuple[int, int]] = {}
 
 

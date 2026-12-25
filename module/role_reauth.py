@@ -21,7 +21,7 @@ QR_WAIT_TIMEOUT = 180
 ENTRY_PAGES = {'title', 'yard', 'login', 'center', 'list', 'role_confirm', 'profile'}
 SUCCESS_PAGES = {'title', 'roles', 'role_confirm', 'yard'}
 
-_AUTH_INIT_LOCK = threading.Lock()
+_AUTH_INIT_LOCK = threading.RLock()
 _INITIALIZED_AUTH_DBS: dict[str, tuple[int, int]] = {}
 
 

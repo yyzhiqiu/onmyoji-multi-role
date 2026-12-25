@@ -140,7 +140,7 @@ def reconnect_before_login():
     raise GameOffline('游戏断线弹窗在点击重连后仍未消失')
 
 
-_DISPLACED_INIT_LOCK = threading.Lock()
+_DISPLACED_INIT_LOCK = threading.RLock()
 _INITIALIZED_DISPLACED_DBS: dict[str, tuple[int, int]] = {}
 
 

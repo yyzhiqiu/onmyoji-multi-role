@@ -25,7 +25,7 @@ CONFIG = D.parent
 PATTERN = re.compile(r'r[0-9a-f]{24}\Z')
 IDEMPOTENT_TASKS = frozenset({'KekkaiActivation', 'KekkaiUtilize', 'Delegation'})
 
-_PROFILE_INIT_LOCK = threading.Lock()
+_PROFILE_INIT_LOCK = threading.RLock()
 _INITIALIZED_PROFILE_DBS: dict[str, tuple[int, int]] = {}
 _INITIALIZED_NOTICES_DBS: dict[str, tuple[int, int]] = {}
 
