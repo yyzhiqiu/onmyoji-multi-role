@@ -55,9 +55,16 @@ import {
   configureCheckSheet,
   initCheckSheet,
   openCheckSheet,
+  openShotFull,
 } from "./sheets/check-sheet.js";
 import { initCopySheet, openCopySheet } from "./sheets/copy-sheet.js";
 import { initLogSheet, openLogSheet } from "./sheets/log-sheet.js";
+import {
+  configureMatrixSheet,
+  initMatrixSheet,
+  openMatrixSheet,
+  refreshMatrixSheetIfOpen,
+} from "./sheets/matrix-sheet.js";
 import {
   clearManualAuth,
   configureReauthSheet,
@@ -94,11 +101,20 @@ function wireModuleCallbacks() {
   registerPollerHooks({
     renderCtrlCard,
     renderHeartbeat,
-    renderRoles,
+    renderRoles: () => {
+      renderRoles();
+      refreshMatrixSheetIfOpen();
+    },
     renderQueue,
     renderActivity,
     syncScanFromText,
     tickRvCountdowns,
+  });
+
+  configureMatrixSheet({
+    openTask(pid, task) {
+      openRoleView(pid, { push: true, task: task || null });
+    },
   });
 
   configureCtrlCard({
@@ -305,6 +321,25 @@ function bindGlobalClicks() {
       return;
     }
 
+    const shotTrigger = e.target.closest("[data-open-shot-url]");
+    if (shotTrigger) {
+      e.stopPropagation();
+      const url = shotTrigger.getAttribute("data-open-shot-url");
+      if (url) openShotFull(url);
+      return;
+    }
+
+    const dgTab = e.target.closest("[data-digest-tab]");
+    if (dgTab) {
+      const nextTab = dgTab.getAttribute("data-digest-tab");
+      if (nextTab === "digest" || nextTab === "health") {
+        state.digestTab = nextTab;
+        renderRoles();
+        syncPaneHeight(false);
+      }
+      return;
+    }
+
     const dgTog = e.target.closest("[data-digest-toggle]");
     if (dgTog) {
       state.digestOpen = !state.digestOpen;
@@ -458,6 +493,13 @@ function bindGlobalKeyboardAndToolbar() {
     }
   });
 
+  const btnMatrix = $("btnMatrix");
+  if (btnMatrix) {
+    btnMatrix.addEventListener("click", () => {
+      openMatrixSheet();
+    });
+  }
+
   const btnRefresh = $("btnRefresh");
   if (btnRefresh) {
     btnRefresh.addEventListener("click", async () => {
@@ -557,6 +599,7 @@ async function boot() {
   initCopySheet();
   initQuietSheet();
   initLogSheet();
+  initMatrixSheet();
   initRenameModal();
   bindGlobalClicks();
   bindGlobalKeyboardAndToolbar();

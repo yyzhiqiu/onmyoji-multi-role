@@ -124,6 +124,12 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
         self._register_unknown_closers()
         self._checkin_note = self.maybe_daily_checkin()
         con = self.config.kekkai_utilize.utilize_config
+        if getattr(con, 'daily_mail_claim', True):
+            mail_note = self.maybe_daily_mail_claim()
+            if mail_note:
+                self._checkin_note = (
+                    f'{self._checkin_note}；{mail_note}' if self._checkin_note else mail_note
+                )
         if getattr(con, 'gift_room_daily_free', False):
             gift_note = self.maybe_daily_gift_room_free()
             if gift_note:
@@ -679,6 +685,134 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
         except Exception as exc:
             logger.warning(f'礼包屋每日礼包：写入今日缓存失败：{exc}')
 
+    def _is_mail_claim_done_today(self) -> bool:
+        pid = self._checkin_role_pid()
+        if not pid:
+            return False
+        try:
+            from module.role_store import database
+            with database() as db:
+                row = db.execute('SELECT v FROM meta WHERE k=?', (f'mail_claim_done:{pid}',)).fetchone()
+            return bool(row and row[0] == self._today_shanghai_str())
+        except Exception as exc:
+            logger.warning(f'每日领邮箱：读取今日缓存失败，继续检查：{exc}')
+            return False
+
+    def _mark_mail_claim_done_today(self) -> None:
+        pid = self._checkin_role_pid()
+        if not pid:
+            return
+        try:
+            from module.role_store import database
+            today = self._today_shanghai_str()
+            with database() as db:
+                db.execute('INSERT OR REPLACE INTO meta(k,v) VALUES(?,?)', (f'mail_claim_done:{pid}', today))
+        except Exception as exc:
+            logger.warning(f'每日领邮箱：写入今日缓存失败：{exc}')
+
+    def maybe_daily_mail_claim(self):
+        """每日首次跑结界蹭卡时顺手在庭院打开邮箱并一键领取附件奖励（含逢魔/阴界大退邮箱奖励）。
+
+        按角色记录北京时间当日幂等标记：当天已巡检领取则 0 毫秒直接跳过；绝不点击删除已读。
+        """
+        if self._is_mail_claim_done_today():
+            return None
+        try:
+            from module.ocr.models import get_ocr_model
+            from tasks.KekkaiUtilize.mail_logic import (
+                PT_MAIL_CLOSE_X,
+                PT_MAIL_REWARD_DISMISS,
+                PT_YARD_MAIL_ICON,
+                parse_mail_panel_state,
+            )
+
+            self.goto_page(page_main)
+            self.device.click(x=PT_YARD_MAIL_ICON[0], y=PT_YARD_MAIL_ICON[1], control_name='庭院邮箱入口')
+
+            def _scan_mail():
+                self.screenshot()
+                bgr = prepare_bgr_crop(getattr(self.device, 'image', None), color='rgb')
+                if bgr is None:
+                    return parse_mail_panel_state(())
+                words = get_ocr_model().detect_and_ocr(bgr) or []
+                return parse_mail_panel_state(words)
+
+            # 1. Wait up to 8s for Mailbox panel to open
+            mail_state = None
+            open_deadline = time.monotonic() + 8.0
+            while time.monotonic() < open_deadline:
+                time.sleep(0.8)
+                st = _scan_mail()
+                if st.is_open:
+                    mail_state = st
+                    break
+            if mail_state is None:
+                logger.info('每日领邮箱：未检测到邮箱界面，跳过本轮')
+                return None
+
+            claimed = False
+            aborting = False
+            try:
+                if mail_state.claim_point is not None and not mail_state.empty_hint:
+                    cx, cy = mail_state.claim_point
+                    logger.info(f'每日领邮箱：点击「一键领取」({cx}, {cy})')
+                    self.device.click(x=cx, y=cy, control_name='邮箱一键领取')
+                    claimed = True
+                    settle_deadline = time.monotonic() + 10.0
+                    confirm_clicked = False
+                    while time.monotonic() < settle_deadline:
+                        time.sleep(1.0)
+                        st = _scan_mail()
+                        if st.confirm_point is not None and not confirm_clicked:
+                            logger.info(f'每日领邮箱：确认一键领取弹窗 {st.confirm_point}')
+                            self.device.click(
+                                x=st.confirm_point[0],
+                                y=st.confirm_point[1],
+                                control_name='邮箱一键领取确认',
+                            )
+                            confirm_clicked = True
+                            continue
+                        if self.appear(self.I_UI_REWARD) or st.reward_visible:
+                            logger.info('每日领邮箱：关闭获得奖励弹窗')
+                            self.device.click(
+                                x=PT_MAIL_REWARD_DISMISS[0],
+                                y=PT_MAIL_REWARD_DISMISS[1],
+                                control_name='邮箱奖励关闭',
+                            )
+                            time.sleep(0.8)
+                            continue
+                        if st.empty_hint or (st.is_open and st.claim_point is None):
+                            break
+                        if confirm_clicked and st.is_open:
+                            break
+                else:
+                    logger.info('每日领邮箱：当前无可一键领取的邮件附件')
+                self._mark_mail_claim_done_today()
+                return '邮箱已一键领取' if claimed else None
+            except CRITICAL_TASK_EXCEPTIONS:
+                aborting = True
+                raise
+            finally:
+                if not aborting:
+                    close_deadline = time.monotonic() + 12.0
+                    while time.monotonic() < close_deadline:
+                        self.screenshot()
+                        if page_main.recognizer.evaluate(self):
+                            break
+                        if self.appear_then_click(self.I_UI_REWARD, interval=1.0):
+                            time.sleep(0.7)
+                            continue
+                        if self.appear_then_click(self.I_UI_BACK_RED, interval=1.5):
+                            time.sleep(1.0)
+                            continue
+                        self.device.click(x=PT_MAIL_CLOSE_X[0], y=PT_MAIL_CLOSE_X[1], control_name='关闭邮箱')
+                        time.sleep(1.2)
+        except CRITICAL_TASK_EXCEPTIONS:
+            raise
+        except Exception as exc:
+            logger.warning(f'每日领邮箱未完成，继续寄养：{exc}')
+            return None
+
     def maybe_daily_gift_room_free(self):
         """每日首次跑结界蹭卡时顺手去礼包屋领取免费「每日礼包」（累计 50 天领整黑蛋）。
 
@@ -887,7 +1021,9 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
             self.goto_page(page_main)
             return
         for i in range(1, max_tries+1):
-            self.goto_page(page_guild)
+            self.screenshot()
+            if not (self.appear(self.I_GUILD_REALM) or self.appear(self.I_GUILD_INFO)):
+                self.goto_page(page_guild)
             result = self.check_guild_ap_or_assets(conf.guild_ap_enable, conf.guild_assets_enable)
             self.goto_page(page_main)
             if result == 'empty':
@@ -1041,7 +1177,9 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
         退出的时候还是结界界面
         :return:
         """
-        self.goto_page(page_own_growth, timeout=65)
+        self.screenshot()
+        if not page_own_growth.recognizer.evaluate(self):
+            self.goto_page(page_own_growth, timeout=65)
         if self.appear(self.I_RS_LEVEL_MAX):
             logger.info('发现满级式神，开始替换')
             self.unset_shikigami_max_lv()
@@ -1062,7 +1200,7 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
         如果有就顺带收取
         :return:
         """
-        timer_check = Timer(5)
+        timer_check = Timer(2.5)
         timer_check.start()
         attempted = False
         collected = False
@@ -1134,7 +1272,7 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
                 logger.info('已从自己的式神育成页返回，等待结界加载')
             else:
                 continue
-            next_input = time.monotonic() + 10
+            next_input = time.monotonic() + 5.0
         raise GameStuckError('100 秒内未能确认自己的结界')
 
     def check_box_ap_or_exp(self, ap_enable=True, exp_enable=True, exp_waste=True):
@@ -1931,7 +2069,7 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
                 or self.appear_then_click(self.I_UI_BACK_RED)
                 or self.appear_then_click(self.I_UI_BACK_BLUE)
                 or self.appear_then_click(self.I_UI_BACK_YELLOW)):
-                next_click = time.monotonic() + 10
+                next_click = time.monotonic() + 4.5
         raise GameStuckError('从结界返回时未能确认阴阳寮大厅')
 
 if __name__ == "__main__":

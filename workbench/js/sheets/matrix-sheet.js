@@ -1,0 +1,226 @@
+import { esc, shanghaiNowStr } from "../core/format.js";
+import { buildMatrixView } from "../core/ops-model.js";
+import { loadBoard, loadCatalog, refreshAll } from "../services/poller.js";
+import { api, data, rvTr } from "../state/store.js";
+import { $ } from "../ui/dom.js";
+import { closeOverlay, isOverlayOpen, openOverlay, registerOverlay } from "../ui/overlay.js";
+import { toast } from "../ui/toast.js";
+
+const busyKeys = new Set();
+
+const callbacks = {
+  openTask: null,
+};
+
+export function configureMatrixSheet(opts) {
+  Object.assign(callbacks, opts);
+}
+
+export function renderMatrixSheet() {
+  const body = $("matrixBody");
+  if (!body) return;
+  const board = data.lastBoard;
+  const view = buildMatrixView(board && board.matrix, data.lastRoles, board && board.live);
+  if (!view || !view.rows.length) {
+    body.innerHTML = '<div class="mx-empty">暂无可批量管理的角色数据，请稍后刷新。</div>';
+    return;
+  }
+
+  const headCols = view.tasks
+    .map((col) => {
+      const busy = busyKeys.has(`col:${col.task}`);
+      const nextEnable = !col.allOn;
+      const btnText = col.allOn ? "全停" : "全开";
+      return (
+        `<th class="mx-col">` +
+        `<div class="mx-col-t">${esc(col.shortLabel)}</div>` +
+        `<div class="mx-col-sub num">${col.onCount}/${col.totalCount}</div>` +
+        `<button type="button" class="mx-col-btn${col.allOn ? " on" : ""}" data-mx-col-task="${esc(col.task)}" data-mx-col-enable="${nextEnable ? "1" : "0"}"${busy ? " disabled" : ""}>${btnText}</button>` +
+        `</th>`
+      );
+    })
+    .join("");
+
+  const bodyRows = view.rows
+    .map((row) => {
+      const cells = row.cells
+        .map((c) => {
+          const busy = busyKeys.has(`cell:${c.pid}:${c.task}`) || busyKeys.has(`col:${c.task}`);
+          const runBusy = busyKeys.has(`run:${c.pid}:${c.task}`);
+          const cls =
+            "mx-cell" +
+            (c.running ? " is-run" : c.enable ? " is-on" : " is-off") +
+            (busy ? " is-busy" : "");
+          const title = `${row.name} · ${c.label}${c.summary ? `（${c.summary}）` : ""}${c.nextShort ? ` · 下次 ${c.nextShort}` : ""}`;
+          return (
+            `<td class="${cls}" title="${esc(title)}">` +
+            `<div class="mx-cell-in">` +
+            `<button type="button" class="mx-tog${c.enable ? " on" : ""}" role="switch" aria-checked="${c.enable ? "true" : "false"}" aria-label="${esc(`${row.name} ${c.label}`)}" data-mx-toggle-pid="${esc(c.pid)}" data-mx-toggle-task="${esc(c.task)}" data-mx-toggle-next="${c.enable ? "0" : "1"}"${busy ? " disabled" : ""}>${c.running ? "运行中" : c.enable ? "已开" : "关闭"}</button>` +
+            `<div class="mx-cell-meta">` +
+            `<button type="button" class="mx-open-link num" data-mx-open-pid="${esc(c.pid)}" data-mx-open-task="${esc(c.task)}" title="打开参数配置">${esc(c.enable && c.nextShort ? c.nextShort : "配置")}</button>` +
+            `<button type="button" class="mx-run-btn" data-mx-run-pid="${esc(c.pid)}" data-mx-run-task="${esc(c.task)}" title="立即执行一次（设为当前时间）"${runBusy ? " disabled" : ""}>⚡</button>` +
+            `</div></div></td>`
+          );
+        })
+        .join("");
+      return (
+        `<tr class="${row.enabled ? "" : "is-paused"}">` +
+        `<th scope="row" class="mx-role"><button type="button" class="mx-role-btn" data-mx-open-pid="${esc(row.pid)}">${esc(row.name)}</button></th>` +
+        cells +
+        `</tr>`
+      );
+    })
+    .join("");
+
+  body.innerHTML =
+    `<div class="mx-wrap"><table class="mx-table">` +
+    `<thead><tr><th class="mx-corner">角色</th>${headCols}</tr></thead>` +
+    `<tbody>${bodyRows}</tbody>` +
+    `</table></div>`;
+}
+
+export function refreshMatrixSheetIfOpen() {
+  if (isOverlayOpen("matrixSheet")) {
+    renderMatrixSheet();
+  }
+}
+
+export async function openMatrixSheet() {
+  const errEl = $("matrixError");
+  if (errEl) {
+    errEl.hidden = true;
+    errEl.textContent = "";
+  }
+  renderMatrixSheet();
+  openOverlay("matrixSheet", { initialFocusEl: $("matrixClose") });
+  if (!data.lastBoard || !data.lastBoard.matrix) {
+    await loadBoard();
+    renderMatrixSheet();
+  }
+}
+
+export function closeMatrixSheet() {
+  closeOverlay("matrixSheet");
+}
+
+function showMatrixErr(msg) {
+  const errEl = $("matrixError");
+  if (!errEl) return;
+  errEl.textContent = msg || "";
+  errEl.hidden = !msg;
+}
+
+async function handleCellToggle(pid, task, nextEnable) {
+  const key = `cell:${pid}:${task}`;
+  if (busyKeys.has(key)) return;
+  busyKeys.add(key);
+  showMatrixErr("");
+  renderMatrixSheet();
+  try {
+    await api.saveTaskArg(pid, task, "scheduler", "enable", nextEnable);
+    await Promise.all([loadBoard(), loadCatalog(false)]);
+    toast(`${rvTr(task, task)}已${nextEnable ? "开启" : "暂停"}`);
+  } catch (e) {
+    showMatrixErr((e && e.message) || "切换失败，请重试");
+  } finally {
+    busyKeys.delete(key);
+    renderMatrixSheet();
+  }
+}
+
+async function handleColToggle(task, nextEnable) {
+  const key = `col:${task}`;
+  if (busyKeys.has(key)) return;
+  const board = data.lastBoard;
+  const view = buildMatrixView(board && board.matrix, data.lastRoles, board && board.live);
+  if (!view || !view.rows.length) return;
+  const pids = view.rows.map((r) => r.pid);
+  busyKeys.add(key);
+  showMatrixErr("");
+  renderMatrixSheet();
+  try {
+    const results = await Promise.allSettled(
+      pids.map((pid) => api.saveTaskArg(pid, task, "scheduler", "enable", nextEnable)),
+    );
+    const failed = results.filter((r) => r.status === "rejected").length;
+    await Promise.all([loadBoard(), loadCatalog(false)]);
+    if (failed) {
+      showMatrixErr(`部分角色更新失败（${failed}/${pids.length}），请刷新重试`);
+    } else {
+      toast(`已对全部 ${pids.length} 个角色${nextEnable ? "开启" : "暂停"}「${rvTr(task, task)}」`);
+    }
+  } catch (e) {
+    showMatrixErr((e && e.message) || "批量操作失败");
+  } finally {
+    busyKeys.delete(key);
+    renderMatrixSheet();
+  }
+}
+
+async function handleRunNow(pid, task) {
+  const key = `run:${pid}:${task}`;
+  if (busyKeys.has(key)) return;
+  busyKeys.add(key);
+  showMatrixErr("");
+  renderMatrixSheet();
+  try {
+    const nowStr = shanghaiNowStr();
+    await api.saveTaskArg(pid, task, "scheduler", "enable", true);
+    await api.saveTaskArg(pid, task, "scheduler", "next_run", nowStr);
+    await refreshAll();
+    toast(`已将「${rvTr(task, task)}」设为立即执行`);
+  } catch (e) {
+    showMatrixErr((e && e.message) || "设置立即执行失败");
+  } finally {
+    busyKeys.delete(key);
+    renderMatrixSheet();
+  }
+}
+
+export function initMatrixSheet() {
+  registerOverlay("matrixSheet");
+  const closeBtn = $("matrixClose");
+  if (closeBtn) closeBtn.addEventListener("click", closeMatrixSheet);
+  const refreshBtn = $("matrixRefresh");
+  if (refreshBtn) {
+    refreshBtn.addEventListener("click", async () => {
+      await Promise.all([loadBoard(), loadCatalog(false)]);
+      renderMatrixSheet();
+    });
+  }
+
+  const body = $("matrixBody");
+  if (body) {
+    body.addEventListener("click", (e) => {
+      const colBtn = e.target.closest("[data-mx-col-task]");
+      if (colBtn && !colBtn.disabled) {
+        const task = colBtn.getAttribute("data-mx-col-task");
+        const nextEn = colBtn.getAttribute("data-mx-col-enable") === "1";
+        if (task) handleColToggle(task, nextEn);
+        return;
+      }
+      const togBtn = e.target.closest("[data-mx-toggle-pid]");
+      if (togBtn && !togBtn.disabled) {
+        const pid = togBtn.getAttribute("data-mx-toggle-pid");
+        const task = togBtn.getAttribute("data-mx-toggle-task");
+        const nextEn = togBtn.getAttribute("data-mx-toggle-next") === "1";
+        if (pid && task) handleCellToggle(pid, task, nextEn);
+        return;
+      }
+      const runBtn = e.target.closest("[data-mx-run-pid]");
+      if (runBtn && !runBtn.disabled) {
+        const pid = runBtn.getAttribute("data-mx-run-pid");
+        const task = runBtn.getAttribute("data-mx-run-task");
+        if (pid && task) handleRunNow(pid, task);
+        return;
+      }
+      const openBtn = e.target.closest("[data-mx-open-pid]");
+      if (openBtn) {
+        const pid = openBtn.getAttribute("data-mx-open-pid");
+        const task = openBtn.getAttribute("data-mx-open-task") || null;
+        closeMatrixSheet();
+        if (pid && callbacks.openTask) callbacks.openTask(pid, task);
+      }
+    });
+  }
+}

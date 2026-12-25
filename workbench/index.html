@@ -26,6 +26,7 @@
       <span class="ttl-wrap"><span class="hb-dot" id="hbDot" aria-hidden="true"></span><span class="ttl">任务调度</span></span>
       <span class="mini-status" id="miniStatus"></span>
       <span class="sp"></span>
+      <button type="button" class="matrix-pill" id="btnMatrix" title="跨角色批量开关与立即执行"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>批量</button>
       <button type="button" class="screen-pill" id="btnScreen" aria-expanded="false"><span class="scr-dot" aria-hidden="true"></span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8"/><path d="M12 17v4"/></svg>画面</button>
       <button type="button" class="refresh-btn" id="btnRefresh" title="立即刷新 (R)" aria-label="立即刷新"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg></button>
       <button type="button" class="theme-btn" id="btnTheme" title="切换深色模式" aria-label="切换深色模式"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg></button>
@@ -165,6 +166,7 @@
   <div class="grab" aria-hidden="true"></div>
   <h2 id="logSheetTitle">角色运行日志</h2>
   <div class="who-line" id="logSheetWho"></div>
+  <div class="log-diag-bar" id="logDiagBar" hidden></div>
   <div class="log-hist" id="logSheetHist" hidden></div>
   <div class="log-toolbar" id="logToolbar">
     <input type="search" class="log-search" id="logSearch" placeholder="搜索日志关键字…" autocomplete="off" aria-label="搜索日志" />
@@ -219,6 +221,19 @@
   <div id="quietBody"></div>
   <p class="sheet-err" id="quietError" role="alert" hidden></p>
   <div class="sheet-actions" id="quietActions"></div>
+</aside>
+
+<aside class="sheet sheet-wide" id="matrixSheet" role="dialog" aria-modal="true" aria-labelledby="matrixTitle" hidden>
+  <div class="grab" aria-hidden="true"></div>
+  <h2 id="matrixTitle">跨角色批量任务矩阵</h2>
+  <div class="who-line" id="matrixSub">点击开关单号启停，点列头一键全开/全停，点 ⚡ 立即排入队列</div>
+  <p class="sheet-err" id="matrixError" role="alert" hidden></p>
+  <div id="matrixBody"></div>
+  <div class="sheet-links">
+    <button type="button" id="matrixRefresh">刷新状态</button>
+    <span class="sp"></span>
+    <button type="button" id="matrixClose">关闭</button>
+  </div>
 </aside>
 
 <div class="shot-full" id="shotFull" role="dialog" aria-modal="true" aria-label="异常现场大图" hidden>

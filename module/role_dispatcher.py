@@ -582,7 +582,7 @@ def schedule_plan(now, guards, cache, deferred=None, last_account=None, noop_bac
 
 
 def save_task_frame(image, pid, command):
-    """按角色和任务保留最近一次异常画面，后续切号不会覆盖其他角色的现场。"""
+    """按角色和任务保留最近一次异常画面（默认 JPEG 压缩节省 ~85% 体积），后续切号不会覆盖其他角色的现场。"""
     import cv2
     from tempfile import NamedTemporaryFile
     from module.role_store import D
@@ -591,7 +591,16 @@ def save_task_frame(image, pid, command):
         return
     tmp_name = None
     try:
-        ok, data = cv2.imencode('.png', image[:, :, ::-1])
+        bgr = image[:, :, ::-1]
+        ext = '.jpg'
+        params = [int(getattr(cv2, 'IMWRITE_JPEG_QUALITY', 1)), 82]
+        try:
+            ok, data = cv2.imencode('.jpg', bgr, params)
+        except TypeError:
+            ok, data = cv2.imencode('.jpg', bgr)
+        if not ok:
+            ext = '.png'
+            ok, data = cv2.imencode('.png', bgr)
         if ok:
             folder = D / 'diagnostics'
             folder.mkdir(mode=0o700, exist_ok=True)
@@ -599,9 +608,16 @@ def save_task_frame(image, pid, command):
                 tmp_name = tmp.name
                 os.fchmod(tmp.fileno(), 0o600)
                 tmp.write(data.tobytes())
-            target = folder / f'{pid}-{command}.png'
+            target = folder / f'{pid}-{command}{ext}'
             os.replace(tmp_name, target)
             tmp_name = None
+            other_ext = '.png' if ext == '.jpg' else '.jpg'
+            stale = folder / f'{pid}-{command}{other_ext}'
+            try:
+                if stale.is_file():
+                    stale.unlink()
+            except OSError:
+                pass
             from module.logger import logger
             logger.info(f'任务异常现场已保存：{target}')
     except (OSError, cv2.error) as exc:
@@ -1277,13 +1293,14 @@ def prune_old_diagnostics(rotation_dir=None, keep_days: int = LOG_RETENTION_DAYS
     if base.is_dir():
         diag_dir = base / 'diagnostics'
         if diag_dir.is_dir():
-            for entry in diag_dir.glob('*.png'):
-                try:
-                    if entry.is_file() and not entry.is_symlink() and entry.stat().st_mtime < cutoff:
-                        entry.unlink()
-                        removed_diag += 1
-                except OSError:
-                    pass
+            for pat in ('*.png', '*.jpg'):
+                for entry in diag_dir.glob(pat):
+                    try:
+                        if entry.is_file() and not entry.is_symlink() and entry.stat().st_mtime < cutoff:
+                            entry.unlink()
+                            removed_diag += 1
+                    except OSError:
+                        pass
         for name in _SCRATCH_ROTATION_IMAGES:
             entry = base / name
             try:
@@ -1311,6 +1328,7 @@ def prune_old_db_records(keep_days: int = LOG_RETENTION_DAYS):
             WHERE (
                 k LIKE 'daily_checkin_done:%'
                 OR k LIKE 'gift_room_free_done:%'
+                OR k LIKE 'mail_claim_done:%'
                 OR k LIKE 'daily_checkin_slot:%'
             ) AND substr(v, 1, 10) < ?""",
             (checkin_cutoff,),

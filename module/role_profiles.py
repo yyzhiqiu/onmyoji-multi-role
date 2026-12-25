@@ -92,7 +92,63 @@ def ensure_notices_table(db):
 
 
 def diagnostic_frame_path(pid, task):
-    return D / 'diagnostics' / f'{pid}-{task}.png'
+    folder = D / 'diagnostics'
+    jpg = folder / f'{pid}-{task}.jpg'
+    png = folder / f'{pid}-{task}.png'
+    try:
+        has_jpg = jpg.is_file()
+        has_png = png.is_file()
+    except OSError:
+        return jpg
+    if has_jpg and has_png:
+        try:
+            return jpg if jpg.stat().st_mtime >= png.stat().st_mtime else png
+        except OSError:
+            return jpg
+    if has_jpg:
+        return jpg
+    if has_png:
+        return png
+    return png
+
+
+_DIAG_FILE_RE = re.compile(r'^(r[0-9a-f]{24})-([A-Za-z0-9_]+)\.(jpg|png)$')
+
+
+def list_role_diagnostics(visible_pids=None) -> dict[str, list[dict]]:
+    """列出各角色现有排障现场截图（按时间倒序），供工作台日志与动态面板直接预览。"""
+    folder = D / 'diagnostics'
+    if not folder.is_dir():
+        return {}
+    allowed = set(visible_pids) if visible_pids is not None else None
+    by_pid_task: dict[tuple[str, str], dict] = {}
+    try:
+        entries = list(folder.iterdir())
+    except OSError:
+        return {}
+    for entry in entries:
+        m = _DIAG_FILE_RE.fullmatch(entry.name)
+        if not m:
+            continue
+        pid, task, _ = m.groups()
+        if allowed is not None and pid not in allowed:
+            continue
+        try:
+            if not entry.is_file() or entry.is_symlink():
+                continue
+            st = entry.stat()
+        except OSError:
+            continue
+        item = {'task': task, 'at': int(st.st_mtime), 'size': int(st.st_size)}
+        prev = by_pid_task.get((pid, task))
+        if prev is None or item['at'] >= prev['at']:
+            by_pid_task[(pid, task)] = item
+    grouped: dict[str, list[dict]] = {}
+    for (pid, _), item in by_pid_task.items():
+        grouped.setdefault(pid, []).append(item)
+    for items in grouped.values():
+        items.sort(key=lambda x: (-x['at'], x['task']))
+    return grouped
 
 
 def _task_translations():

@@ -21,6 +21,7 @@ export const state = {
   actShown: 8,
   binOpen: false,
   digestOpen: true,
+  digestTab: "digest",
   recycleLoaded: false,
   previewOpen: false,
   statActive: null,

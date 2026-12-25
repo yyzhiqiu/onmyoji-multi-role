@@ -1314,5 +1314,200 @@ class TestForceQuitBattleHandoff(unittest.TestCase):
             self.assertEqual(hist, "阴界之门已进战大退托管，奖励由邮箱发放")
 
 
+class TestDailyMailMatrixDiagnosticsAndTailSlimming(unittest.TestCase):
+    def test_mail_logic_parser_live_layout_and_safety(self):
+        ml = load_module_from_path(
+            "tasks.KekkaiUtilize.mail_logic",
+            REPO_ROOT / "tasks" / "KekkaiUtilize" / "mail_logic.py",
+        )
+
+        def _bw(text, x1, y1, x2, y2, score=0.96):
+            return types.SimpleNamespace(
+                ocr_text=text,
+                score=score,
+                box=[[x1, y1], [x2, y1], [x2, y2], [x1, y2]],
+            )
+
+        # 1) Exact live 1280x720 mailbox OCR layout: stacked 一键 + 领取 on bottom-left
+        st = ml.parse_mail_panel_state([
+            _bw("邮箱", 609, 60, 671, 96, 0.77),
+            _bw("系统邮件", 1199, 222, 1228, 320, 1.00),
+            _bw("一键", 85, 579, 140, 611, 0.89),
+            _bw("领取", 78, 601, 135, 637, 1.00),
+            _bw("一键已读", 200, 611, 292, 637, 1.00),
+            _bw("删除已读", 354, 611, 447, 637, 0.99),
+        ])
+        self.assertTrue(st.is_open)
+        self.assertEqual(st.claim_point, (110, 607))
+        self.assertIsNone(st.confirm_point)
+        self.assertFalse(st.empty_hint)
+
+        # 2) Never targets 一键已读 / 删除已读 when bottom-left 一键领取 is absent
+        st_no_claim = ml.parse_mail_panel_state([
+            _bw("邮箱", 609, 60, 671, 96, 0.90),
+            _bw("系统邮件", 1199, 222, 1228, 320, 1.00),
+            _bw("一键已读", 200, 611, 292, 637, 1.00),
+            _bw("删除已读", 354, 611, 447, 637, 0.99),
+        ])
+        self.assertTrue(st_no_claim.is_open)
+        self.assertIsNone(st_no_claim.claim_point)
+
+        # 3) Confirmation popup on mail claim locates right-half 确定, refuses jade/delete/download dialogs
+        st_cfm = ml.parse_mail_panel_state([
+            _bw("是否一键领取所有邮件附件？", 420, 290, 860, 330),
+            _bw("取消", 450, 470, 520, 510),
+            _bw("确定", 760, 470, 830, 510),
+        ])
+        self.assertEqual(st_cfm.confirm_point, (795, 490))
+
+        st_delete = ml.parse_mail_panel_state([
+            _bw("是否删除所有已读邮件？", 420, 290, 860, 330),
+            _bw("取消", 450, 470, 520, 510),
+            _bw("确定", 760, 470, 830, 510),
+        ])
+        self.assertIsNone(st_delete.confirm_point)
+
+        st_jade = ml.parse_mail_panel_state([
+            _bw("是否消耗50勾玉领取？", 420, 290, 860, 330),
+            _bw("取消", 450, 470, 520, 510),
+            _bw("确定", 760, 470, 830, 510),
+        ])
+        self.assertIsNone(st_jade.confirm_point)
+
+    def test_kekkai_utilize_tail_slimming_skips_redundant_page_gotos(self):
+        ku_src = (REPO_ROOT / "tasks" / "KekkaiUtilize" / "script_task.py").read_text(encoding="utf-8")
+        # 1) check_max_lv checks page_own_growth before calling goto_page
+        max_lv_block = ku_src.split("def check_max_lv(", 1)[1].split("def check_guild_ap_or_assets(", 1)[0]
+        self.assertIn("if not page_own_growth.recognizer.evaluate(self):", max_lv_block)
+        # 2) recive_guild_ap_or_assets checks I_GUILD_REALM / I_GUILD_INFO before calling goto_page(page_guild)
+        rec_block = ku_src.split("def recive_guild_ap_or_assets(", 1)[1].split("def check_utilize_add(", 1)[0]
+        self.assertIn("if not (self.appear(self.I_GUILD_REALM) or self.appear(self.I_GUILD_INFO)):", rec_block)
+        # 3) daily_mail_claim wired into run()
+        self.assertIn("maybe_daily_mail_claim", ku_src)
+
+    def test_diagnostics_jpeg_listing_matrix_and_health_7d_in_board_overview(self):
+        with tempfile.TemporaryDirectory() as td:
+            cfg_dir = Path(td)
+            rot_dir = cfg_dir / "rotation"
+            diag_dir = rot_dir / "diagnostics"
+            diag_dir.mkdir(parents=True)
+
+            pid1 = "r" + "1" * 24
+            pid2 = "r" + "2" * 24
+            (cfg_dir / f"{pid1}.json").write_text(
+                json.dumps({
+                    "kekkai_utilize": {
+                        "scheduler": {"enable": True, "next_run": "2026-12-25 18:00:00"},
+                        "utilize_config": {"gift_room_daily_free": True, "daily_mail_claim": True},
+                    },
+                    "demon_encounter": {
+                        "scheduler": {"enable": True, "next_run": "2026-12-25 17:00:00"},
+                        "fast_quit_config": {"force_quit_after_battle": True},
+                    },
+                    "hunt": {
+                        "scheduler": {"enable": False, "next_run": "2026-12-25 19:00:00"},
+                        "hunt_time": {"kirin_time": "11:00:00", "netherworld_time": "19:00:00"},
+                        "hunt_config": {"netherworld_force_quit": True},
+                    },
+                }),
+                encoding="utf-8",
+            )
+            (cfg_dir / f"{pid2}.json").write_text(
+                json.dumps({
+                    "kekkai_utilize": {
+                        "scheduler": {"enable": True, "next_run": "2026-12-25 20:00:00"},
+                        "utilize_config": {"daily_mail_claim": False},
+                    },
+                }),
+                encoding="utf-8",
+            )
+
+            # Create both a .jpg and an older .png for pid1-RichMan + a .png for pid1-AreaBoss
+            jpg_shot = diag_dir / f"{pid1}-RichMan.jpg"
+            png_shot = diag_dir / f"{pid1}-RichMan.png"
+            ab_shot = diag_dir / f"{pid1}-AreaBoss.png"
+            png_shot.write_bytes(b"PNGDATA")
+            jpg_shot.write_bytes(b"JPGDATA12345")
+            ab_shot.write_bytes(b"ABPNG")
+            os.utime(png_shot, (1700000100, 1700000100))
+            os.utime(jpg_shot, (1700000500, 1700000500))
+            os.utime(ab_shot, (1700000300, 1700000300))
+
+            stubs = {
+                "filelock": _stub_mod("filelock", FileLock=_DummyLock, Timeout=TimeoutError),
+                "module.logger": _stub_mod("module.logger", logger=_logger_stub()),
+                "module.config.utils": _stub_mod(
+                    "module.config.utils",
+                    read_file=lambda p: json.loads(Path(p).read_text(encoding="utf-8")),
+                    write_file=lambda p, d: Path(p).write_text(json.dumps(d), encoding="utf-8"),
+                ),
+                "module.server.i18n": _stub_mod("module.server.i18n", I18n=types.SimpleNamespace(load_zh_cn=lambda: {})),
+            }
+            with patch.dict(os.environ, {"OAS_ROTATION_DIR": str(rot_dir)}), isolated_modules(stubs):
+                from module import role_board, role_profiles, role_store
+
+                role_profiles.CONFIG = cfg_dir
+                # diagnostic_frame_path picks newer .jpg over older .png
+                self.assertEqual(role_profiles.diagnostic_frame_path(pid1, "RichMan"), jpg_shot)
+                self.assertEqual(role_profiles.diagnostic_frame_path(pid1, "AreaBoss"), ab_shot)
+                listed = role_profiles.list_role_diagnostics([pid1, pid2])
+                self.assertEqual([x["task"] for x in listed[pid1]], ["RichMan", "AreaBoss"])
+
+                role_board._HEALTH_7D_CACHE.clear()
+                role_board._MATRIX_ROLE_CACHE.clear()
+                role_board._TASK_FLAGS_CACHE.clear()
+                now_ts = int(datetime(2026, 12, 25, 14, 0, 0, tzinfo=timezone(timedelta(hours=8))).timestamp())
+                with role_store.database() as db:
+                    db.executescript(
+                        """
+                        CREATE TABLE IF NOT EXISTS acct(id TEXT PRIMARY KEY, login TEXT, label TEXT, present INTEGER);
+                        CREATE TABLE IF NOT EXISTS role(a TEXT, zone TEXT, name TEXT, uid TEXT, present INTEGER);
+                        CREATE TABLE IF NOT EXISTS workspace(id TEXT PRIMARY KEY, account TEXT, zone TEXT, enabled INTEGER, running TEXT, due TEXT, problem TEXT);
+                        CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);
+                        CREATE TABLE IF NOT EXISTS history(task TEXT, due TEXT, a TEXT, zone TEXT, status TEXT, stamp TEXT);
+                        CREATE TABLE IF NOT EXISTS schedule_events(id INTEGER PRIMARY KEY, at INTEGER NOT NULL, pid TEXT NOT NULL, task TEXT NOT NULL, phase TEXT NOT NULL, level TEXT NOT NULL, detail TEXT NOT NULL);
+                        """
+                    )
+                    db.execute("INSERT INTO acct(id,login,label,present) VALUES('a1','l1','A1',1),('a2','l2','A2',1)")
+                    db.execute("INSERT INTO role(a,zone,name,uid,present) VALUES('a1','Z1','甲','1',1),('a2','Z2','乙','2',1)")
+                    db.execute("INSERT INTO workspace(id,account,zone,enabled,running,due,problem) VALUES(?,'a1','Z1',1,'','',''),(?,'a2','Z2',1,'','','')", (pid1, pid2))
+                    db.execute("INSERT INTO meta(k,v) VALUES(?, '2026-12-25')", (f"mail_claim_done:{pid1}",))
+                    db.execute("INSERT INTO history(task,due,a,zone,status,stamp) VALUES('AreaBoss','d1','a1','Z1','胜利','2026-12-25 02:00:00')")
+                    db.execute("INSERT INTO history(task,due,a,zone,status,stamp) VALUES('RichMan','d2','a1','Z1','已跳过：超时','2026-12-25 03:00:00')")
+                    db.execute("INSERT INTO schedule_events(at,pid,task,phase,level,detail) VALUES(?,?, 'AreaBoss','准备','信息','p')", (now_ts - 500, pid1))
+                    db.execute("INSERT INTO schedule_events(at,pid,task,phase,level,detail) VALUES(?,?, 'AreaBoss','执行任务','信息','r')", (now_ts - 400, pid1))
+                    db.execute("INSERT INTO schedule_events(at,pid,task,phase,level,detail) VALUES(?,?, 'AreaBoss','结束','信息','d')", (now_ts - 200, pid1))
+
+                class _FixedDT(datetime):
+                    @classmethod
+                    def now(cls, tz=None):
+                        return datetime(2026, 12, 25, 14, 0, 0, tzinfo=tz)
+
+                with patch.object(role_board, "datetime", _FixedDT), patch.object(role_board.time, "time", return_value=now_ts):
+                    ov = role_board.overview()
+
+                # Daily mail column in digest
+                by_pid = {r["pid"]: r["items"] for r in ov["digest"]["rows"]}
+                self.assertEqual(by_pid[pid1]["mail"]["state"], "done")
+                self.assertEqual(by_pid[pid2]["mail"]["state"], "off")
+
+                # Batch matrix embedded in overview
+                m_rows = {r["pid"]: r["tasks"] for r in ov["matrix"]["rows"]}
+                self.assertTrue(m_rows[pid1]["DemonEncounter"]["enable"])
+                self.assertIn("进战大退", m_rows[pid1]["DemonEncounter"]["summary"])
+                self.assertFalse(m_rows[pid1]["Hunt"]["enable"])
+
+                # 7-day health stats embedded in overview
+                h = ov["health_7d"]
+                self.assertEqual(h["total_runs"], 2)
+                self.assertEqual(h["ok_runs"], 1)
+                self.assertEqual(h["warn_runs"], 1)
+                self.assertEqual(h["success_rate"], 50.0)
+                self.assertEqual(h["avg_switch_sec"], 100)
+                self.assertEqual(h["diag_count"], 2)
+                self.assertEqual(h["hotspots"][0]["task"], "RichMan")
+                self.assertEqual([x["task"] for x in ov["diagnostics"][pid1]], ["RichMan", "AreaBoss"])
+
+
 if __name__ == "__main__":
     unittest.main()

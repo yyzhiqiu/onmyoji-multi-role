@@ -1,4 +1,5 @@
 import { buildDigestView } from "../core/digest-model.js";
+import { buildHealthView } from "../core/ops-model.js";
 import { cssEscape, esc, roleMetaText } from "../core/format.js";
 import { roleQuietHomeHint } from "../core/quiet-model.js";
 import { filterRoles, hasNotice, isRoleRestricted, roleDotCls, roleNextHint } from "../core/selectors.js";
@@ -123,22 +124,70 @@ export function renderRoles() {
           `${chevRightSvg(12)}</button>`
         : "";
 
+      const healthView = buildHealthView(data.lastBoard && data.lastBoard.health_7d);
+      const activeTab = state.digestTab === "health" && healthView ? "health" : "digest";
+
+      const segHtml = healthView
+        ? `<div class="dg-seg" role="tablist" aria-label="总览视图">` +
+          `<button type="button" role="tab" class="dg-seg-btn${activeTab === "digest" ? " on" : ""}" data-digest-tab="digest" aria-selected="${activeTab === "digest" ? "true" : "false"}">收菜进度</button>` +
+          `<button type="button" role="tab" class="dg-seg-btn${activeTab === "health" ? " on" : ""}" data-digest-tab="health" aria-selected="${activeTab === "health" ? "true" : "false"}">7天体检 <span class="num">${esc(String(healthView.successRate))}%</span></button>` +
+          `</div>`
+        : "";
+
+      const renderHealthBody = () => {
+        if (!healthView) return '<div class="hl-empty">暂无近 7 天运行统计</div>';
+        const kpis =
+          `<div class="hl-kpis">` +
+          `<div class="hl-kpi tone-${esc(healthView.rateTone)}"><span class="hl-k">7天成功率</span><strong class="hl-v num">${esc(String(healthView.successRate))}%</strong><span class="hl-s num">${healthView.okRuns}/${healthView.totalRuns} 次</span></div>` +
+          `<div class="hl-kpi"><span class="hl-k">平均切号</span><strong class="hl-v num">${esc(healthView.avgSwitchLabel)}</strong><span class="hl-s">含登录核验</span></div>` +
+          `<div class="hl-kpi"><span class="hl-k">现场截图</span><strong class="hl-v num">${esc(healthView.diagLabel)}</strong><span class="hl-s">可于日志直看</span></div>` +
+          `</div>`;
+        const bars = healthView.tasks.length
+          ? `<div class="hl-sec-t">耗时分布（近 7 天）</div><div class="hl-bars">` +
+            healthView.tasks
+              .map(
+                (t) =>
+                  `<div class="hl-bar-row">` +
+                  `<span class="hl-bar-name">${esc(t.label)}</span>` +
+                  `<progress class="hl-prog" value="${t.pct}" max="100"></progress>` +
+                  `<span class="hl-bar-val num">均 ${esc(t.avgLabel)} · ${t.runs}次</span>` +
+                  `</div>`,
+              )
+              .join("") +
+            `</div>`
+          : "";
+        const spots = healthView.hotspots.length
+          ? `<div class="hl-sec-t">异常热点</div><div class="hl-spots">` +
+            healthView.hotspots
+              .map(
+                (h) =>
+                  `<div class="hl-spot"><span class="hl-sp-cnt num">${h.count}×</span><span class="hl-sp-t">${esc(h.label)}</span><span class="hl-sp-d">${esc(h.detail)}</span></div>`,
+              )
+              .join("") +
+            `</div>`
+          : '<div class="hl-clean">近 7 天无重复异常热点 ✓</div>';
+        return `<div class="hl-wrap">${kpis}${bars}${spots}</div>`;
+      };
+
       const bodyHtml = open
         ? '<div class="dg-body">' +
-          '<div class="dg-legend"><span class="dg-leg-role">角色</span><span class="dg-leg-grp"><span>今日</span><span class="dg-leg-dot" aria-hidden="true">·</span><span>本周</span></span></div>' +
-          view.rows
-            .map(
-              (row) =>
-                `<div class="dg-row${row.enabled ? "" : " paused"}">` +
-                `<button type="button" class="dg-role" data-open="${esc(row.pid)}" title="打开 ${esc(row.name)} 配置">${esc(row.name)}</button>` +
-                '<div class="dg-pills">' +
-                row.dayCells.map((c) => renderCell(row.pid, c)).join("") +
-                (row.weekCells.length ? '<span class="dg-sep" aria-hidden="true"></span>' : "") +
-                row.weekCells.map((c) => renderCell(row.pid, c)).join("") +
-                "</div></div>",
-            )
-            .join("") +
-          warnStripHtml +
+          segHtml +
+          (activeTab === "health"
+            ? renderHealthBody()
+            : '<div class="dg-legend"><span class="dg-leg-role">角色</span><span class="dg-leg-grp"><span>今日</span><span class="dg-leg-dot" aria-hidden="true">·</span><span>本周</span></span></div>' +
+              view.rows
+                .map(
+                  (row) =>
+                    `<div class="dg-row${row.enabled ? "" : " paused"}">` +
+                    `<button type="button" class="dg-role" data-open="${esc(row.pid)}" title="打开 ${esc(row.name)} 配置">${esc(row.name)}</button>` +
+                    '<div class="dg-pills">' +
+                    row.dayCells.map((c) => renderCell(row.pid, c)).join("") +
+                    (row.weekCells.length ? '<span class="dg-sep" aria-hidden="true"></span>' : "") +
+                    row.weekCells.map((c) => renderCell(row.pid, c)).join("") +
+                    "</div></div>",
+                )
+                .join("") +
+              warnStripHtml) +
           "</div>"
         : "";
 

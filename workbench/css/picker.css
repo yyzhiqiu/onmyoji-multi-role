@@ -1629,4 +1629,248 @@ body.managing .role-body { padding-left: 2px; }
   .q-row-main:hover .q-arr { opacity: .9; color: var(--accent-ink); transform: translateX(1px); }
   .more-btn:hover { color: var(--accent-ink); }
   .act:hover { background: linear-gradient(90deg, transparent, var(--subrail), transparent); }
+  .matrix-pill:hover { background: var(--accent-soft); color: var(--ink); }
+  .ld-chip:hover, .mx-col-btn:hover, .mx-run-btn:hover { filter: brightness(0.95); }
+}
+
+/* Batch matrix button & wide sheet */
+.matrix-pill {
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink2);
+  background: var(--card);
+  border: 1px solid var(--line);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+  flex: none;
+  transition: background-color .15s ease, color .15s ease;
+}
+.matrix-pill svg { width: 13px; height: 13px; }
+
+.sheet.sheet-wide {
+  max-width: min(940px, 96vw);
+}
+
+.mx-wrap {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  margin: 8px 0 4px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--card);
+}
+
+.mx-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  min-width: 680px;
+}
+
+.mx-table th, .mx-table td {
+  border-bottom: 1px solid var(--line);
+  border-right: 1px solid var(--line);
+  padding: 7px 6px;
+  text-align: center;
+  vertical-align: middle;
+}
+
+.mx-table th:last-child, .mx-table td:last-child { border-right: 0; }
+.mx-table tbody tr:last-child th, .mx-table tbody tr:last-child td { border-bottom: 0; }
+
+.mx-corner, .mx-role {
+  position: sticky;
+  left: 0;
+  z-index: 2;
+  background: var(--card);
+  text-align: left;
+  min-width: 82px;
+  max-width: 104px;
+  padding-left: 10px;
+}
+
+.mx-role-btn {
+  font-weight: 600;
+  font-size: 12.5px;
+  color: var(--ink);
+  max-width: 92px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+}
+
+.mx-table tbody tr.is-paused .mx-role-btn { opacity: .55; }
+
+.mx-col { background: var(--subrail); min-width: 78px; }
+.mx-col-t { font-weight: 700; font-size: 12px; color: var(--ink); }
+.mx-col-sub { font-size: 10.5px; color: var(--ink3); margin: 1px 0 4px; }
+.mx-col-btn {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  background: var(--card);
+  color: var(--ink2);
+}
+.mx-col-btn.on { background: var(--accent-soft); color: var(--accent-ink); border-color: transparent; }
+
+.mx-cell-in { display: flex; flex-direction: column; align-items: center; gap: 4px; }
+.mx-cell.is-busy { opacity: .55; }
+
+.mx-tog {
+  min-width: 48px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--subrail);
+  color: var(--ink3);
+  border: 1px solid var(--line);
+}
+.mx-tog.on { background: var(--green-bg); color: var(--green); border-color: transparent; }
+.mx-cell.is-run .mx-tog { background: var(--accent-soft); color: var(--accent-ink); }
+
+.mx-cell-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.mx-open-link {
+  font-size: 10px;
+  color: var(--ink3);
+  padding: 1px 3px;
+  border-radius: 4px;
+}
+.mx-run-btn {
+  font-size: 11px;
+  line-height: 1;
+  padding: 2px 4px;
+  border-radius: 5px;
+  background: var(--amber-bg);
+  color: var(--amber);
+}
+.mx-empty { padding: 24px 0; text-align: center; color: var(--ink3); font-size: 13px; }
+
+/* Digest / 7-day Health segmented bar & panel */
+.dg-seg {
+  display: inline-flex;
+  gap: 4px;
+  padding: 3px;
+  margin-bottom: 8px;
+  border-radius: 9px;
+  background: var(--subrail);
+}
+.dg-seg-btn {
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: 7px;
+  color: var(--ink2);
+}
+.dg-seg-btn.on {
+  background: var(--card);
+  color: var(--ink);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, .08);
+}
+
+.hl-wrap { display: flex; flex-direction: column; gap: 10px; }
+.hl-kpis { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.hl-kpi {
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--subrail);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.hl-k { font-size: 11px; color: var(--ink3); }
+.hl-v { font-size: 15px; font-weight: 700; color: var(--ink); line-height: 1.2; }
+.hl-kpi.tone-ok .hl-v { color: var(--green); }
+.hl-kpi.tone-warn .hl-v { color: var(--amber); }
+.hl-kpi.tone-err .hl-v { color: var(--red); }
+.hl-s { font-size: 10.5px; color: var(--ink3); }
+
+.hl-sec-t { font-size: 11.5px; font-weight: 600; color: var(--ink2); margin-top: 2px; }
+.hl-bars { display: flex; flex-direction: column; gap: 6px; }
+.hl-bar-row { display: grid; grid-template-columns: 76px 1fr auto; align-items: center; gap: 8px; font-size: 11.5px; }
+.hl-bar-name { color: var(--ink); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hl-prog {
+  width: 100%;
+  height: 7px;
+  border: 0;
+  border-radius: 999px;
+  overflow: hidden;
+  appearance: none;
+  background: var(--subrail);
+}
+.hl-prog::-webkit-progress-bar { background: var(--subrail); border-radius: 999px; }
+.hl-prog::-webkit-progress-value { background: var(--accent); border-radius: 999px; }
+.hl-prog::-moz-progress-bar { background: var(--accent); border-radius: 999px; }
+.hl-bar-val { font-size: 11px; color: var(--ink3); white-space: nowrap; }
+
+.hl-spots { display: flex; flex-direction: column; gap: 5px; }
+.hl-spot {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 11.5px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  background: var(--amber-bg);
+}
+.hl-sp-cnt { font-weight: 700; color: var(--amber); flex: none; }
+.hl-sp-t { font-weight: 600; color: var(--ink); flex: none; }
+.hl-sp-d { color: var(--ink2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hl-clean { font-size: 12px; color: var(--green); font-weight: 600; }
+.hl-empty { padding: 12px 0; text-align: center; color: var(--ink3); font-size: 12px; }
+
+/* Diagnostic screenshot strip in log sheet & activity rows */
+.log-diag-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  margin-bottom: 10px;
+  border-radius: 10px;
+  background: var(--subrail);
+  flex-wrap: wrap;
+}
+.ld-lbl { font-size: 11.5px; font-weight: 600; color: var(--ink2); flex: none; }
+.ld-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.ld-chip {
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--card);
+  border: 1px solid var(--line-strong);
+  color: var(--accent-ink);
+}
+
+.act-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  border-bottom: .5px solid var(--line);
+}
+.act-row:last-of-type { border-bottom: 0; }
+.act-row .act { flex: 1; min-width: 0; border-bottom: 0; }
+.act-row:last-of-type .act-rail::after { display: none; }
+.act-shot-pill {
+  flex: none;
+  margin-top: 11px;
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  white-space: nowrap;
 }

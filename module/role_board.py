@@ -1,5 +1,5 @@
 """多角色调度看板。队列由调度进程发布，网页仅查询。"""
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 import json
 from pathlib import Path
@@ -13,9 +13,23 @@ from module.role_store import database
 LIMIT = 2000
 _NEXT_RUN_CACHE: dict[str, tuple[int, list[tuple[str, str]]]] = {}
 _TASK_FLAGS_CACHE: dict[str, tuple[int, dict[str, bool]]] = {}
+_MATRIX_ROLE_CACHE: dict[str, tuple[int, dict[str, dict]]] = {}
+_HEALTH_7D_CACHE: dict[str, tuple[int, dict]] = {}
+
+CORE_MATRIX_TASKS = (
+    ("KekkaiUtilize", "kekkai_utilize"),
+    ("KekkaiActivation", "kekkai_activation"),
+    ("AreaBoss", "area_boss"),
+    ("DemonEncounter", "demon_encounter"),
+    ("Delegation", "delegation"),
+    ("Hunt", "hunt"),
+    ("RichMan", "rich_man"),
+    ("WeeklyTrifles", "weekly_trifles"),
+)
 
 DIGEST_COLUMNS = (
     {"key": "checkin", "label": "签到", "period": "day", "task": "KekkaiUtilize"},
+    {"key": "mail", "label": "邮箱", "period": "day", "task": "KekkaiUtilize"},
     {"key": "gift", "label": "礼包", "period": "day", "task": "KekkaiUtilize"},
     {"key": "area_boss", "label": "地鬼", "period": "day", "task": "AreaBoss"},
     {"key": "demon", "label": "逢魔", "period": "day", "task": "DemonEncounter"},
@@ -317,12 +331,17 @@ def _read_task_flags(pid: str) -> dict[str, bool]:
 
     ku = data.get('kekkai_utilize')
     ku_cfg = ku.get('utilize_config') if isinstance(ku, dict) else None
-    gift_on = _task_on('kekkai_utilize') and bool(
+    ku_on = _task_on('kekkai_utilize')
+    gift_on = ku_on and bool(
         ku_cfg.get('gift_room_daily_free', True) if isinstance(ku_cfg, dict) else True
     )
+    mail_on = ku_on and bool(
+        ku_cfg.get('daily_mail_claim', True) if isinstance(ku_cfg, dict) else True
+    )
     flags = {
-        'KekkaiUtilize': _task_on('kekkai_utilize'),
+        'KekkaiUtilize': ku_on,
         'gift_room_daily_free': gift_on,
+        'daily_mail_claim': mail_on,
         'AreaBoss': _task_on('area_boss'),
         'DemonEncounter': _task_on('demon_encounter'),
         'RichMan': _task_on('rich_man'),
@@ -359,7 +378,10 @@ def compute_harvest_digest(db, rows, now_dt=None) -> dict:
     meta_map: dict[str, str] = {}
     try:
         for m in db.execute(
-            "SELECT k, v FROM meta WHERE k LIKE 'daily_checkin_done:%' OR k LIKE 'gift_room_free_done:%'"
+            """SELECT k, v FROM meta
+            WHERE k LIKE 'daily_checkin_done:%'
+               OR k LIKE 'gift_room_free_done:%'
+               OR k LIKE 'mail_claim_done:%'"""
         ).fetchall():
             meta_map[m[0]] = str(m[1] or '')
     except Exception:
@@ -415,6 +437,7 @@ def compute_harvest_digest(db, rows, now_dt=None) -> dict:
 
         items = {
             'checkin': _meta_item(f'daily_checkin_done:{pid}', 'KekkaiUtilize', flags.get('KekkaiUtilize', False), '今日已签到'),
+            'mail': _meta_item(f'mail_claim_done:{pid}', 'KekkaiUtilize', flags.get('daily_mail_claim', False), '今日已巡检邮箱'),
             'gift': _meta_item(f'gift_room_free_done:{pid}', 'KekkaiUtilize', flags.get('gift_room_daily_free', False), '今日已领免费礼包'),
             'area_boss': _hist_item(day_hist, 'AreaBoss', flags.get('AreaBoss', False)),
             'demon': _hist_item(day_hist, 'DemonEncounter', flags.get('DemonEncounter', False)),
@@ -429,6 +452,181 @@ def compute_harvest_digest(db, rows, now_dt=None) -> dict:
         'columns': [dict(c) for c in DIGEST_COLUMNS],
         'rows': digest_rows,
     }
+
+
+def _read_role_matrix_tasks(pid: str) -> dict[str, dict]:
+    """按文件 mtime 轻量读取单角色 8 项核心任务的开关、下次时间与规则摘要。"""
+    path = profiles.CONFIG / (pid + '.json')
+    try:
+        mtime = path.stat().st_mtime_ns
+    except OSError:
+        _MATRIX_ROLE_CACHE.pop(pid, None)
+        return {}
+    cached = _MATRIX_ROLE_CACHE.get(pid)
+    if cached is not None and cached[0] == mtime:
+        return cached[1]
+    try:
+        data = json.loads(path.read_text(encoding='utf-8'))
+    except Exception:
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    summaries = profiles.task_rule_summaries(data) if hasattr(profiles, 'task_rule_summaries') else {}
+    out: dict[str, dict] = {}
+    for cmd, key in CORE_MATRIX_TASKS:
+        block = data.get(key)
+        sched = block.get('scheduler') if isinstance(block, dict) else None
+        en = bool(isinstance(sched, dict) and sched.get('enable'))
+        nr = str(sched.get('next_run') or '') if isinstance(sched, dict) else ''
+        summary = ''
+        if cmd in summaries and isinstance(summaries[cmd], tuple) and len(summaries[cmd]) >= 2:
+            summary = str(summaries[cmd][1] or '')
+        out[cmd] = {'enable': en, 'next_run': nr, 'summary': summary}
+    if len(_MATRIX_ROLE_CACHE) > 256:
+        _MATRIX_ROLE_CACHE.clear()
+    _MATRIX_ROLE_CACHE[pid] = (mtime, out)
+    return out
+
+
+def compute_task_matrix(rows, dictionary=None) -> dict:
+    """构建跨角色核心任务矩阵，供工作台批量开关与一键立即执行。"""
+    tr = dictionary if isinstance(dictionary, dict) else translations()
+    tasks = [{'task': cmd, 'label': tr.get(cmd, cmd)} for cmd, _ in CORE_MATRIX_TASKS]
+    matrix_rows = []
+    for r in rows:
+        pid = r['id']
+        matrix_rows.append({
+            'pid': pid,
+            'enabled': bool(r['enabled']),
+            'tasks': _read_role_matrix_tasks(pid),
+        })
+    return {'tasks': tasks, 'rows': matrix_rows}
+
+
+def compute_health_7d(db, rows, *, now_ts: int | None = None, diagnostics=None, dictionary=None) -> dict:
+    """聚合近 7 天运行体检指标（成功率、切号均耗时、任务耗时分布、异常热点与诊断图体积）。"""
+    cur_ts = int(time.time() if now_ts is None else now_ts)
+    bucket = cur_ts // 60
+    cache_key = f"{id(db)}:{len(rows)}"
+    if now_ts is None:
+        cached = _HEALTH_7D_CACHE.get(cache_key)
+        if cached is not None and cached[0] == bucket:
+            return cached[1]
+
+    tr = dictionary if isinstance(dictionary, dict) else translations()
+    visible_pids = {r['id'] for r in rows}
+    cutoff_epoch = cur_ts - 7 * 86400
+    cutoff_utc = datetime.fromtimestamp(cutoff_epoch, timezone.utc).strftime('%Y-%m-%d %H:%M:%S')
+
+    total_runs = 0
+    ok_runs = 0
+    warn_runs = 0
+    task_counts: dict[str, dict] = {}
+    hotspot_counts: dict[tuple[str, str], int] = {}
+
+    try:
+        hist_rows = db.execute(
+            "SELECT task, status FROM history WHERE stamp >= ?",
+            (cutoff_utc,),
+        ).fetchall()
+        for h_task, h_status in hist_rows:
+            st = _classify_digest_status(h_task, h_status)
+            if st == 'pending':
+                continue
+            total_runs += 1
+            entry = task_counts.setdefault(h_task, {'runs': 0, 'ok': 0, 'warn': 0, 'durs': []})
+            entry['runs'] += 1
+            if st == 'warn':
+                warn_runs += 1
+                entry['warn'] += 1
+                short_reason = str(h_status or '').strip()[:80]
+                if short_reason:
+                    hotspot_counts[(h_task, short_reason)] = hotspot_counts.get((h_task, short_reason), 0) + 1
+            else:
+                ok_runs += 1
+                entry['ok'] += 1
+    except Exception:
+        pass
+
+    switch_durs: list[int] = []
+    try:
+        ev_rows = db.execute(
+            """SELECT at, pid, task, phase FROM schedule_events
+            WHERE at >= ? AND phase IN ('准备', '执行任务', '结束')
+            ORDER BY id ASC""",
+            (cutoff_epoch,),
+        ).fetchall()
+        starts: dict[tuple[str, str], int] = {}
+        for ev_at, ev_pid, ev_task, ev_phase in ev_rows:
+            if visible_pids and ev_pid not in visible_pids:
+                continue
+            if ev_task == '空闲退出':
+                continue
+            key = (ev_pid, ev_task)
+            if ev_phase == '准备':
+                starts[key] = int(ev_at)
+            elif ev_phase == '执行任务' and key in starts:
+                sw = int(ev_at) - starts[key]
+                if 0 <= sw <= 600:
+                    switch_durs.append(sw)
+            elif ev_phase == '结束' and key in starts:
+                dur = int(ev_at) - starts.pop(key)
+                if 0 <= dur <= 3600:
+                    entry = task_counts.setdefault(ev_task, {'runs': 0, 'ok': 0, 'warn': 0, 'durs': []})
+                    entry['durs'].append(dur)
+    except Exception:
+        pass
+
+    task_stats = []
+    for t_cmd, info in task_counts.items():
+        durs = info['durs']
+        avg_sec = int(round(sum(durs) / len(durs))) if durs else 0
+        max_sec = max(durs) if durs else 0
+        total_min = round(sum(durs) / 60.0, 1) if durs else 0.0
+        task_stats.append({
+            'task': t_cmd,
+            'task_name': tr.get(t_cmd, t_cmd),
+            'runs': info['runs'] or len(durs),
+            'ok': info['ok'],
+            'warn': info['warn'],
+            'avg_sec': avg_sec,
+            'max_sec': max_sec,
+            'total_min': total_min,
+        })
+    task_stats.sort(key=lambda x: (-x['total_min'], -x['runs'], x['task']))
+
+    hotspots = [
+        {
+            'task': t_cmd,
+            'task_name': tr.get(t_cmd, t_cmd),
+            'count': cnt,
+            'detail': detail,
+        }
+        for (t_cmd, detail), cnt in sorted(hotspot_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:5]
+    ]
+
+    diag_map = diagnostics if isinstance(diagnostics, dict) else {}
+    diag_count = sum(len(items) for items in diag_map.values())
+    diag_bytes = sum(int(it.get('size') or 0) for items in diag_map.values() for it in items)
+
+    result = {
+        'window_days': 7,
+        'total_runs': total_runs,
+        'ok_runs': ok_runs,
+        'warn_runs': warn_runs,
+        'success_rate': round((ok_runs * 100.0) / total_runs, 1) if total_runs > 0 else 100.0,
+        'avg_switch_sec': int(round(sum(switch_durs) / len(switch_durs))) if switch_durs else 0,
+        'switch_samples': len(switch_durs),
+        'tasks': task_stats[:8],
+        'hotspots': hotspots,
+        'diag_count': diag_count,
+        'diag_kb': int(round(diag_bytes / 1024.0)),
+    }
+    if now_ts is None:
+        if len(_HEALTH_7D_CACHE) > 16:
+            _HEALTH_7D_CACHE.clear()
+        _HEALTH_7D_CACHE[cache_key] = (bucket, result)
+    return result
 
 
 def overview(pid="", errors=False):
@@ -505,6 +703,13 @@ def overview(pid="", errors=False):
         except Exception:
             expired = {}
         digest = compute_harvest_digest(db, rows, now_dt=now_dt)
+        diagnostics = (
+            profiles.list_role_diagnostics(visible)
+            if hasattr(profiles, 'list_role_diagnostics')
+            else {}
+        )
+        health_7d = compute_health_7d(db, rows, diagnostics=diagnostics, dictionary=dictionary)
+        matrix = compute_task_matrix(rows, dictionary=dictionary)
 
     enabled_pids = {r["id"] for r in rows if r["enabled"] and not r["problem"]}
     excluded_pids = {
@@ -576,4 +781,15 @@ def overview(pid="", errors=False):
     nxt = next_upcoming(names, enabled_pids, eff_windows, excluded_pids=excluded_pids)
     for item in [*plan["ready"], *plan["waiting"], *logs] + ([live] if live else []) + ([nxt] if nxt else []):
         item["task_name"] = dictionary.get(item["task"], item["task"])
-    return {**plan, "roles": names, "live": live, "logs": logs, "now": int(time.time()), "next": nxt, "digest": digest}
+    return {
+        **plan,
+        "roles": names,
+        "live": live,
+        "logs": logs,
+        "now": int(time.time()),
+        "next": nxt,
+        "digest": digest,
+        "matrix": matrix,
+        "health_7d": health_7d,
+        "diagnostics": diagnostics,
+    }

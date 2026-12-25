@@ -1,6 +1,7 @@
-import { esc } from "../core/format.js";
+import { esc, mdHm } from "../core/format.js";
 import { filterLogLines, parseRecentLogPayload } from "../core/log-parser.js";
-import { api, roleById, rvState, rvTr } from "../state/store.js";
+import { getRoleDiagnostics } from "../core/ops-model.js";
+import { api, data, roleById, rvState, rvTr } from "../state/store.js";
 import { $ } from "../ui/dom.js";
 import { closeOverlay, openOverlay, registerOverlay } from "../ui/overlay.js";
 import { toast } from "../ui/toast.js";
@@ -55,6 +56,31 @@ function renderFilteredLogPre() {
   }
 }
 
+function renderLogDiagBar(pid) {
+  const bar = $("logDiagBar");
+  if (!bar) return;
+  const shots = getRoleDiagnostics(data.lastBoard && data.lastBoard.diagnostics, pid);
+  if (!shots.length) {
+    bar.hidden = true;
+    bar.replaceChildren();
+    return;
+  }
+  bar.innerHTML =
+    `<span class="ld-lbl">现场截图</span>` +
+    `<div class="ld-chips">` +
+    shots
+      .slice(0, 6)
+      .map((s) => {
+        const url = api.diagShotUrl(pid, s.task, s.at);
+        const label = rvTr(s.task, s.task);
+        const stamp = s.at ? mdHm(s.at) : "";
+        return `<button type="button" class="ld-chip" data-open-shot-url="${esc(url)}" title="${esc(`${label} · ${stamp} · ${s.kb}KB`)}">${esc(label)}${stamp ? ` <span class="num">${esc(stamp)}</span>` : ""}</button>`;
+      })
+      .join("") +
+    `</div>`;
+  bar.hidden = false;
+}
+
 export async function openLogSheet(pid) {
   if (!pid) return;
   logCtx.pid = pid;
@@ -67,6 +93,7 @@ export async function openLogSheet(pid) {
   $("logSheetWho").textContent = r
     ? (r.zone ? `${r.zone} · ` : "") + r.name + (r.label ? `（${r.label}）` : "")
     : pid;
+  renderLogDiagBar(pid);
   $("logSheetRaw").href = api.roleLogUrl(pid);
   $("logSheetHist").hidden = true;
   $("logSheetHist").replaceChildren();
@@ -101,6 +128,7 @@ export async function refreshLogSheet(pid) {
       ac.signal,
     );
     if (seq !== logCtx.reqSeq || ac.signal.aborted) return;
+    renderLogDiagBar(targetPid);
     logCtx.fullText = txt || "";
     const parsed = parseRecentLogPayload(txt, rvTr);
     if (parsed.items.length) {

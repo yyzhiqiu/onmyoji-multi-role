@@ -160,7 +160,8 @@ def diagnostic(pid: str, task: str):
     path = profiles.diagnostic_frame_path(pid, task)
     if not path.is_file():
         raise HTTPException(404, '暂无异常现场截图')
-    return FileResponse(path, media_type='image/png', headers={'Cache-Control': 'private, no-store'})
+    media = 'image/jpeg' if path.suffix.lower() == '.jpg' else 'image/png'
+    return FileResponse(path, media_type=media, headers={'Cache-Control': 'private, no-store'})
 
 
 class ScheduleToggle(BaseModel):

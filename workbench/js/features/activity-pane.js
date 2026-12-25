@@ -1,6 +1,7 @@
 import { esc, hm } from "../core/format.js";
+import { findDiagnosticShot } from "../core/ops-model.js";
 import { loadBoard } from "../services/poller.js";
-import { boardRoleName, data, state } from "../state/store.js";
+import { api, boardRoleName, data, state } from "../state/store.js";
 import { $, $all, setHtml } from "../ui/dom.js";
 
 export function closeFilterMenu(restoreFocus = false) {
@@ -82,11 +83,18 @@ export function renderActivity() {
         const a2Cls = "a2" + (isErr ? " err" : isWarn ? " abn" : "");
         const dotCls = "act-dot" + (isErr ? " err" : isWarn ? " warn" : isRun ? " run" : "");
         const chipCls = "chip" + (isErr ? " err" : isWarn ? " warn" : isRun ? " run" : "");
+        const shot = (isErr || isWarn) ? findDiagnosticShot(d.diagnostics, e.pid, e.task) : null;
+        const shotBtn = shot
+          ? `<button type="button" class="act-shot-pill" data-open-shot-url="${esc(api.diagShotUrl(e.pid, shot.task, shot.at))}" title="查看保存的异常现场截图">现场图</button>`
+          : "";
         return (
+          `<div class="act-row">` +
           `<button type="button" class="act" data-act="${idx}">` +
           `<span class="act-rail"><span class="tm num">${hm(e.at)}</span><span class="${dotCls}"></span></span>` +
           `<span class="mid"><span class="task">${esc(e.task_name || e.task)}</span><span class="${a2Cls}">${esc(`${boardRoleName(d, e.pid, true)} · ${e.detail}`)}</span></span>` +
-          `<span class="${chipCls}">${esc(e.phase)}</span></button>`
+          `<span class="${chipCls}">${esc(e.phase)}</span></button>` +
+          shotBtn +
+          `</div>`
         );
       })
       .join("");

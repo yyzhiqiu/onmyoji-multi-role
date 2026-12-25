@@ -1,4 +1,4 @@
-export const I18N_KEY = "oas-i18n-zh-v7";
+export const I18N_KEY = "oas-i18n-zh-v8";
 export const I18N_TTL_MS = 30 * 60 * 1000;
 
 export const RV_FALLBACK_I18N = {
@@ -7,6 +7,8 @@ export const RV_FALLBACK_I18N = {
   utilize_enable: "启用蹭卡",
   gift_room_daily_free: "每日顺手领礼包屋免费礼包",
   gift_room_daily_free_help: "每日首次运行结界蹭卡时顺手前往商店→礼包屋领取免费「每日礼包」（累计50天领整黑蛋，内置防误购安全校验，当日仅进一次）",
+  daily_mail_claim: "每日顺手一键领邮箱",
+  daily_mail_claim_help: "每日首次运行结界蹭卡时顺手打开庭院邮箱点击「一键领取」（自动收逢魔/阴界大退与活动邮件奖励，绝不误点删除，当日仅进一次）",
   error_repeated: "多次出错关闭模拟器",
   thirteen_switch: "十三层御魂切换",
   demon_tsuchigumo_enable: "土蜘蛛",

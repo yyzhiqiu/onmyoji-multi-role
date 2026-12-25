@@ -363,7 +363,7 @@ class TestWorkbenchEnhancements(unittest.TestCase):
             "copy_to",
             "rv-t-rule",
             "box_buy_amulet",
-            "oas-i18n-zh-v7",
+            "oas-i18n-zh-v8",
             "organizeTaskGroups",
             "partitionCatalogAllView",
             "data-rv-group-toggle",

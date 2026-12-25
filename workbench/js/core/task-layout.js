@@ -51,6 +51,7 @@ export const FOLDED_FIELD_RULES = Object.freeze({
     utilize_config: {
       primary: [
         "utilize_enable",
+        "daily_mail_claim",
         "gift_room_daily_free",
         "utilize_rule",
         "select_friend_list",
