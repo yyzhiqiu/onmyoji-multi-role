@@ -1508,6 +1508,131 @@ class TestDailyMailMatrixDiagnosticsAndTailSlimming(unittest.TestCase):
                 self.assertEqual(h["hotspots"][0]["task"], "RichMan")
                 self.assertEqual([x["task"] for x in ov["diagnostics"][pid1]], ["RichMan", "AreaBoss"])
 
+    def test_role_notify_smtp_alert_cooldown_and_attachment(self):
+        with tempfile.TemporaryDirectory() as td:
+            rot_dir = Path(td)
+            diag_dir = rot_dir / "diagnostics"
+            diag_dir.mkdir(parents=True)
+            pid1 = "r" + "9" * 24
+            shot = diag_dir / f"{pid1}-RichMan.jpg"
+            shot.write_bytes(b"\xff\xd8\xffFAKEJPG")
+
+            notify_cfg = rot_dir / "notify.json"
+            notify_cfg.write_text(
+                json.dumps({
+                    "enabled": True,
+                    "smtp_host": "smtp.example.test",
+                    "smtp_port": 465,
+                    "use_ssl": True,
+                    "username": "sender@example.test",
+                    "password": "dummy-secret-value",
+                    "sender_name": "OAS测试",
+                    "recipients": ["ops@example.test"],
+                    "cooldown_seconds": 1800,
+                    "events": {"task_skipped": True, "auth_expired": True, "hard_stop": False},
+                }),
+                encoding="utf-8",
+            )
+
+            db_path = rot_dir / "accounts.sqlite"
+            conn = sqlite3.connect(db_path)
+            conn.execute("CREATE TABLE meta(k TEXT PRIMARY KEY, v TEXT)")
+            conn.commit()
+            conn.close()
+
+            @contextmanager
+            def fake_db():
+                c = sqlite3.connect(db_path)
+                try:
+                    with c:
+                        yield c
+                finally:
+                    c.close()
+
+            sent_messages = []
+
+            class _FakeSMTP:
+                def __init__(self, host, port, timeout=None):
+                    self.host = host
+                    self.port = port
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *a):
+                    return False
+
+                def login(self, user, pwd):
+                    self.user = user
+
+                def send_message(self, msg):
+                    sent_messages.append(msg)
+
+            stubs = {
+                "filelock": _stub_mod("filelock", FileLock=_DummyLock, Timeout=TimeoutError),
+                "module.logger": _stub_mod("module.logger", logger=_logger_stub()),
+                "module.role_store": _stub_mod("module.role_store", D=rot_dir, database=fake_db),
+                "module.role_profiles": _stub_mod(
+                    "module.role_profiles",
+                    diagnostic_frame_path=lambda p, t: diag_dir / f"{p}-{t}.jpg",
+                ),
+            }
+            with isolated_modules(stubs):
+                rn = load_module_from_path("module.role_notify", REPO_ROOT / "module" / "role_notify.py")
+                with patch.object(rn.smtplib, "SMTP_SSL", _FakeSMTP):
+                    # 1) First alert sends & attaches JPEG screenshot
+                    ok1 = rn.send_alert(
+                        "task_skipped",
+                        pid=pid1,
+                        role_label="一区 · 测试角",
+                        task="RichMan",
+                        detail="页面超时",
+                        next_run="12-25 18:00",
+                        attach_diagnostic=True,
+                        sync=True,
+                        now_ts=10000.0,
+                    )
+                    self.assertTrue(ok1)
+                    self.assertEqual(len(sent_messages), 1)
+                    attachments = list(sent_messages[0].iter_attachments())
+                    self.assertEqual(len(attachments), 1)
+                    self.assertEqual(attachments[0].get_filename(), f"{pid1}-RichMan.jpg")
+
+                    # 2) Same event within 1800s cooldown is suppressed
+                    ok2 = rn.send_alert(
+                        "task_skipped",
+                        pid=pid1,
+                        role_label="一区 · 测试角",
+                        task="RichMan",
+                        detail="页面超时",
+                        sync=True,
+                        now_ts=10500.0,
+                    )
+                    self.assertFalse(ok2)
+                    self.assertEqual(len(sent_messages), 1)
+
+                    # 3) Disabled event kind is skipped
+                    ok_disabled = rn.send_alert("hard_stop", pid=pid1, sync=True, now_ts=12000.0)
+                    self.assertFalse(ok_disabled)
+
+                    # 4) After cooldown window expires, alert sends again
+                    ok3 = rn.send_alert(
+                        "task_skipped",
+                        pid=pid1,
+                        role_label="一区 · 测试角",
+                        task="RichMan",
+                        detail="再次超时",
+                        sync=True,
+                        now_ts=12000.0,
+                    )
+                    self.assertTrue(ok3)
+                    self.assertEqual(len(sent_messages), 2)
+
+                # 5) SMTP error is swallowed cleanly and returns False
+                with patch.object(rn.smtplib, "SMTP_SSL", side_effect=OSError("network down")):
+                    ok_err = rn.send_alert("auth_expired", pid=pid1, sync=True, bypass_cooldown=True)
+                    self.assertFalse(ok_err)
+
 
 if __name__ == "__main__":
     unittest.main()

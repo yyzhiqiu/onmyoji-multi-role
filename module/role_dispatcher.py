@@ -128,6 +128,15 @@ def _clear_emulator_dirty(db=None) -> None:
         pass
 
 
+def _safe_notify_alert(event_kind: str, **kwargs) -> None:
+    """尽力触发异步邮件告警；绝不抛出异常影响正常调度。"""
+    try:
+        from module import role_notify
+        role_notify.send_alert(event_kind, **kwargs)
+    except Exception:
+        pass
+
+
 def set_verified_yard_role(db, pid: str, account: str, uid: str, *, at: float | None = None) -> None:
     payload = json.dumps(
         {
@@ -273,6 +282,15 @@ def _skip_task_with_notice(pid, row, command, due, job, config, device, exc):
     summary = f'已跳过本轮（{reason_text}），下次计划 {next_str}'
     display_name = row.get('manual_name') or row.get('name')
     logger.warning(f'角色任务 | {row["zone"]} · {display_name} | {command} | {summary}')
+    _safe_notify_alert(
+        'task_skipped',
+        pid=pid,
+        role_label=f'{row["zone"]} · {display_name}',
+        task=command,
+        detail=reason_text,
+        next_run=next_str,
+        attach_diagnostic=True,
+    )
     if device is not None:
         try:
             if kind(frame()) == 'other' and not return_from_known_page(config, device):
@@ -932,6 +950,14 @@ def run_job(pid, command, due):
                 except Exception as stop_exc:
                     logger.warning(f'授权过期后停止游戏未完成：{stop_exc}')
             logger.warning(f"角色任务 | {row['zone']} · {row['name']} | {command} | {reason_text}")
+            _safe_notify_alert(
+                'auth_expired',
+                pid=pid,
+                role_label=f"{row['zone']} · {row.get('manual_name') or row['name']}",
+                task=command,
+                detail=reason_text,
+                attach_diagnostic=True,
+            )
             return '提醒', reason_text
         except Exception as exc:
             if is_hard_stop_error(exc):
@@ -1333,6 +1359,11 @@ def prune_old_db_records(keep_days: int = LOG_RETENTION_DAYS):
             ) AND substr(v, 1, 10) < ?""",
             (checkin_cutoff,),
         ).rowcount
+        notify_cutoff_ts = int(time.time()) - 7 * 86400
+        db.execute(
+            "DELETE FROM meta WHERE k LIKE 'notify_sent:%' AND CAST(v AS INTEGER) < ?",
+            (notify_cutoff_ts,),
+        )
     return {
         'history': max(0, removed_history),
         'checkin_meta': max(0, removed_checkin),
@@ -1570,6 +1601,14 @@ def serve():
                             profiles.add_notice(pid, command, why, kind='hard_stop', db=db)
                             _mark_emulator_dirty(f'角色 {pid} 身份核验熔断', db=db)
                         problem = why
+                        _safe_notify_alert(
+                            'hard_stop',
+                            pid=pid,
+                            role_label=pid[:6],
+                            task=command,
+                            detail=why,
+                            attach_diagnostic=True,
+                        )
                     elif over_limit or code not in (0, 75, 76, 77):
                         limit_min = timeout_sec // 60
                         if over_limit:
@@ -1607,6 +1646,15 @@ def serve():
                                     )
                                 board.add(db, pid, command, phase, '提醒', f'已跳过本轮（{why}），下次计划 {next_str}')
                                 profiles.add_notice(pid, command, why, kind='skipped', next_run=next_str, db=db)
+                                _safe_notify_alert(
+                                    'oom_kill' if '内存不足' in str(why) else 'task_skipped',
+                                    pid=pid,
+                                    role_label=(f"{wrow['zone']} · {pid[:6]}" if wrow else pid[:6]),
+                                    task=command,
+                                    detail=str(why),
+                                    next_run=next_str,
+                                    attach_diagnostic=True,
+                                )
                             _mark_emulator_dirty(why or '子进程异常退出', db=db)
                     elif code == 0:
                         job_key = (pid, command, due_str)

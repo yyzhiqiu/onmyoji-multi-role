@@ -308,14 +308,29 @@ def observe(im, bgr=False):
             raise DialogInWay('看到异地登录提示，但未取得所属账号，未尝试登录')
         account = owner[0]
         row = db.execute('SELECT until,pending FROM displaced_account WHERE account=?', (account,)).fetchone()
-        if not row or not row['pending'] or float(row['until']) <= now_ts:
+        newly_displaced = not row or not row['pending'] or float(row['until']) <= now_ts
+        if newly_displaced:
             until = now_ts + COOLDOWN
             db.execute('INSERT OR REPLACE INTO displaced_account VALUES(?,?,1)', (account, until))
         else:
             until = float(row['until'])
         db.execute("INSERT OR REPLACE INTO meta(k,v) VALUES('verified_yard_role','')")
+    until_str = from_timestamp_shanghai(until).strftime('%H:%M:%S')
+    if newly_displaced:
+        try:
+            from module import role_notify
+            t_zone = target.get('zone', '') if isinstance(target, dict) else ''
+            t_name = (target.get('manual_name') or target.get('name') or '') if isinstance(target, dict) else ''
+            role_notify.send_alert(
+                'displaced',
+                pid=(target.get('id', '') if isinstance(target, dict) else ''),
+                role_label=f'{t_zone} · {t_name}'.strip(' ·'),
+                detail=f'游戏提示其他设备登录，同账号角色冷却至 {until_str}',
+            )
+        except Exception:
+            pass
     raise SessionDisplaced(
-        '游戏明确提示其他设备登录；同账号所有角色冷却至 ' + from_timestamp_shanghai(until).strftime('%H:%M:%S')
+        '游戏明确提示其他设备登录；同账号所有角色冷却至 ' + until_str
     )
 
 
