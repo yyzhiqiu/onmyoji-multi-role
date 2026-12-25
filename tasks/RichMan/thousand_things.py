@@ -86,12 +86,16 @@ class ThousandThings(GameUi, RichManAssets):
 
     def _tt_enter_shop(self) -> bool:
         deadline = time.monotonic() + 25.0
+        clicks = 0
         while time.monotonic() < deadline:
             self.screenshot()
             if self.appear(self.I_TT_CHECK):
                 return True
-            if self.appear_then_click(self.I_TT_ENTER, interval=1.5):
+            if clicks < 4 and self.appear_then_click(self.I_TT_ENTER, interval=2.0):
+                clicks += 1
                 continue
+            if clicks >= 4:
+                break
             time.sleep(0.3)
         logger.warning("Enter ThousandThings shop timed out")
         return False
@@ -349,35 +353,65 @@ class ThousandThings(GameUi, RichManAssets):
             time.sleep(0.3)
         logger.warning("Exit 唤妖借处 timed out")
 
+    def _tt_borrow_locked_toast_visible(self) -> bool:
+        """检测未满 15 个 6 星式神时点击「唤妖借处」弹出的居中解锁提示。"""
+        toast = self._tt_ocr_region_text((340, 180, 940, 290)).replace(" ", "")
+        return (
+            "才可进入唤妖借处" in toast
+            or ("15个6星" in toast and "唤妖借处" in toast)
+            or ("6星式神" in toast and "才可进入" in toast)
+        )
+
     def tt_earn_money(self) -> str:
         """Swap/configure 1 shikigami in 唤妖借处 to claim weekly 500 樱灯饰.
 
         Returns one of: 'claimed', 'already_claimed', 'skipped'.
         """
-        # 1. Enter 唤妖借处
-        enter_deadline = time.monotonic() + 25.0
+        dev = getattr(self, "device", None)
+        if hasattr(dev, "click_record_clear"):
+            dev.click_record_clear()
+        # 1. Enter 唤妖借处（最多点击 3 次，避免小号未解锁时点满 10 次触发 TT_TT_BORROW 连点保护）
+        enter_deadline = time.monotonic() + 18.0
+        enter_clicks = 0
+        last_click_at = 0.0
+        entered = False
         while time.monotonic() < enter_deadline:
             self.screenshot()
             if self.appear(self.I_TT_CONFIGURE) or self.appear(self.I_TT_CONFIRM):
+                entered = True
                 break
-            if self.appear_then_click(self.I_TT_BORROW, interval=2.0):
+            if enter_clicks > 0 and self._tt_borrow_locked_toast_visible():
+                logger.info("唤妖借处未解锁（未满足 15 个 6 星式神条件），跳过借妖并继续千物宝库")
+                return "skipped"
+            if enter_clicks < 3 and self.appear_then_click(self.I_TT_BORROW, interval=2.2):
+                enter_clicks += 1
+                last_click_at = time.monotonic()
+                time.sleep(0.5)
                 continue
+            if enter_clicks >= 3 and (time.monotonic() - last_click_at) >= 2.5:
+                break
             time.sleep(0.3)
-        else:
-            logger.warning("Cannot enter 唤妖借处 configure screen (possibly ineligible), skipping")
+        if not entered:
+            logger.warning("Cannot enter 唤妖借处 configure screen (possibly locked/ineligible), skipping")
             self._tt_exit_borrow()
             return "skipped"
 
         # 2. Enter configure mode (配置 -> 确认)
         cfg_deadline = time.monotonic() + 20.0
+        cfg_clicks = 0
         while time.monotonic() < cfg_deadline:
             self.screenshot()
             if self.appear(self.I_TT_CONFIRM):
                 break
-            if self.appear_then_click(self.I_TT_CONFIGURE, interval=1.8):
+            if cfg_clicks < 4 and self.appear_then_click(self.I_TT_CONFIGURE, interval=2.0):
+                cfg_clicks += 1
                 continue
+            if cfg_clicks >= 4:
+                break
             time.sleep(0.3)
         else:
+            pass
+        if not self.appear(self.I_TT_CONFIRM):
             logger.warning("Could not switch 唤妖借处 into configure mode, skipping")
             self._tt_exit_borrow()
             return "skipped"

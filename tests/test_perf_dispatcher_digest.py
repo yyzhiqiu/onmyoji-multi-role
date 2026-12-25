@@ -715,6 +715,56 @@ class TestProductionBugFixes(unittest.TestCase):
                 self.assertTrue(task2._close_fortune_slip(timeout=5))
             self.assertEqual(clicks[-1], (80, 360, "关闭运签面板（点空白处兜底）"))
 
+    def test_thousand_things_locked_borrow_caps_clicks_and_skips_gracefully(self):
+        stubs = {
+            "module": _stub_mod("module", __path__=[str(REPO_ROOT / "module")]),
+            "module.logger": _stub_mod("module.logger", logger=_logger_stub()),
+            "module.ocr": _stub_mod("module.ocr", __path__=[str(REPO_ROOT / "module" / "ocr")]),
+            "module.ocr.models": _stub_mod("module.ocr.models", get_ocr_model=lambda: None),
+            "tasks": _stub_mod("tasks", __path__=[str(REPO_ROOT / "tasks")]),
+            "tasks.GameUi": _stub_mod("tasks.GameUi", __path__=[]),
+            "tasks.GameUi.game_ui": _stub_mod("tasks.GameUi.game_ui", GameUi=type("GameUi", (), {})),
+            "tasks.GameUi.page": _stub_mod("tasks.GameUi.page", page_travel=object()),
+            "tasks.RichMan": _stub_mod("tasks.RichMan", __path__=[str(REPO_ROOT / "tasks" / "RichMan")]),
+            "tasks.RichMan.assets": _stub_mod("tasks.RichMan.assets", RichManAssets=type("A", (), {})),
+            "tasks.RichMan.config": _stub_mod("tasks.RichMan.config", ThousandThings=object),
+        }
+        with isolated_modules(stubs):
+            load_module_from_path("module.exception", REPO_ROOT / "module" / "exception.py")
+            tt_mod = load_module_from_path(
+                "tasks.RichMan.thousand_things",
+                REPO_ROOT / "tasks" / "RichMan" / "thousand_things.py",
+            )
+            tt = tt_mod.ThousandThings.__new__(tt_mod.ThousandThings)
+            tt.I_TT_CONFIGURE = "cfg"
+            tt.I_TT_CONFIRM = "cfm"
+            tt.I_TT_BORROW = "borrow"
+            tt.device = types.SimpleNamespace(click_record_clear=lambda: None)
+            tt.screenshot = lambda: None
+            tt.appear = lambda target: False
+            clicks = []
+            tt.appear_then_click = lambda target, interval=None: (clicks.append(target), True)[1]
+            tt._tt_exit_borrow = lambda: None
+
+            # Case 1: Toast OCR detects locked borrow after 1st click -> immediate graceful skip!
+            tt._tt_ocr_region_text = lambda roi: "拥有15个6星式神时才可进入唤妖借处"
+            with patch.object(tt_mod.time, "sleep"):
+                self.assertEqual(tt.tt_earn_money(), "skipped")
+            self.assertEqual(clicks, ["borrow"])
+
+            # Case 2: Even if toast OCR misses, click count is strictly capped at 3 (< 10 TooManyClick threshold)
+            clicks.clear()
+            tt._tt_ocr_region_text = lambda roi: ""
+            t_val = {"now": 100.0}
+
+            def tick():
+                t_val["now"] += 1.0
+                return t_val["now"]
+
+            with patch.object(tt_mod.time, "monotonic", side_effect=tick), patch.object(tt_mod.time, "sleep"):
+                self.assertEqual(tt.tt_earn_money(), "skipped")
+            self.assertEqual(len(clicks), 3)
+
 
 if __name__ == "__main__":
     unittest.main()

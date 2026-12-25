@@ -22,12 +22,20 @@ class ScriptTask(Mall, Guild, ThousandThings, Shrine):
         con: RichMan = self.config.rich_man
         self._richman_notes = []
         # 千物宝箱
+        if hasattr(getattr(self, 'device', None), 'click_record_clear'):
+            self.device.click_record_clear()
         self.execute_tt(con.thousand_things)
         # 神龛
+        if hasattr(getattr(self, 'device', None), 'click_record_clear'):
+            self.device.click_record_clear()
         self.execute_shrine(con.shrine)
         # 功勋商店
+        if hasattr(getattr(self, 'device', None), 'click_record_clear'):
+            self.device.click_record_clear()
         self.execute_guild(con.guild_store)
         # 商店
+        if hasattr(getattr(self, 'device', None), 'click_record_clear'):
+            self.device.click_record_clear()
         self.execute_mall()
 
         self.result_message = ' · '.join(self._richman_notes) or '商店已巡检'

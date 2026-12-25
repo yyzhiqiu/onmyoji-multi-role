@@ -46,6 +46,8 @@ def reason(raw):
             return "反复点击返回，游戏仍未离开当前页面，已触发连点保护"
         if button == "sp_down":
             return "杂货铺反复下滑仍未找到目标商品，已触发连点保护"
+        if button == "TT_TT_BORROW":
+            return "唤妖借处无法进入（可能未满 15 个 6 星式神），已触发连点保护"
         slot = re.fullmatch(r"shikigami_left_([1-7])", button)
         if slot:
             return f"反复点击第 {slot[1]} 个式神，已触发连点保护"
