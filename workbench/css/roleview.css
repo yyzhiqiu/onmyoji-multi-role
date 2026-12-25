@@ -147,7 +147,9 @@
 .rv-role-sw .switch { width: 46px; height: 36px; min-height: 36px; }
 
 /* Role hero card */
-.rv-hero { margin-top: 10px; position: relative; overflow: hidden; }
+.rv-hero { margin-top: 10px; position: relative; overflow: visible; }
+.rv-hero .ctrl-alert { border-radius: 13px 13px 0 0; }
+.rv-hero-foot { border-radius: 0 0 13px 13px; }
 .rv-hero.is-live::before {
   content: "";
   position: absolute;

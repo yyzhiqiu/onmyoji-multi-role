@@ -5,6 +5,7 @@ import { initPreview, openPreviewAndScroll } from "./features/preview.js";
 import { renderQueue } from "./features/queue-pane.js";
 import {
   closeRoleView,
+  closeRvMoreMenu,
   closeRvRoleMenu,
   configureRoleCatalog,
   initRoleCatalog,
@@ -444,7 +445,19 @@ function bindGlobalClicks() {
 
     if (!e.target.closest("#actTools")) closeFilterMenu();
     if (!e.target.closest("#rvRoleMenuBtn,#rvRoleMenu")) closeRvRoleMenu();
+    if (!e.target.closest("#toolsMenuWrap")) closeToolsMenu();
+    if (!e.target.closest("#rvMoreWrap")) closeRvMoreMenu();
   });
+}
+
+function closeToolsMenu(restoreFocus = false) {
+  const m = $("toolsMenu");
+  const b = $("btnToolsMenu");
+  if (!m || !b) return;
+  const wasOpen = m.classList.contains("show");
+  m.classList.remove("show");
+  b.setAttribute("aria-expanded", "false");
+  if (wasOpen && restoreFocus) b.focus();
 }
 
 function bindGlobalKeyboardAndToolbar() {
@@ -459,7 +472,11 @@ function bindGlobalKeyboardAndToolbar() {
 
     if (e.key === "Escape") {
       if (closeTopOverlay()) return;
-      if ($("rvRoleMenu").classList.contains("show")) {
+      if ($("toolsMenu") && $("toolsMenu").classList.contains("show")) {
+        closeToolsMenu(true);
+      } else if ($("rvMoreMenu") && $("rvMoreMenu").classList.contains("show")) {
+        closeRvMoreMenu(true);
+      } else if ($("rvRoleMenu").classList.contains("show")) {
         closeRvRoleMenu(true);
       } else if ($("filterMenu").classList.contains("show")) {
         closeFilterMenu(true);
@@ -495,9 +512,21 @@ function bindGlobalKeyboardAndToolbar() {
     }
   });
 
+  const btnToolsMenu = $("btnToolsMenu");
+  const toolsMenu = $("toolsMenu");
+  if (btnToolsMenu && toolsMenu) {
+    btnToolsMenu.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const willOpen = !toolsMenu.classList.contains("show");
+      toolsMenu.classList.toggle("show", willOpen);
+      btnToolsMenu.setAttribute("aria-expanded", willOpen ? "true" : "false");
+    });
+  }
+
   const btnNotify = $("btnNotify");
   if (btnNotify) {
     btnNotify.addEventListener("click", () => {
+      closeToolsMenu();
       openNotifySheet();
     });
   }
@@ -505,7 +534,15 @@ function bindGlobalKeyboardAndToolbar() {
   const btnMatrix = $("btnMatrix");
   if (btnMatrix) {
     btnMatrix.addEventListener("click", () => {
+      closeToolsMenu();
       openMatrixSheet();
+    });
+  }
+
+  const btnManage = $("btnManage");
+  if (btnManage) {
+    btnManage.addEventListener("click", () => {
+      closeToolsMenu();
     });
   }
 
@@ -533,13 +570,18 @@ function bindGlobalKeyboardAndToolbar() {
     const dark =
       document.documentElement.getAttribute("data-theme") === "dark" &&
       !document.documentElement.classList.contains("in-portal");
-    btnTheme.title = dark ? "切换浅色模式" : "切换深色模式";
-    btnTheme.setAttribute("aria-label", btnTheme.title);
-    btnTheme.innerHTML = dark ? sunSvg(15) : moonSvg(15);
+    const label = dark ? "切换浅色模式" : "切换深色模式";
+    btnTheme.title = label;
+    btnTheme.setAttribute("aria-label", label);
+    const ico = $("btnThemeIcon");
+    const lbl = $("btnThemeLabel");
+    if (ico) ico.innerHTML = dark ? sunSvg(15) : moonSvg(15);
+    if (lbl) lbl.textContent = dark ? "浅色模式" : "深色模式";
   }
   if (btnTheme) {
     syncThemeBtn();
     btnTheme.addEventListener("click", () => {
+      closeToolsMenu();
       const root = document.documentElement;
       if (root.classList.contains("in-portal")) return;
       const next = root.getAttribute("data-theme") === "dark" ? "light" : "dark";
@@ -559,6 +601,8 @@ function bindGlobalKeyboardAndToolbar() {
   window.addEventListener("popstate", () => {
     // Bug #7 fix: close ALL overlays including quietSheet & shotFull on popstate!
     closeAllOverlays();
+    closeToolsMenu();
+    closeRvMoreMenu();
     closeRvRoleMenu();
     closeFilterMenu();
     const sp = new URL(location.href).searchParams;

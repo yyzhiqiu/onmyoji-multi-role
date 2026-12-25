@@ -165,13 +165,15 @@ export function renderRvHero() {
   hero.classList.toggle("is-live", isLive);
 
   const ncnt = r ? r.notice_count || (r.notices ? r.notices.length : 0) : 0;
-  const reauthBtn = $("rvReauthBtn");
-  if (reauthBtn) {
-    reauthBtn.hidden = !r;
-    reauthBtn.classList.toggle("warn", !!(r && r.auth_expired));
-    reauthBtn.textContent = r && r.auth_expired ? "去授权" : "重新授权";
-    heroReauthHandler = r ? () => callbacks.openReauthSheet(r, false) : null;
+  const urgentReauth = $("rvReauthUrgent");
+  if (urgentReauth) {
+    urgentReauth.hidden = !(r && r.auth_expired);
   }
+  const moreWrap = $("rvMoreWrap");
+  if (moreWrap) {
+    moreWrap.hidden = !r;
+  }
+  heroReauthHandler = r ? () => callbacks.openReauthSheet(r, false) : null;
 
   const quietBtn = $("rvQuietBtn");
   const quietStrip = $("rvQuietStrip");
@@ -183,10 +185,6 @@ export function renderRvHero() {
   if (quietBtn) {
     quietBtn.hidden = !r;
     quietBtn.textContent = totalActiveQuiet ? `免打扰 · ${totalActiveQuiet}` : "免打扰";
-  }
-  const notifyBtn = $("rvNotifyBtn");
-  if (notifyBtn) {
-    notifyBtn.hidden = !r;
   }
   if (quietStrip) {
     if (r && totalActiveQuiet) {
@@ -619,23 +617,53 @@ export async function closeRoleView(opts = {}) {
   }
 }
 
+export function closeRvMoreMenu(restoreFocus = false) {
+  const m = $("rvMoreMenu");
+  const b = $("rvMoreBtn");
+  if (!m || !b) return;
+  const wasOpen = m.classList.contains("show");
+  m.classList.remove("show");
+  b.setAttribute("aria-expanded", "false");
+  if (wasOpen && restoreFocus) b.focus();
+}
+
 export function initRoleCatalog() {
   $("rvAlertGo").addEventListener("click", () => {
     if (typeof heroAlertHandler === "function") heroAlertHandler();
   });
   $("rvQuietBtn").addEventListener("click", () => {
+    closeRvMoreMenu();
     if (typeof heroQuietHandler === "function") heroQuietHandler();
   });
+  const rvMoreBtn = $("rvMoreBtn");
+  const rvMoreMenu = $("rvMoreMenu");
+  if (rvMoreBtn && rvMoreMenu) {
+    rvMoreBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const willOpen = !rvMoreMenu.classList.contains("show");
+      rvMoreMenu.classList.toggle("show", willOpen);
+      rvMoreBtn.setAttribute("aria-expanded", willOpen ? "true" : "false");
+    });
+  }
   const rvNotifyBtn = $("rvNotifyBtn");
   if (rvNotifyBtn) {
     rvNotifyBtn.addEventListener("click", () => {
+      closeRvMoreMenu();
       if (rvState.pid) callbacks.openNotifySheet(rvState.pid);
     });
   }
   $("rvQuietStrip").addEventListener("click", () => {
     if (typeof heroQuietHandler === "function") heroQuietHandler();
   });
+  const urgentReauth = $("rvReauthUrgent");
+  if (urgentReauth) {
+    urgentReauth.addEventListener("click", () => {
+      closeRvMoreMenu();
+      if (typeof heroReauthHandler === "function") heroReauthHandler();
+    });
+  }
   $("rvReauthBtn").addEventListener("click", () => {
+    closeRvMoreMenu();
     if (typeof heroReauthHandler === "function") heroReauthHandler();
   });
 

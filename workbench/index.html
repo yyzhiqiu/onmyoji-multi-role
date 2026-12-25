@@ -26,12 +26,19 @@
       <span class="ttl-wrap"><span class="hb-dot" id="hbDot" aria-hidden="true"></span><span class="ttl">任务调度</span></span>
       <span class="mini-status" id="miniStatus"></span>
       <span class="sp"></span>
-      <button type="button" class="matrix-pill" id="btnNotify" title="邮件异常告警与多角色邮箱路由"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>通知</button>
-      <button type="button" class="matrix-pill" id="btnMatrix" title="跨角色批量开关与立即执行"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>批量</button>
       <button type="button" class="screen-pill" id="btnScreen" aria-expanded="false"><span class="scr-dot" aria-hidden="true"></span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8"/><path d="M12 17v4"/></svg>画面</button>
       <button type="button" class="refresh-btn" id="btnRefresh" title="立即刷新 (R)" aria-label="立即刷新"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg></button>
-      <button type="button" class="theme-btn" id="btnTheme" title="切换深色模式" aria-label="切换深色模式"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg></button>
-      <button type="button" class="manage-link" id="btnManage"><span id="manageLabel">管理角色</span></button>
+      <button type="button" class="manage-link done" id="btnManageExit" hidden>完成</button>
+      <div class="tools-menu-wrap" id="toolsMenuWrap">
+        <button type="button" class="tools-btn" id="btnToolsMenu" aria-haspopup="menu" aria-expanded="false" aria-label="更多工具" title="批量矩阵、邮件通知、角色管理"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/></svg></button>
+        <div class="tools-menu" id="toolsMenu" role="menu" aria-label="更多工具">
+          <button type="button" class="tm-item" id="btnMatrix" role="menuitem"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg><span>批量任务矩阵</span></button>
+          <button type="button" class="tm-item" id="btnNotify" role="menuitem"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg><span>邮件告警通知</span></button>
+          <button type="button" class="tm-item" id="btnManage" role="menuitem"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7 15 5 5 5-5"/><path d="m7 9 5-5 5 5"/></svg><span id="manageLabel">管理角色排序</span></button>
+          <div class="tm-sep" id="tmThemeSep" role="separator"></div>
+          <button type="button" class="tm-item tm-theme" id="btnTheme" role="menuitem"><span class="tm-ico" id="btnThemeIcon" aria-hidden="true"></span><span id="btnThemeLabel">深色模式</span></button>
+        </div>
+      </div>
     </header>
     <div class="picker-grid" id="pickerGrid">
       <div class="picker-side">
@@ -132,9 +139,15 @@
             <span class="rv-hero-st" id="rvHeroSt"><span class="hs-dot" aria-hidden="true"></span><span id="rvHeroStText">读取中…</span></span>
           </div>
           <div class="rv-hero-acts">
-            <button type="button" class="rv-reauth-btn" id="rvNotifyBtn" title="配置该角色的异常邮件通知">通知</button>
+            <button type="button" class="rv-reauth-btn warn" id="rvReauthUrgent" hidden>去授权</button>
             <button type="button" class="rv-reauth-btn" id="rvQuietBtn" title="设置免打扰与禁跑时段">免打扰</button>
-            <button type="button" class="rv-reauth-btn" id="rvReauthBtn" title="账号重新授权">重新授权</button>
+            <div class="rv-more-wrap" id="rvMoreWrap">
+              <button type="button" class="rv-more-btn" id="rvMoreBtn" aria-haspopup="menu" aria-expanded="false" aria-label="更多角色设置" title="邮件通知、重新授权"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/></svg></button>
+              <div class="tools-menu rv-more-menu" id="rvMoreMenu" role="menu" aria-label="角色更多设置">
+                <button type="button" class="tm-item" id="rvNotifyBtn" role="menuitem"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg><span>邮件告警通知</span></button>
+                <button type="button" class="tm-item" id="rvReauthBtn" role="menuitem"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg><span>账号重新授权</span></button>
+              </div>
+            </div>
           </div>
         </div>
         <button type="button" class="rv-quiet-strip" id="rvQuietStrip" hidden><span class="qt-k">免打扰</span><span class="qt-v" id="rvQuietStripText"></span><span class="qt-go">管理</span></button>

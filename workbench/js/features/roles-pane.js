@@ -225,21 +225,29 @@ export function renderRoles() {
         state.filterRestricted = false;
       }
 
-      const rfChips = [
-        { k: "all", lbl: "全部", cnt: cntAll },
-        { k: "on", lbl: "已开启", cnt: cntOn },
-        { k: "paused", lbl: "已暂停", cnt: cntPaused },
-      ];
-      if (cntRes > 0) rfChips.push({ k: "restricted", lbl: "待核对", cnt: cntRes, warn: true });
+      const showFilter = cntPaused > 0 || cntRes > 0 || state.roleFilter !== "all";
+      if (!showFilter) {
+        setHtml("rolesFilter", filterBar, "");
+        filterBar.hidden = true;
+      } else {
+        const rfChips = [
+          { k: "all", lbl: "全部", cnt: cntAll },
+          { k: "on", lbl: "已开启", cnt: cntOn },
+        ];
+        if (cntPaused > 0 || state.roleFilter === "paused") {
+          rfChips.push({ k: "paused", lbl: "已暂停", cnt: cntPaused });
+        }
+        if (cntRes > 0) rfChips.push({ k: "restricted", lbl: "待核对", cnt: cntRes, warn: true });
 
-      const rfHtml = rfChips
-        .map((c) => {
-          const cls = "rf-chip" + (c.warn ? " warn" : "") + (state.roleFilter === c.k ? " on" : "");
-          return `<button type="button" class="${cls}" data-role-filter="${c.k}">${c.lbl} <span class="rf-cnt num">${c.cnt}</span></button>`;
-        })
-        .join("");
-      setHtml("rolesFilter", filterBar, rfHtml);
-      filterBar.hidden = false;
+        const rfHtml = rfChips
+          .map((c) => {
+            const cls = "rf-chip" + (c.warn ? " warn" : "") + (state.roleFilter === c.k ? " on" : "");
+            return `<button type="button" class="${cls}" data-role-filter="${c.k}">${c.lbl} <span class="rf-cnt num">${c.cnt}</span></button>`;
+          })
+          .join("");
+        setHtml("rolesFilter", filterBar, rfHtml);
+        filterBar.hidden = false;
+      }
     } else {
       setHtml("rolesFilter", filterBar, "");
       filterBar.hidden = true;
@@ -264,7 +272,7 @@ export function renderRoles() {
       `<div class="roles-guide"><p>还没有角色</p><div class="gs">${
         state.managing
           ? "点击上方「扫描识别角色」，识别当前游戏内已有角色"
-          : "点右上角「管理角色」，在管理模式里扫描识别并添加当前角色"
+          : "点右上角「··· → 管理角色排序」，在管理模式里扫描识别并添加当前角色"
       }</div></div>`;
   } else {
     const visible = filterRoles(data.lastRoles, {
@@ -514,8 +522,14 @@ export function moveRoleByDelta(pid, delta) {
 export function setManaging(on) {
   state.managing = !!on;
   document.body.classList.toggle("managing", state.managing);
-  $("manageLabel").textContent = state.managing ? "完成" : "管理角色";
-  $("btnManage").classList.toggle("done", state.managing);
+  const ml = $("manageLabel");
+  if (ml) ml.textContent = state.managing ? "退出管理排序" : "管理角色排序";
+  const bm = $("btnManage");
+  if (bm) bm.classList.toggle("done", state.managing);
+  const exitBtn = $("btnManageExit");
+  if (exitBtn) exitBtn.hidden = !state.managing;
+  const toolsWrap = $("toolsMenuWrap");
+  if (toolsWrap) toolsWrap.hidden = state.managing;
   if (state.managing) {
     state.binOpen = true;
     callbacks.setTab("roles");
@@ -637,7 +651,10 @@ function initDragSort() {
 }
 
 export function initRolesPane() {
-  $("btnManage").addEventListener("click", () => setManaging(!state.managing));
+  const btnManage = $("btnManage");
+  if (btnManage) btnManage.addEventListener("click", () => setManaging(!state.managing));
+  const btnManageExit = $("btnManageExit");
+  if (btnManageExit) btnManageExit.addEventListener("click", () => setManaging(false));
   $("btnManageDone").addEventListener("click", () => setManaging(false));
   $("btnClearFilter").addEventListener("click", () => {
     state.filterRestricted = false;

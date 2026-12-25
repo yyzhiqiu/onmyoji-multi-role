@@ -433,8 +433,109 @@ html[data-theme="dark"]:not(.in-portal) .auth-banner-btn {
   }
 }
 
-html.in-portal .theme-btn {
+html.in-portal .tm-theme,
+html.in-portal #tmThemeSep {
   display: none;
+}
+
+.tools-menu-wrap, .rv-more-wrap {
+  position: relative;
+  flex: none;
+}
+
+.tools-btn, .rv-more-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  min-height: 36px;
+  border-radius: 9px;
+  color: var(--ink2);
+  background: transparent;
+  border: 1px solid transparent;
+  flex: none;
+}
+
+.rv-more-btn {
+  background: var(--accent-soft);
+  border-color: var(--line);
+}
+
+.tools-btn svg, .rv-more-btn svg {
+  width: 17px;
+  height: 17px;
+}
+
+.tools-btn:hover, .rv-more-btn:hover,
+.tools-btn[aria-expanded="true"], .rv-more-btn[aria-expanded="true"] {
+  background: var(--subrail);
+  color: var(--ink);
+}
+
+.tools-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  min-width: 172px;
+  padding: 6px;
+  border-radius: 13px;
+  background: var(--card);
+  border: 1px solid var(--line-strong);
+  box-shadow: var(--shadow-lift);
+  z-index: 70;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  opacity: 0;
+  transform: translateY(-4px) scale(.97);
+  transform-origin: top right;
+  pointer-events: none;
+  transition: opacity .16s ease, transform .18s var(--ease-out);
+}
+
+.tools-menu.show {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+  pointer-events: auto;
+}
+
+.tm-item {
+  width: 100%;
+  min-height: 38px;
+  padding: 0 10px;
+  border-radius: 9px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.tm-item svg, .tm-ico svg {
+  width: 15px;
+  height: 15px;
+  color: var(--ink2);
+  flex: none;
+}
+
+.tm-ico {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.tm-item:hover, .tm-item:active {
+  background: var(--subrail);
+}
+
+.tm-sep {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--line);
 }
 
 .manage-link {
