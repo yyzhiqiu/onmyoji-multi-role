@@ -112,6 +112,8 @@ class TestCaddyAndRouteContracts(unittest.TestCase):
             "/role-catalog/scan",
             "/role-catalog/board",
             "/role-catalog/recycle",
+            "/role-catalog/notify",
+            "/role-catalog/notify/test",
             f"/role-catalog/{SAMPLE_PID}/manage",
             f"/rp/{SAMPLE_PID}/info",
             f"/rp/{SAMPLE_PID}/acknowledge",

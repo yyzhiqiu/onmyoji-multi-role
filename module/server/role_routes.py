@@ -108,6 +108,94 @@ def scan():
     return {'ok': True}
 
 
+class NotifyRoleOverride(BaseModel):
+    mode: Literal['inherit', 'append', 'override', 'mute'] = 'inherit'
+    recipients: list[StrictStr] = []
+
+
+class NotifySettingsBody(BaseModel):
+    enabled: bool = False
+    smtp_host: StrictStr = ''
+    smtp_port: int = 465
+    use_ssl: bool = True
+    username: StrictStr = ''
+    password: StrictStr | None = None
+    clear_password: bool = False
+    sender_name: StrictStr = ''
+    body_prefix: StrictStr | None = None
+    cooldown_seconds: int = 1800
+    recipients: list[StrictStr] = []
+    events: dict[StrictStr, bool] = {}
+    role_overrides: dict[StrictStr, NotifyRoleOverride] = {}
+
+
+class NotifyTestBody(BaseModel):
+    pid: StrictStr = ''
+
+
+@router.get('/role-catalog/notify')
+def get_notify_settings():
+    from module import role_notify
+    return role_notify.get_public_notify_settings(roles=profiles.available())
+
+
+@router.put('/role-catalog/notify')
+def put_notify_settings(body: NotifySettingsBody):
+    from module import role_notify
+    payload = {
+        'enabled': body.enabled,
+        'smtp_host': body.smtp_host,
+        'smtp_port': body.smtp_port,
+        'use_ssl': body.use_ssl,
+        'username': body.username,
+        'password': body.password,
+        'clear_password': body.clear_password,
+        'sender_name': body.sender_name,
+        'body_prefix': body.body_prefix,
+        'cooldown_seconds': body.cooldown_seconds,
+        'recipients': list(body.recipients),
+        'events': dict(body.events),
+        'role_overrides': {
+            pid: {'mode': ov.mode, 'recipients': list(ov.recipients)}
+            for pid, ov in body.role_overrides.items()
+        },
+    }
+    try:
+        saved = role_notify.save_notify_settings(payload, roles=profiles.available())
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    _log.info(
+        'notify settings updated: enabled=%s global_recipients=%d role_overrides=%d',
+        saved['enabled'],
+        len(saved['recipients']),
+        len(saved['role_overrides']),
+    )
+    return saved
+
+
+@router.post('/role-catalog/notify/test')
+async def test_notify_settings(body: NotifyTestBody | None = Body(default=None)):
+    from module import role_notify
+    pid = (body.pid if body else '').strip()
+    role_label = ''
+    if pid:
+        if not profiles.PATTERN.fullmatch(pid):
+            raise HTTPException(400, '无效角色标识')
+        try:
+            row = profiles.get(pid)
+        except KeyError:
+            raise HTTPException(404, '角色不存在')
+        display_name = row.get('manual_name') or row.get('name') or pid[:6]
+        zone = row.get('zone') or ''
+        role_label = f'{zone} · {display_name}'.strip(' ·')
+    try:
+        return await asyncio.to_thread(role_notify.send_test_alert, pid=pid, role_label=role_label)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(502, str(exc))
+
+
 def known(pid: str):
     try:
         return profiles.get(pid)

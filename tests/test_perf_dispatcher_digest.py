@@ -1640,6 +1640,146 @@ class TestDailyMailMatrixDiagnosticsAndTailSlimming(unittest.TestCase):
                     ok_err = rn.send_alert("auth_expired", pid=pid1, sync=True, bypass_cooldown=True)
                     self.assertFalse(ok_err)
 
+    def test_role_notify_multi_recipient_per_role_overrides_and_safe_persistence(self):
+        import stat
+        import tempfile
+
+        pid_inh = "r" + "1" * 24
+        pid_app = "r" + "2" * 24
+        pid_ovr = "r" + "3" * 24
+        pid_mut = "r" + "4" * 24
+
+        with tempfile.TemporaryDirectory() as td:
+            rot_dir = Path(td) / "rotation"
+            rot_dir.mkdir(parents=True)
+            db_path = rot_dir / "accounts.sqlite"
+            conn = sqlite3.connect(db_path)
+            conn.execute("CREATE TABLE meta(k TEXT PRIMARY KEY, v TEXT)")
+            conn.commit()
+            conn.close()
+
+            @contextmanager
+            def fake_db():
+                c = sqlite3.connect(db_path)
+                try:
+                    with c:
+                        yield c
+                finally:
+                    c.close()
+
+            sent = []
+
+            class _FakeSMTP:
+                def __init__(self, host, port, timeout=None):
+                    self.host = host
+                    self.port = port
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *a):
+                    return False
+
+                def login(self, user, pwd):
+                    self.user = user
+                    self.pwd = pwd
+
+                def send_message(self, msg, from_addr=None, to_addrs=None):
+                    sent.append((msg, from_addr, list(to_addrs or []), self.pwd))
+
+            stubs = {
+                "filelock": _stub_mod("filelock", FileLock=_DummyLock, Timeout=TimeoutError),
+                "module.logger": _stub_mod("module.logger", logger=_logger_stub()),
+                "module.role_store": _stub_mod("module.role_store", D=rot_dir, database=fake_db),
+            }
+            roles_fixture = [
+                {"id": pid_inh, "name": "跟随角"},
+                {"id": pid_app, "name": "追加角"},
+                {"id": pid_ovr, "name": "独立角"},
+                {"id": pid_mut, "name": "静默角"},
+            ]
+            with isolated_modules(stubs):
+                rn = load_module_from_path("module.role_notify", REPO_ROOT / "module" / "role_notify.py")
+
+                # 1) Save full multi-recipient + per-role routing config atomically with 0600 mode
+                saved = rn.save_notify_settings(
+                    {
+                        "enabled": True,
+                        "smtp_host": "smtp.example.test",
+                        "smtp_port": 465,
+                        "use_ssl": True,
+                        "username": "sender@example.test",
+                        "password": "initial-secret-value",
+                        "recipients": ["global1@example.test", "global2@example.test", "GLOBAL1@example.test"],
+                        "cooldown_seconds": 1800,
+                        "role_overrides": {
+                            pid_app: {"mode": "append", "recipients": ["global1@example.test", "extra@example.test"]},
+                            pid_ovr: {"mode": "override", "recipients": ["solo1@example.test", "solo2@example.test"]},
+                            pid_mut: {"mode": "mute", "recipients": []},
+                        },
+                    },
+                    roles=roles_fixture,
+                )
+                cfg_file = rot_dir / "notify.json"
+                self.assertEqual(stat.S_IMODE(cfg_file.stat().st_mode), 0o600)
+                self.assertNotIn("password", saved)
+                self.assertTrue(saved["password_set"])
+                self.assertEqual(saved["recipients"], ["global1@example.test", "global2@example.test"])
+                self.assertEqual(saved["effective_by_role"][pid_inh], ["global1@example.test", "global2@example.test"])
+                self.assertEqual(
+                    saved["effective_by_role"][pid_app],
+                    ["global1@example.test", "global2@example.test", "extra@example.test"],
+                )
+                self.assertEqual(saved["effective_by_role"][pid_ovr], ["solo1@example.test", "solo2@example.test"])
+                self.assertEqual(saved["effective_by_role"][pid_mut], [])
+
+                # 2) Saving again with blank password preserves the existing secret
+                saved2 = rn.save_notify_settings(
+                    {
+                        "enabled": True,
+                        "smtp_host": "smtp.example.test",
+                        "smtp_port": 465,
+                        "use_ssl": True,
+                        "username": "sender@example.test",
+                        "password": "",
+                        "recipients": ["global1@example.test"],
+                        "role_overrides": saved["role_overrides"],
+                    },
+                    roles=roles_fixture,
+                )
+                self.assertTrue(saved2["password_set"])
+                self.assertEqual(json.loads(cfg_file.read_text(encoding="utf-8"))["password"], "initial-secret-value")
+
+                # 3) Verify actual alert routing for inherit, append, override, and mute
+                with patch.object(rn.smtplib, "SMTP_SSL", _FakeSMTP):
+                    self.assertTrue(rn.send_alert("displaced", pid=pid_inh, sync=True, now_ts=1000.0))
+                    self.assertTrue(rn.send_alert("displaced", pid=pid_app, sync=True, now_ts=1000.0))
+                    self.assertTrue(rn.send_alert("displaced", pid=pid_ovr, sync=True, now_ts=1000.0))
+                    self.assertFalse(rn.send_alert("displaced", pid=pid_mut, sync=True, now_ts=1000.0))
+
+                    self.assertEqual(len(sent), 3)
+                    self.assertEqual(sent[0][2], ["global1@example.test"])
+                    self.assertEqual(sent[1][2], ["global1@example.test", "extra@example.test"])
+                    self.assertEqual(sent[2][2], ["solo1@example.test", "solo2@example.test"])
+                    self.assertEqual(sent[2][0]["To"], "solo1@example.test, solo2@example.test")
+                    self.assertEqual(sent[2][3], "initial-secret-value")
+
+                    # 4) Synchronous test alert works per role and rejects muted role cleanly
+                    res_ovr = rn.send_test_alert(pid=pid_ovr, role_label="一区 · 独立角")
+                    self.assertEqual(res_ovr["recipients"], ["solo1@example.test", "solo2@example.test"])
+                    with self.assertRaises(ValueError):
+                        rn.send_test_alert(pid=pid_mut, role_label="一区 · 静默角")
+
+                # 5) Validation rejects malformed emails, CRLF injection, and empty override
+                with self.assertRaises(ValueError):
+                    rn.save_notify_settings({"enabled": False, "recipients": ["bad-email"]})
+                with self.assertRaises(ValueError):
+                    rn.save_notify_settings({"enabled": False, "smtp_host": "smtp.example.test\r\nX-Inject: 1"})
+                with self.assertRaises(ValueError):
+                    rn.save_notify_settings(
+                        {"enabled": False, "role_overrides": {pid_ovr: {"mode": "override", "recipients": []}}}
+                    )
+
 
 if __name__ == "__main__":
     unittest.main()

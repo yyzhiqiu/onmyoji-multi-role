@@ -65,6 +65,7 @@ import {
   openMatrixSheet,
   refreshMatrixSheetIfOpen,
 } from "./sheets/matrix-sheet.js";
+import { initNotifySheet, openNotifySheet } from "./sheets/notify-sheet.js";
 import {
   clearManualAuth,
   configureReauthSheet,
@@ -138,6 +139,7 @@ function wireModuleCallbacks() {
     openCheckSheet,
     openReauthSheet,
     openQuietSheet,
+    openNotifySheet,
     openLogSheet,
     toggleSchedule,
     initPicker,
@@ -493,6 +495,13 @@ function bindGlobalKeyboardAndToolbar() {
     }
   });
 
+  const btnNotify = $("btnNotify");
+  if (btnNotify) {
+    btnNotify.addEventListener("click", () => {
+      openNotifySheet();
+    });
+  }
+
   const btnMatrix = $("btnMatrix");
   if (btnMatrix) {
     btnMatrix.addEventListener("click", () => {
@@ -598,6 +607,7 @@ async function boot() {
   initReauthSheet();
   initCopySheet();
   initQuietSheet();
+  initNotifySheet();
   initLogSheet();
   initMatrixSheet();
   initRenameModal();

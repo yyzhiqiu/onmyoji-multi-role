@@ -45,6 +45,7 @@ const callbacks = {
   openCheckSheet: () => {},
   openReauthSheet: () => {},
   openQuietSheet: () => {},
+  openNotifySheet: () => {},
   openLogSheet: () => {},
   toggleSchedule: () => {},
   initPicker: async () => {},
@@ -182,6 +183,10 @@ export function renderRvHero() {
   if (quietBtn) {
     quietBtn.hidden = !r;
     quietBtn.textContent = totalActiveQuiet ? `免打扰 · ${totalActiveQuiet}` : "免打扰";
+  }
+  const notifyBtn = $("rvNotifyBtn");
+  if (notifyBtn) {
+    notifyBtn.hidden = !r;
   }
   if (quietStrip) {
     if (r && totalActiveQuiet) {
@@ -621,6 +626,12 @@ export function initRoleCatalog() {
   $("rvQuietBtn").addEventListener("click", () => {
     if (typeof heroQuietHandler === "function") heroQuietHandler();
   });
+  const rvNotifyBtn = $("rvNotifyBtn");
+  if (rvNotifyBtn) {
+    rvNotifyBtn.addEventListener("click", () => {
+      if (rvState.pid) callbacks.openNotifySheet(rvState.pid);
+    });
+  }
   $("rvQuietStrip").addEventListener("click", () => {
     if (typeof heroQuietHandler === "function") heroQuietHandler();
   });

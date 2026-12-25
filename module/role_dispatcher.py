@@ -1600,11 +1600,17 @@ def serve():
                                 board.add(db, pid, command, phase, "异常", why)
                             profiles.add_notice(pid, command, why, kind='hard_stop', db=db)
                             _mark_emulator_dirty(f'角色 {pid} 身份核验熔断', db=db)
+                            hrow = db.execute("SELECT zone, name, manual_name FROM workspace WHERE id=?", (pid,)).fetchone()
                         problem = why
+                        h_label = (
+                            f"{hrow['zone']} · {hrow['manual_name'] or hrow['name']}"
+                            if hrow
+                            else pid[:6]
+                        )
                         _safe_notify_alert(
                             'hard_stop',
                             pid=pid,
-                            role_label=pid[:6],
+                            role_label=h_label,
                             task=command,
                             detail=why,
                             attach_diagnostic=True,
@@ -1638,7 +1644,7 @@ def serve():
                                 oom_skip_notice = True
                             if oom_skip_notice:
                                 next_str = _advance_skipped_task(pid, command, due_str)
-                                wrow = db.execute("SELECT account, zone FROM workspace WHERE id=?", (pid,)).fetchone()
+                                wrow = db.execute("SELECT account, zone, name, manual_name FROM workspace WHERE id=?", (pid,)).fetchone()
                                 if wrow:
                                     db.execute(
                                         "UPDATE history SET status=? WHERE task=? AND due=? AND a=? AND zone=? AND status='待核对'",
@@ -1646,10 +1652,15 @@ def serve():
                                     )
                                 board.add(db, pid, command, phase, '提醒', f'已跳过本轮（{why}），下次计划 {next_str}')
                                 profiles.add_notice(pid, command, why, kind='skipped', next_run=next_str, db=db)
+                                w_label = (
+                                    f"{wrow['zone']} · {wrow['manual_name'] or wrow['name']}"
+                                    if wrow
+                                    else pid[:6]
+                                )
                                 _safe_notify_alert(
                                     'oom_kill' if '内存不足' in str(why) else 'task_skipped',
                                     pid=pid,
-                                    role_label=(f"{wrow['zone']} · {pid[:6]}" if wrow else pid[:6]),
+                                    role_label=w_label,
                                     task=command,
                                     detail=str(why),
                                     next_run=next_str,
