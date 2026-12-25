@@ -307,6 +307,103 @@ class TestUtilizeRule(unittest.TestCase):
         task.collect_realm_box("体力盒", ("box_ap",), "ap_extract")
         self.assertEqual(clicks, ["ui_back_red"])
 
+    def test_collect_realm_box_exp_confirms_via_ocr_delta_while_popup_open(self):
+        task = self.ScriptTask.__new__(self.ScriptTask)
+        task.device = types.SimpleNamespace(image="frame")
+        task.I_BOX_EXP_MAX = "box_exp_max"
+        task.I_EXP_EXTRACT = "exp_extract"
+        task.I_UI_REWARD = "ui_reward"
+        task.I_UI_CONFIRM = "ui_confirm"
+        task.I_UI_CANCEL = "ui_cancel"
+        task.I_UI_BACK_RED = "ui_back_red"
+        task.C_UI_REWARD = "c_ui_reward"
+        ocr_seq = iter([(0, 160000, 160000), (160000, 0, 160000)])
+        task.O_BOX_EXP = types.SimpleNamespace(ocr=lambda im: next(ocr_seq))
+        task.result_message = "ok"
+
+        step = {"n": 0}
+        clicks = []
+        task.screenshot = lambda: step.__setitem__("n", step["n"] + 1)
+        task.appear = lambda t: (t == "box_exp_max" if step["n"] == 1 else t == "exp_extract")
+        task.click = lambda t: clicks.append(t)
+        task.close_realm_box = lambda name, req: None
+        self.scr_mod.page_own_realm = types.SimpleNamespace(
+            recognizer=types.SimpleNamespace(evaluate=lambda _self: step["n"] == 1)
+        )
+        warnings = []
+        self.scr_mod.logger.warning = lambda msg, *a, **k: warnings.append(msg)
+
+        task.collect_realm_box("经验盒", ("box_exp_max", "box_exp"), "exp_extract", exp_waste=True)
+        self.assertEqual(clicks, ["box_exp_max", "exp_extract"])
+        self.assertFalse(getattr(task, "cleanup_warning", False))
+        self.assertEqual(warnings, [])
+
+    def test_collect_realm_box_exp_popup_autoclose_with_surplus_max_no_false_warning(self):
+        task = self.ScriptTask.__new__(self.ScriptTask)
+        task.device = types.SimpleNamespace(image="frame")
+        task.I_BOX_EXP_MAX = "box_exp_max"
+        task.I_EXP_EXTRACT = "exp_extract"
+        task.I_UI_REWARD = "ui_reward"
+        task.I_UI_CONFIRM = "ui_confirm"
+        task.I_UI_CANCEL = "ui_cancel"
+        task.I_UI_BACK_RED = "ui_back_red"
+        task.C_UI_REWARD = "c_ui_reward"
+        task.O_BOX_EXP = types.SimpleNamespace(ocr=lambda im: (0, 160000, 160000))
+        task.result_message = "ok"
+
+        step = {"n": 0}
+        times = iter([100.0, 100.5, 101.0, 102.0, 102.5, 106.0, 106.5])
+        clicks = []
+        task.screenshot = lambda: step.__setitem__("n", step["n"] + 1)
+        # Step 1: on realm with box_exp_max; Step 2: popup open with exp_extract;
+        # Step 3+: popup closed back to realm, box_exp_max STILL matches due to overflow EXP
+        task.appear = lambda t: (
+            t == "exp_extract" if step["n"] == 2 else t == "box_exp_max"
+        )
+        task.click = lambda t: clicks.append(t)
+        task.close_realm_box = lambda name, req: None
+        self.scr_mod.page_own_realm = types.SimpleNamespace(
+            recognizer=types.SimpleNamespace(evaluate=lambda _self: step["n"] != 2)
+        )
+        warnings = []
+        self.scr_mod.logger.warning = lambda msg, *a, **k: warnings.append(msg)
+
+        orig_monotonic = self.scr_mod.time.monotonic
+        try:
+            self.scr_mod.time.monotonic = lambda: next(times, 120.0)
+            task.collect_realm_box("经验盒", ("box_exp_max", "box_exp"), "exp_extract", exp_waste=True)
+        finally:
+            self.scr_mod.time.monotonic = orig_monotonic
+
+        self.assertEqual(clicks, ["box_exp_max", "exp_extract"])
+        self.assertFalse(getattr(task, "cleanup_warning", False))
+        self.assertEqual(warnings, [])
+
+    def test_collect_realm_box_closes_plant_tree_banner_before_opening_box(self):
+        task = self.ScriptTask.__new__(self.ScriptTask)
+        task.device = types.SimpleNamespace(image="frame")
+        task.I_BOX_AP = "box_ap"
+        task.I_AP_EXTRACT = "ap_extract"
+        task.I_UI_REWARD = "ui_reward"
+        task.I_UI_CONFIRM = "ui_confirm"
+        task.I_UI_CANCEL = "ui_cancel"
+        task.I_UI_BACK_RED = "ui_back_red"
+        task.I_PLANT_TREE_CLOSE = "plant_tree_close"
+        task.C_UI_REWARD = "c_ui_reward"
+
+        state = {"plant_open": True}
+        clicks = []
+        task.screenshot = lambda: None
+        task.appear = lambda t: state["plant_open"] and t == "plant_tree_close"
+        task.click = lambda t: (clicks.append(t), state.__setitem__("plant_open", False))
+        task.close_realm_box = lambda name, req: None
+        self.scr_mod.page_own_realm = types.SimpleNamespace(
+            recognizer=types.SimpleNamespace(evaluate=lambda _self: not state["plant_open"])
+        )
+
+        task.collect_realm_box("体力盒", ("box_ap",), "ap_extract")
+        self.assertEqual(clicks, ["plant_tree_close"])
+
 
 if __name__ == "__main__":
     unittest.main()

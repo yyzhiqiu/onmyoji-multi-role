@@ -519,13 +519,36 @@ class ScriptTask(GameUi, GeneralBattle, DemonEncounterAssets, SwitchSoul):
             self.defer_exploration('探索画面持续无进展', observed_count)
         raise GameStuckError('90 秒内未能核实逢魔探索画面，已停止点击')
 
+    def _claim_red_dharma(self, timeout: float = 15.0) -> bool:
+        """领取现世逢魔红达摩奖励；若点击后直接进入已领取态（I_DE_AWARD）则立即结束，避免 10 秒假超时。"""
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            self.screenshot()
+            if self.ui_reward_appear_click():
+                dismiss_deadline = min(deadline, time.monotonic() + 6.0)
+                time.sleep(0.5)
+                while time.monotonic() < dismiss_deadline:
+                    self.screenshot()
+                    if not self.appear(self.I_UI_REWARD, threshold=0.6):
+                        logger.info('已领取现世逢魔红达摩奖励')
+                        return True
+                    self.ui_reward_appear_click()
+                logger.info('现世逢魔红达摩领奖横幅已处理')
+                return True
+            if self.appear(self.I_DE_AWARD):
+                logger.info('已确认现世逢魔红达摩处于已领取状态')
+                return True
+            self.appear_then_click(self.I_DE_RED_DHARMA, interval=1.5)
+        logger.warning('现世逢魔红达摩奖励领取超时，继续检查后续灯笼')
+        return False
+
     def execute_lantern(self):
         self.explore_world()
         logger.info('已核实四次现世探索均已使用，开始处理奖励和灯笼事件')
         # 然后领取红色达摩
         self.screenshot()
         if not self.appear(self.I_DE_AWARD):
-            self.ui_get_reward(self.I_DE_RED_DHARMA)
+            self._claim_red_dharma(timeout=15.0)
         self.wait_until_appear(self.I_DE_AWARD, wait_time=15)
         # 然后到四个灯笼
         match_click = {

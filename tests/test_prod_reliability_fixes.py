@@ -266,6 +266,130 @@ class TestDemonEncounterQuizAndSettlement(unittest.TestCase):
             ans2 = mod.Answer()
             self.assertEqual(ans2.answer_one("购买永久勾玉卡需要多少勾玉", ["999", "666", "520"]), 2)
 
+    def test_claim_red_dharma_exits_cleanly_when_de_award_appears_without_reward_banner(self):
+        src = (ROOT / "tasks/DemonEncounter/script_task.py").read_text(encoding="utf-8")
+        start = src.index("    def _claim_red_dharma(")
+        end = src.index("\n    def execute_lantern(")
+        fn_src = "\n".join(line[4:] for line in src[start:end].splitlines())
+        logs = []
+        ns = {
+            "time": types.SimpleNamespace(monotonic=lambda: 100.0, sleep=lambda _s: None),
+            "logger": types.SimpleNamespace(
+                info=lambda msg, *a, **k: logs.append(("info", msg)),
+                warning=lambda msg, *a, **k: logs.append(("warn", msg)),
+            ),
+        }
+        exec(fn_src, ns)
+        claim = ns["_claim_red_dharma"]
+
+        # Simulate: click red dharma once -> I_DE_AWARD immediately appears without I_UI_REWARD
+        state = {"claimed": False, "clicks": []}
+        fake_self = types.SimpleNamespace(
+            I_DE_AWARD="de_award",
+            I_DE_RED_DHARMA="de_red_dharma",
+            I_UI_REWARD="ui_reward",
+            screenshot=lambda: None,
+            ui_reward_appear_click=lambda: False,
+            appear=lambda target, **kw: target == "de_award" and state["claimed"],
+            appear_then_click=lambda target, **kw: (
+                state["clicks"].append(target) or state.__setitem__("claimed", True) or True
+                if target == "de_red_dharma"
+                else False
+            ),
+        )
+        ok = claim(fake_self, timeout=15.0)
+        self.assertTrue(ok)
+        self.assertEqual(state["clicks"], ["de_red_dharma"])
+        self.assertEqual([lvl for lvl, _ in logs], ["info"])
+
+
+class TestCourtyardScrollReliability(unittest.TestCase):
+    def _load_scroll_helpers(self):
+        src = (ROOT / "tasks/GameUi/default_pages.py").read_text(encoding="utf-8")
+        start = src.index("def open_courtyard_scroll_entry(")
+        end = src.index("\ndef handle_login_page(")
+        ns = {
+            "GameUiAssets": types.SimpleNamespace(
+                I_MAIN_SCROLL_CLOSE=types.SimpleNamespace(name="scroll_close"),
+                I_MAIN_GOTO_GUILD=types.SimpleNamespace(name="guild", roi_front=(495, 590, 50, 22)),
+                I_MAIN_GOTO_TEAM=types.SimpleNamespace(name="team", roi_front=(395, 590, 38, 48)),
+                I_MAIN_GOTO_COLLECTION=types.SimpleNamespace(name="collection", roi_front=(70, 590, 36, 41)),
+                I_MAIN_GOTO_MALL=types.SimpleNamespace(name="mall", roi_front=(664, 661, 40, 18)),
+                I_MAIN_GOTO_TRAVEL=types.SimpleNamespace(name="travel", roi_front=(170, 590, 64, 61)),
+            )
+        }
+        exec(src[start:end], ns)
+        return ns
+
+    def test_open_team_opens_closed_scroll_and_waits_until_position_stabilizes(self):
+        ns = self._load_scroll_helpers()
+        assets = ns["GameUiAssets"]
+        # Simulate scroll sliding left across frames before stabilizing at x=395
+        positions = iter([(620, 590, 38, 48), (480, 590, 38, 48), (395, 590, 38, 48), (395, 590, 38, 48)])
+        state = {"open": False}
+        clicks = []
+
+        def screenshot():
+            if state["open"]:
+                try:
+                    assets.I_MAIN_GOTO_TEAM.roi_front = next(positions)
+                except StopIteration:
+                    pass
+
+        def appear(a):
+            return state["open"] and a is assets.I_MAIN_GOTO_TEAM
+
+        def appear_then_click(a, interval=0):
+            clicks.append(("scroll", a.name))
+            state["open"] = True
+            return True
+
+        task = types.SimpleNamespace(
+            appear=appear,
+            appear_then_click=appear_then_click,
+            screenshot=screenshot,
+            device=types.SimpleNamespace(click=lambda **kw: clicks.append(("click", kw["x"], kw["y"], kw["control_name"]))),
+        )
+        with patch("time.sleep"):
+            self.assertTrue(ns["open_team"](task))
+        self.assertEqual(clicks[0], ("scroll", "scroll_close"))
+        # Must click stabilized center (395 + 19 = 414), NOT sliding position 620+19
+        self.assertEqual(clicks[1], ("click", 414, 614, "打开庭院卷轴中的组队"))
+
+    def test_retry_open_guild_fires_only_after_cooldown_and_accepts_mall_sibling(self):
+        ns = self._load_scroll_helpers()
+        assets = ns["GameUiAssets"]
+        clicks = []
+        now = {"t": 100.0}
+        task = types.SimpleNamespace(
+            appear=lambda a: a in (assets.I_MAIN_GOTO_GUILD, assets.I_MAIN_GOTO_MALL),
+            appear_then_click=lambda a, interval=0: False,
+            screenshot=lambda: None,
+            device=types.SimpleNamespace(click=lambda **kw: clicks.append(kw["control_name"])),
+        )
+        with patch("time.sleep"), patch("time.monotonic", side_effect=lambda: now["t"]):
+            self.assertTrue(ns["open_guild"](task))
+            self.assertEqual(clicks, ["打开庭院卷轴中的阴阳寮"])
+
+            # At +5s: still within cooldown -> must NOT re-click during normal scene load
+            now["t"] = 105.0
+            self.assertFalse(ns["retry_open_guild_if_stalled"](task))
+            self.assertEqual(len(clicks), 1)
+
+            # At +15s: still stuck on courtyard -> re-clicks once and resets cooldown
+            now["t"] = 115.0
+            self.assertTrue(ns["retry_open_guild_if_stalled"](task))
+            self.assertEqual(clicks, ["打开庭院卷轴中的阴阳寮", "重试打开庭院卷轴中的阴阳寮"])
+
+            now["t"] = 120.0
+            self.assertFalse(ns["retry_open_guild_if_stalled"](task))
+
+    def test_default_pages_wires_open_team_and_while_waiting_retries(self):
+        src = (ROOT / "tasks/GameUi/default_pages.py").read_text(encoding="utf-8")
+        self.assertIn('page_main.connect(page_team, open_team, key="page_main->page_team"', src)
+        self.assertIn("while_waiting=retry_open_guild_if_stalled", src)
+        self.assertIn("while_waiting=retry_open_team_if_stalled", src)
+
 
 if __name__ == "__main__":
     unittest.main()

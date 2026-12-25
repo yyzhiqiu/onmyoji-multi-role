@@ -117,9 +117,15 @@ def open_courtyard_scroll_entry(task, target, label: str, sibling_checks=()) -> 
             return False
         return True
 
+    def target_center():
+        x, y, w, h = target.roi_front
+        return x + w // 2, y + h // 2
+
+    opened_now = False
     if not toolbar_open():
         if not task.appear_then_click(GameUiAssets.I_MAIN_SCROLL_CLOSE, interval=8):
             return False
+        opened_now = True
         # 展开动画期间仍可能匹配到旧的收起图标。再次点击会把刚打开的卷轴合上。
         end = time.monotonic() + 11
         while time.monotonic() < end:
@@ -128,13 +134,55 @@ def open_courtyard_scroll_entry(task, target, label: str, sibling_checks=()) -> 
                 break
         else:
             return False
-    time.sleep(0.8)
+    time.sleep(1.0 if opened_now else 0.8)
     task.screenshot()
     if not toolbar_open():
         return False
+    cx, cy = target_center()
+    if opened_now:
+        # 软渲染环境下卷轴展开可能仍在滑动，确认按钮位置稳定后再点击，避免点击落空。
+        for _ in range(3):
+            time.sleep(0.35)
+            task.screenshot()
+            if not toolbar_open():
+                return False
+            nx, ny = target_center()
+            if abs(nx - cx) <= 6 and abs(ny - cy) <= 6:
+                cx, cy = nx, ny
+                break
+            cx, cy = nx, ny
+    task.device.click(x=cx, y=cy, control_name=label)
+    try:
+        task._courtyard_scroll_retry_at = time.monotonic() + 14.0
+    except Exception:
+        pass
+    return True
+
+
+def retry_courtyard_scroll_entry_if_stalled(task, target, label: str, sibling_checks=()) -> bool:
+    """导航等待期间若 14 秒后仍停留在已展开的庭院卷轴，补点一次目标入口，避免 35 秒干等超时。"""
+    import time
+
+    if time.monotonic() < getattr(task, '_courtyard_scroll_retry_at', 0.0):
+        return False
+    if not task.appear(target):
+        return False
+    if sibling_checks and not any(task.appear(s) for s in sibling_checks):
+        return False
     x, y, w, h = target.roi_front
     task.device.click(x=x + w // 2, y=y + h // 2, control_name=label)
+    try:
+        task._courtyard_scroll_retry_at = time.monotonic() + 14.0
+    except Exception:
+        pass
     return True
+
+
+_GUILD_SCROLL_SIBLINGS = (
+    GameUiAssets.I_MAIN_GOTO_TEAM,
+    GameUiAssets.I_MAIN_GOTO_COLLECTION,
+    GameUiAssets.I_MAIN_GOTO_MALL,
+)
 
 
 def open_guild(task) -> bool:
@@ -142,7 +190,32 @@ def open_guild(task) -> bool:
         task,
         GameUiAssets.I_MAIN_GOTO_GUILD,
         '打开庭院卷轴中的阴阳寮',
-        (GameUiAssets.I_MAIN_GOTO_TEAM, GameUiAssets.I_MAIN_GOTO_COLLECTION),
+        _GUILD_SCROLL_SIBLINGS,
+    )
+
+
+def retry_open_guild_if_stalled(task) -> bool:
+    return retry_courtyard_scroll_entry_if_stalled(
+        task,
+        GameUiAssets.I_MAIN_GOTO_GUILD,
+        '重试打开庭院卷轴中的阴阳寮',
+        _GUILD_SCROLL_SIBLINGS,
+    )
+
+
+def open_team(task) -> bool:
+    return open_courtyard_scroll_entry(
+        task,
+        GameUiAssets.I_MAIN_GOTO_TEAM,
+        '打开庭院卷轴中的组队',
+    )
+
+
+def retry_open_team_if_stalled(task) -> bool:
+    return retry_courtyard_scroll_entry_if_stalled(
+        task,
+        GameUiAssets.I_MAIN_GOTO_TEAM,
+        '重试打开庭院卷轴中的组队',
     )
 
 
@@ -248,7 +321,8 @@ page_main.connect(page_mall_recommend, open_mall, key="page_main->page_mall_reco
 page_guild = Page(GameUiAssets.I_CHECK_GUILD, category="global")
 page_guild.add_enter_success_hooks(KekkaiUtilizeAssets.I_PLANT_TREE_CLOSE)
 page_guild.connect(page_main, GlobalGameAssets.I_UI_BACK_YELLOW, key="page_guild->page_main", arrival_timeout=35.0)
-page_main.connect(page_guild, open_guild, key="page_main->page_guild", arrival_timeout=35.0)
+page_main.connect(page_guild, open_guild, key="page_main->page_guild", arrival_timeout=35.0,
+                  while_waiting=retry_open_guild_if_stalled)
 
 # 自己的结界、自己的育成页，以及好友的结界共用部分图标。各自用独立标志确认。
 my_foster_title = RuleImage(roi_front=(1068,48,30,100), roi_back=(1053,20,61,145),
@@ -324,7 +398,8 @@ page_team = Page(GameUiAssets.I_CHECK_TEAM, category="global")
 page_team.add_enter_failure_hooks(conditional_action(condition=page_main_or_courtyard,
                                                      action=RestartAssets.C_LOGIN_SCROLL_CLOSE_AREA))
 page_team.connect(page_main, GlobalGameAssets.I_UI_BACK_YELLOW, key="page_team->page_main")
-page_main.connect(page_team, GameUiAssets.I_MAIN_GOTO_TEAM, key="page_main->page_team")
+page_main.connect(page_team, open_team, key="page_main->page_team", arrival_timeout=35.0,
+                  while_waiting=retry_open_team_if_stalled)
 
 page_collection = Page(GameUiAssets.I_CHECK_COLLECTION, category="global")
 page_collection.add_enter_success_hooks(GlobalGameAssets.I_UI_CANCEL_SAMLL)

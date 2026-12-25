@@ -976,6 +976,10 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
         panel_seen = False
         requested = False
         confirmed = False
+        extract_clicked_at = 0.0
+        reclick_extract_done = False
+        exp_initial_current = None
+        realm_settle_since = None
         outcome = '未确认领取'
         while time.monotonic() < deadline:
             self.screenshot()
@@ -996,7 +1000,28 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
 
             if open_attempts and self.appear(extract):
                 panel_seen = True
+                realm_settle_since = None
                 if requested:
+                    if exp_waste is not None:
+                        values = self.O_BOX_EXP.ocr(self.device.image)
+                        if isinstance(values, (list, tuple)) and len(values) == 3:
+                            current, remaining, maximum = values
+                            if (current, remaining, maximum) != (0, 0, 0):
+                                if exp_initial_current is not None and current > exp_initial_current:
+                                    outcome = '已提取经验'
+                                    break
+                                if current == maximum and remaining == 0:
+                                    outcome = '达到今日上限'
+                                    break
+                    if (
+                        not reclick_extract_done
+                        and not confirmed
+                        and extract_clicked_at > 0
+                        and now - extract_clicked_at >= 6.0
+                    ):
+                        self.click(extract)
+                        reclick_extract_done = True
+                        extract_clicked_at = now
                     continue
                 if exp_waste is not None:
                     values = self.O_BOX_EXP.ocr(self.device.image)
@@ -1008,24 +1033,67 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
                     if current == maximum and remaining == 0:
                         outcome = '达到今日上限'
                         break
+                    exp_initial_current = current
                 self.click(extract)
                 requested = True
+                extract_clicked_at = now
                 continue
 
             if self.appear(self.I_UI_BACK_RED):
                 if open_attempts:
                     panel_seen = True
+                    realm_settle_since = None
                 elif stray_closes < 2 and now >= stray_close_at:
                     logger.info(f'{name}前发现未关闭的结界弹窗，先关闭返回结界')
                     self.click(self.I_UI_BACK_RED)
                     stray_closes += 1
                     stray_close_at = now + 5
                 continue
+            if not open_attempts:
+                plant_close = getattr(self, 'I_PLANT_TREE_CLOSE', None)
+                if plant_close is not None and stray_closes < 2 and now >= stray_close_at and self.appear(plant_close):
+                    logger.info(f'{name}前发现种树活动弹窗，先关闭返回结界')
+                    self.click(plant_close)
+                    stray_closes += 1
+                    stray_close_at = now + 5
+                    continue
+                back_blue = getattr(self, 'I_UI_BACK_BLUE', None)
+                if (
+                    back_blue is not None
+                    and stray_closes < 2
+                    and now >= stray_close_at
+                    and page_own_growth.recognizer.evaluate(self)
+                    and self.appear(back_blue)
+                ):
+                    logger.info(f'{name}前仍在式神育成页，点击返回结界')
+                    self.click(back_blue)
+                    stray_closes += 1
+                    stray_close_at = now + 5
+                    continue
             if not page_own_realm.recognizer.evaluate(self):
                 continue
             if panel_seen:
-                if requested and exp_waste is not None and not self.appear(self.I_BOX_EXP_MAX):
-                    outcome = '已提取经验'
+                if not requested:
+                    break
+                if exp_waste is not None:
+                    if not self.appear(self.I_BOX_EXP_MAX):
+                        outcome = '已提取经验'
+                        break
+                    if realm_settle_since is None:
+                        realm_settle_since = now
+                        continue
+                    if now - realm_settle_since < 3.0:
+                        continue
+                    outcome = '已确认提取经验（弹窗已关闭）' if confirmed else '已执行提取（弹窗已关闭，盒内可能仍有余量）'
+                    break
+                if not any(self.appear(m) for m in icons):
+                    outcome = '已提取体力'
+                    break
+                if realm_settle_since is None:
+                    realm_settle_since = now
+                    continue
+                if now - realm_settle_since < 3.0:
+                    continue
                 break
             if now < next_open:
                 continue
