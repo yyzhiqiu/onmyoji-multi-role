@@ -19,7 +19,7 @@ from module.atom.image import RuleImage
 from module.atom.list import RuleList
 from module.atom.ocr import RuleOcr
 from module.base.timer import Timer
-from module.exception import GamePageUnknownError, GameNotRunningError
+from module.exception import CRITICAL_TASK_EXCEPTIONS, GamePageUnknownError, GameNotRunningError
 from module.logger import logger
 from tasks.ActivityShikigami.assets import ActivityShikigamiAssets
 from tasks.GameUi.action import ActionSequence, ConditionalAction
@@ -33,6 +33,12 @@ from tasks.SixRealms.assets import SixRealmsAssets
 from tasks.base_task import BaseTask
 
 
+def _close_optional_expansion_modal(ui) -> bool:
+    """全局未知页关闭器：安全取消可选扩展包下载弹窗（勾选 30 天内不再提醒 + 点取消）。"""
+    dismiss = getattr(ui, "_dismiss_optional_expansion_modal", None)
+    return bool(dismiss()) if callable(dismiss) else False
+
+
 class GameUi(BaseTask, GameUiAssets):
     """页面识别、导航与未知页恢复的统一入口。"""
 
@@ -40,6 +46,7 @@ class GameUi(BaseTask, GameUiAssets):
 
     # 全局未知页关闭动作，所有任务共享。
     DEFAULT_UNKNOWN_CLOSERS = [
+        _close_optional_expansion_modal,
         GlobalGameAssets.I_UI_BACK_RED,
         GlobalGameAssets.I_CHAT_CLOSE_BUTTON,
         ActivityShikigamiAssets.I_SKIP_BUTTON,
@@ -703,6 +710,50 @@ class GameUi(BaseTask, GameUiAssets):
                 existed.add(page.key)
 
         return GameUi._detect_pages(self, pages, skip_first_screenshot=True)
+
+    def _dismiss_optional_expansion_modal(self, *, words=None) -> bool:
+        """安全关闭可选资源扩展包下载弹窗（如「式神音频」「万华卡集」）。
+
+        检测到「30天内不再提醒」时勾选一次，并严格点击左侧「取消」，绝不误点「下载」。
+        """
+        from tasks.GameUi.expansion_modal import parse_expansion_download_modal
+
+        if words is None:
+            from module.ocr.vision_ocr import prepare_bgr_crop
+
+            image = getattr(getattr(self, "device", None), "image", None)
+            bgr = prepare_bgr_crop(image, color="rgb")
+            if bgr is None:
+                return False
+            try:
+                from module.ocr.models import get_ocr_model
+
+                words = get_ocr_model().detect_and_ocr(bgr)
+            except CRITICAL_TASK_EXCEPTIONS:
+                raise
+            except Exception as exc:
+                logger.warning(f"Expansion modal OCR check failed: {exc}")
+                return False
+
+        modal = parse_expansion_download_modal(words)
+        if modal is None:
+            return False
+
+        label = modal.title or "扩展包下载"
+        if modal.suppress_checkbox_point is not None:
+            now = time.monotonic()
+            last_ts = float(getattr(self, "_last_expansion_suppress_ts", 0.0) or 0.0)
+            if now - last_ts > 10.0:
+                self._last_expansion_suppress_ts = now
+                sx, sy = modal.suppress_checkbox_point
+                logger.info(f"Expansion modal [{label}]: ticking 30-day suppress at ({sx}, {sy})")
+                self.device.click(x=sx, y=sy, control_name="EXPANSION_MODAL_SUPPRESS_30D")
+                time.sleep(0.35)
+
+        cx, cy = modal.cancel_point
+        logger.info(f"Expansion modal [{label}]: clicking 取消 at ({cx}, {cy})")
+        self.device.click(x=cx, y=cy, control_name="EXPANSION_MODAL_CANCEL")
+        return True
 
     def close_unknown_pages(self, skip_first_screenshot: bool = True) -> bool:
         """尝试关闭未知页面。

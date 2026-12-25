@@ -85,18 +85,20 @@ class Charisma(FriendshipPoints):
     def _tap_point(self, x: int, y: int, name: str = 'CHARISMA_TAP') -> None:
         self.device.click(x=x, y=y, control_name=name)
 
-    def _ocr_texts(self, roi=None) -> list[str]:
+    def _ocr_words(self, roi=None) -> list:
         crop = prepare_bgr_crop(self.device.image, roi=roi, color='rgb')
         if crop is None:
             return []
         try:
-            words = get_ocr_model().detect_and_ocr(crop) or []
+            return list(get_ocr_model().detect_and_ocr(crop) or [])
         except CRITICAL_TASK_EXCEPTIONS:
             raise
         except Exception as exc:
             logger.warning(f'Charisma OCR failed for roi={roi}: {exc}')
             return []
-        return [str(getattr(w, 'ocr_text', '') or '') for w in words if getattr(w, 'ocr_text', '')]
+
+    def _ocr_texts(self, roi=None) -> list[str]:
+        return [str(getattr(w, 'ocr_text', '') or '') for w in self._ocr_words(roi) if getattr(w, 'ocr_text', '')]
 
     def _read_charisma_balance(self, money_ocr) -> int | None:
         if money_ocr is None:
@@ -130,7 +132,12 @@ class Charisma(FriendshipPoints):
             if self.appear(self.I_CH_LINEUP_HELPER):
                 # Already back on 式神录
                 return
-            texts = self._ocr_texts()
+            words = self._ocr_words()
+            dismiss = getattr(self, '_dismiss_optional_expansion_modal', None)
+            if callable(dismiss) and dismiss(words=words):
+                time.sleep(1.0)
+                continue
+            texts = [str(getattr(w, 'ocr_text', '') or '') for w in words if getattr(w, 'ocr_text', '')]
             if is_reward_popup(texts):
                 self._tap_point(*_PT_REWARD_DISMISS, name='CHARISMA_REWARD_DISMISS')
                 time.sleep(0.8)
@@ -168,7 +175,12 @@ class Charisma(FriendshipPoints):
             in_helper = False
             while time.monotonic() < enter_deadline:
                 self.screenshot()
-                texts = self._ocr_texts()
+                words = self._ocr_words()
+                dismiss = getattr(self, '_dismiss_optional_expansion_modal', None)
+                if callable(dismiss) and dismiss(words=words):
+                    time.sleep(1.0)
+                    continue
+                texts = [str(getattr(w, 'ocr_text', '') or '') for w in words if getattr(w, 'ocr_text', '')]
                 if is_tutorial_overlay(texts):
                     self._tap_point(*_PT_TUTORIAL_DISMISS, name='CHARISMA_TUTORIAL_DISMISS')
                     time.sleep(1.0)

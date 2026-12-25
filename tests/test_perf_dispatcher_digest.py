@@ -765,6 +765,155 @@ class TestProductionBugFixes(unittest.TestCase):
                 self.assertEqual(tt.tt_earn_money(), "skipped")
             self.assertEqual(len(clicks), 3)
 
+    def test_global_expansion_download_modal_parser_and_navigator_wiring(self):
+        em_mod = load_module_from_path(
+            "tasks.GameUi.expansion_modal",
+            REPO_ROOT / "tasks" / "GameUi" / "expansion_modal.py",
+        )
+        parse_expansion_download_modal = em_mod.parse_expansion_download_modal
+
+        def _box_word(text: str, x1: float, y1: float, x2: float, y2: float, score: float = 0.96):
+            return types.SimpleNamespace(
+                ocr_text=text,
+                score=score,
+                box=[[x1, y1], [x2, y1], [x2, y2], [x1, y2]],
+            )
+
+        # 1) Exact live 「式神音频」扩展包下载 geometry (1280x720)
+        audio_words = [
+            _box_word("「式神音频」扩展包下载", 530, 175, 820, 205),
+            _box_word("下载2135MB资源后可体验所有式神的音频资源，支持后台下载，是否下载？", 385, 260, 895, 325),
+            _box_word("30天内不再提醒，可在设置界面进行下载", 474, 409, 875, 427),
+            _box_word("取消", 455, 495, 515, 523),
+            _box_word("下载", 763, 495, 823, 523),
+        ]
+        parsed = parse_expansion_download_modal(audio_words)
+        self.assertIsNotNone(parsed)
+        self.assertEqual(parsed.cancel_point, (485, 509))
+        self.assertEqual(parsed.suppress_checkbox_point, (434, 418))
+        self.assertEqual(parsed.title, "「式神音频」扩展包下载")
+
+        # 2) Leading circle glyph included in OCR text aims inside left edge of box
+        glyph_words = [
+            _box_word("「式神音频」扩展包下载", 530, 175, 820, 205),
+            _box_word("○30天内不再提醒，可在设置界面进行下载", 416, 404, 875, 432),
+            _box_word("取消", 455, 495, 515, 523),
+        ]
+        parsed_glyph = parse_expansion_download_modal(glyph_words)
+        self.assertIsNotNone(parsed_glyph)
+        self.assertEqual(parsed_glyph.suppress_checkbox_point, (432, 418))
+
+        # 3) Variant without 30-day checkbox still locates 取消 cleanly
+        wanhua_words = [
+            _box_word("下载万华卡集资源，是否下载？", 410, 270, 860, 320),
+            _box_word("取消", 455, 455, 515, 481),
+            _box_word("下载", 760, 455, 820, 481),
+        ]
+        parsed_wanhua = parse_expansion_download_modal(wanhua_words)
+        self.assertIsNotNone(parsed_wanhua)
+        self.assertEqual(parsed_wanhua.cancel_point, (485, 468))
+        self.assertIsNone(parsed_wanhua.suppress_checkbox_point)
+
+        # 4) Never clicks right-half 下载 button or non-expansion dialogs
+        self.assertIsNone(parse_expansion_download_modal([
+            _box_word("「式神音频」扩展包下载", 530, 175, 820, 205),
+            _box_word("下载", 763, 495, 823, 523),
+        ]))
+        self.assertIsNone(parse_expansion_download_modal([
+            _box_word("式神录", 90, 20, 200, 60),
+            _box_word("取消", 455, 495, 515, 523),
+        ]))
+
+        # 5) GameUi wires _close_optional_expansion_modal at DEFAULT_UNKNOWN_CLOSERS[0]
+        #    and ticks 30-day suppress only once per 10s window before clicking 取消
+        stubs = {
+            "module": _stub_mod("module", __path__=[str(REPO_ROOT / "module")]),
+            "module.base": _stub_mod("module.base", __path__=[]),
+            "module.base.decorator": _stub_mod("module.base.decorator", run_once=lambda fn: fn),
+            "module.base.timer": _stub_mod("module.base.timer", Timer=object),
+            "module.atom": _stub_mod("module.atom", __path__=[]),
+            "module.atom.click": _stub_mod("module.atom.click", RuleClick=type("RC", (), {})),
+            "module.atom.gif": _stub_mod("module.atom.gif", RuleGif=type("RG", (), {})),
+            "module.atom.image": _stub_mod("module.atom.image", RuleImage=type("RI", (), {})),
+            "module.atom.list": _stub_mod("module.atom.list", RuleList=type("RL", (), {})),
+            "module.atom.ocr": _stub_mod("module.atom.ocr", RuleOcr=type("RO", (), {})),
+            "module.logger": _stub_mod("module.logger", logger=_logger_stub()),
+            "module.ocr": _stub_mod("module.ocr", __path__=[str(REPO_ROOT / "module" / "ocr")]),
+            "module.ocr.models": _stub_mod(
+                "module.ocr.models",
+                get_ocr_model=lambda: types.SimpleNamespace(detect_and_ocr=lambda bgr: audio_words),
+            ),
+            "tasks": _stub_mod("tasks", __path__=[str(REPO_ROOT / "tasks")]),
+            "tasks.base_task": _stub_mod("tasks.base_task", BaseTask=type("BaseTask", (), {})),
+            "tasks.Exploration": _stub_mod("tasks.Exploration", __path__=[]),
+            "tasks.Exploration.assets": _stub_mod("tasks.Exploration.assets", ExplorationAssets=type("EA", (), {"I_E_EXIT_CONFIRM": "e"})),
+            "tasks.GlobalGame": _stub_mod("tasks.GlobalGame", __path__=[]),
+            "tasks.GlobalGame.assets": _stub_mod(
+                "tasks.GlobalGame.assets",
+                GlobalGameAssets=type(
+                    "GGA",
+                    (),
+                    {
+                        "I_UI_BACK_RED": "r",
+                        "I_CHAT_CLOSE_BUTTON": "c",
+                        "I_UI_CONFIRM_SAMLL": "cs",
+                        "I_UI_CONFIRM": "cf",
+                        "I_UI_BACK_YELLOW": "y",
+                        "I_UI_BACK_BLUE": "b",
+                        "I_UI_BACK_CIRCLE": "ci",
+                    },
+                ),
+            ),
+            "tasks.ActivityShikigami": _stub_mod("tasks.ActivityShikigami", __path__=[]),
+            "tasks.ActivityShikigami.assets": _stub_mod("tasks.ActivityShikigami.assets", ActivityShikigamiAssets=type("ASA", (), {"I_SKIP_BUTTON": "s"})),
+            "tasks.SixRealms": _stub_mod("tasks.SixRealms", __path__=[]),
+            "tasks.SixRealms.assets": _stub_mod("tasks.SixRealms.assets", SixRealmsAssets=type("SRA", (), {"I_EXIT_SIXREALMS": "sr"})),
+            "tasks.GameUi": _stub_mod("tasks.GameUi", __path__=[str(REPO_ROOT / "tasks" / "GameUi")]),
+            "tasks.GameUi.action": _stub_mod("tasks.GameUi.action", ActionSequence=type("AS", (), {}), ConditionalAction=type("CA", (), {})),
+            "tasks.GameUi.assets": _stub_mod("tasks.GameUi.assets", GameUiAssets=type("GUA", (), {"I_BACK_DAILY": "d"})),
+            "tasks.GameUi.common": _stub_mod("tasks.GameUi.common", infer_tasks_category_from_parts=lambda *a, **k: "global", infer_tasks_category_from_path=lambda *a, **k: "global"),
+            "tasks.GameUi.matcher": _stub_mod("tasks.GameUi.matcher", collect_rule_images=lambda *a: []),
+            "tasks.GameUi.page_definition": _stub_mod("tasks.GameUi.page_definition", Page=type("Page", (), {}), Transition=type("Transition", (), {}), sort_pages_by_priority=lambda x: x),
+            "tasks.GameUi.registry": _stub_mod("tasks.GameUi.registry", PageRegistry=type("PR", (), {})),
+            "tasks.GameUi.session": _stub_mod("tasks.GameUi.session", NavigatorSession=type("NS", (), {})),
+        }
+        with isolated_modules(stubs):
+            load_module_from_path("module.exception", REPO_ROOT / "module" / "exception.py")
+            nav = load_module_from_path("tasks.GameUi.navigator", REPO_ROOT / "tasks" / "GameUi" / "navigator.py")
+            self.assertIs(nav.GameUi.DEFAULT_UNKNOWN_CLOSERS[0], nav._close_optional_expansion_modal)
+
+            ui = nav.GameUi.__new__(nav.GameUi)
+            ui._unknown_checks_done = set()
+            ui.navigator = types.SimpleNamespace(local_unknown_closers=[], unknown_close_history=[])
+            ui.maybe_screenshot = lambda *a, **k: None
+            ui._record_unknown_close_event = lambda ev: ui.navigator.unknown_close_history.append(ev)
+            clicks = []
+            ui.device = types.SimpleNamespace(
+                is_desktop=False,
+                image=_GridImage(),
+                click=lambda x=0, y=0, control_name=None: clicks.append((x, y, control_name)),
+            )
+
+            now = {"t": 100.0}
+            with patch.object(nav.time, "monotonic", side_effect=lambda: now["t"]), patch.object(nav.time, "sleep"):
+                self.assertTrue(ui.close_unknown_pages(skip_first_screenshot=False))
+                # Immediate retry within 10s must NOT untick 30-day suppress
+                now["t"] = 102.0
+                self.assertTrue(ui.close_unknown_pages(skip_first_screenshot=False))
+
+            self.assertEqual(
+                clicks,
+                [
+                    (434, 418, "EXPANSION_MODAL_SUPPRESS_30D"),
+                    (485, 509, "EXPANSION_MODAL_CANCEL"),
+                    (485, 509, "EXPANSION_MODAL_CANCEL"),
+                ],
+            )
+            self.assertEqual(
+                ui.navigator.unknown_close_history,
+                ["_close_optional_expansion_modal", "_close_optional_expansion_modal"],
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

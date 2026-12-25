@@ -275,10 +275,18 @@ page_town_settings_hint.connect(page_main, town_settings_continue, key="page_tow
 # 庭院区域页面。
 page_main_or_courtyard = any_of(GameUiAssets.I_CHECK_MAIN, courtyard_controls)
 
+def _dismiss_expansion_modal_hook(ui) -> bool:
+    dismiss = getattr(ui, "_dismiss_optional_expansion_modal", None)
+    return bool(dismiss()) if callable(dismiss) else False
+
+
 page_shikigami_records = Page(GameUiAssets.I_CHECK_RECORDS, category="global")
 page_shikigami_records.add_enter_failure_hooks(conditional_action(condition=page_main_or_courtyard,
                                                                   action=RestartAssets.C_LOGIN_SCROLL_CLOSE_AREA))
-page_shikigami_records.add_enter_success_hooks(GlobalGameAssets.I_UI_CANCEL_SAMLL)
+page_shikigami_records.add_enter_success_hooks(
+    _dismiss_expansion_modal_hook,
+    GlobalGameAssets.I_UI_CANCEL_SAMLL,
+)
 page_shikigami_records.connect(page_main, GlobalGameAssets.I_UI_BACK_YELLOW, key="page_shikigami_records->page_main")
 page_main.connect(page_shikigami_records, GameUiAssets.I_MAIN_GOTO_SHIKIGAMI_RECORDS, key="page_main->page_shikigami_records")
 
