@@ -23,7 +23,6 @@ export const RV_FALLBACK_I18N = {
   earn_money_help: "每周前往珍旅居→唤妖借处替换/借出一名式神，自动领取 500 樱灯饰（本周已领会自动跳过奖励等待）",
   store_sign: "礼包屋每日免费礼包",
   store_sign_help: "前往商店→礼包屋→日常页签领取免费「每日礼包」（已整合进「结界蹭卡」每日顺手领，如已开启蹭卡可无需重复启用本任务）",
-  guild_wish: "寮祈愿（已废弃）",
   random_six_star_soul: "随机六星御魂",
   white_daruma: "奉为达摩",
   merit_gift_box: "功勋礼包",
@@ -126,8 +125,6 @@ export const LOG_TASK_ZH = {
   FallenSun: "日轮之陨",
   EternitySea: "永生之海",
   Exploration: "探索",
-  TalismanPass: "花合战",
-  Pets: "小猫咪",
   GuildBanquet: "寮宴会",
   Secret: "秘闻副本",
   EvoZone: "觉醒副本",
@@ -136,7 +133,6 @@ export const LOG_TASK_ZH = {
   Nian: "年兽",
   RichMan: "每周商店",
   WeeklyTrifles: "每周白嫖与摸鱼",
-  MysteryShop: "神秘商店",
   ActivityShikigami: "活动爬塔",
 };
 

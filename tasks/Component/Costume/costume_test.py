@@ -8,11 +8,10 @@ from tasks.GameUi.assets import GameUiAssets
 from tasks.GameUi.game_ui import GameUi
 from tasks.Component.GeneralBattle.general_battle import GeneralBattle
 from tasks.Component.SwitchSoul.switch_soul import SwitchSoul
-from tasks.Pets.assets import PetsAssets
 from tasks.base_task import BaseTask
 from module.logger import logger
 
-class ScriptTask(GeneralBattle, GameUi, SwitchSoul, PetsAssets, ):
+class ScriptTask(GeneralBattle, GameUi, SwitchSoul, ):
 
     def run(self):
         # 町中测试
@@ -24,9 +23,6 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, PetsAssets, ):
         # 召唤测试
         self.ui_click(self.I_MAIN_GOTO_SUMMON, self.I_CHECK_SUMMON)
         self.ui_click(self.I_SUMMON_GOTO_MAIN, self.I_CHECK_MAIN)
-        # 宠物屋测试
-        self.ui_click(self.I_PET_HOUSE, self.I_PET_CLAW)
-        self.ui_click(self.I_PET_EXIT, self.I_CHECK_MAIN)
         logger.info('Test Success')
 
 

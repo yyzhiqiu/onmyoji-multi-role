@@ -26,9 +26,6 @@ export const CORE_TASKS = Object.freeze([
   "DemonEncounter",
   "Delegation",
   "Hunt",
-  "RealmRaid",
-  "RyouToppa",
-  "DailyTrifles",
 ]);
 
 const CORE_TASK_RANK = new Map(CORE_TASKS.map((t, i) => [t, i]));
@@ -50,13 +47,6 @@ export const GROUP_ORDER = Object.freeze({
 });
 
 export const FOLDED_FIELD_RULES = Object.freeze({
-  DailyTrifles: {
-    trifles_config: {
-      primary: ["store_sign", "buy_sushi_count", "one_summon", "summon_type"],
-      folded: ["guild_wish", "friend_love", "luck_msg", "draw_mystery_pattern"],
-      foldLabel: "旧版 / 已淘汰开关（庭院事务已覆盖）",
-    },
-  },
   KekkaiUtilize: {
     utilize_config: {
       primary: [

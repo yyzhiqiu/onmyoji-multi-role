@@ -62,25 +62,19 @@ describe("core/task-layout", () => {
     assert.equal(stable[2].enabled, true);
   });
 
-  it("folds deprecated DailyTrifles switches and KekkaiUtilize harvest details cleanly", () => {
+  it("folds KekkaiUtilize harvest details cleanly while leaving non-folded groups untouched", () => {
     const dtFields = [
-      { name: "one_summon", type: "boolean", value: false },
-      { name: "guild_wish", type: "boolean", value: false },
-      { name: "friend_love", type: "boolean", value: true },
-      { name: "luck_msg", type: "boolean", value: false },
       { name: "store_sign", type: "boolean", value: true },
       { name: "buy_sushi_count", type: "integer", value: -1 },
+      { name: "one_summon", type: "boolean", value: false },
     ];
     const dtPart = partitionGroupFields("DailyTrifles", "trifles_config", dtFields);
     assert.deepEqual(
       dtPart.primaryFields.map((f) => f.name),
       ["store_sign", "buy_sushi_count", "one_summon"],
     );
-    assert.deepEqual(
-      dtPart.foldedFields.map((f) => f.name),
-      ["guild_wish", "friend_love", "luck_msg"],
-    );
-    assert.equal(dtPart.foldedActiveCount, 1);
+    assert.deepEqual(dtPart.foldedFields, []);
+    assert.equal(dtPart.foldedActiveCount, 0);
 
     const kuFields = [
       { name: "utilize_rule", type: "enum", value: "default" },
@@ -101,11 +95,11 @@ describe("core/task-layout", () => {
     assert.equal(kuPart.foldedActiveCount, 2);
   });
 
-  it("streamlines the catalog all-view into core quick list and collapsed more-categories", () => {
+  it("streamlines the catalog all-view into universal reliable core recommendations and collapsed categories", () => {
     const menu = {
-      "Daily Task": ["DailyTrifles", "AreaBoss", "Pets", "AutoCheckinBigGod"],
-      Guild: ["KekkaiUtilize", "KekkaiActivation", "Hunt"],
-      "Weekly Task": ["RichMan", "WeeklyTrifles", "MysteryShop"],
+      "Daily Task": ["DailyTrifles", "AreaBoss", "GoldYoukai", "SoulsTidy"],
+      Guild: ["KekkaiUtilize", "KekkaiActivation", "RealmRaid", "Hunt"],
+      "Weekly Task": ["RichMan", "WeeklyTrifles", "Duel"],
     };
     const tasks = {
       KekkaiUtilize: { has_scheduler: true, enable: true },
@@ -114,25 +108,35 @@ describe("core/task-layout", () => {
       WeeklyTrifles: { has_scheduler: true, enable: false },
       DailyTrifles: { has_scheduler: true, enable: false },
       KekkaiActivation: { has_scheduler: true, enable: false },
+      RealmRaid: { has_scheduler: true, enable: false },
       Hunt: { has_scheduler: true, enable: false },
-      Pets: { has_scheduler: true, enable: false },
-      AutoCheckinBigGod: { has_scheduler: true, enable: false },
-      MysteryShop: { has_scheduler: true, enable: false },
+      GoldYoukai: { has_scheduler: true, enable: false },
+      SoulsTidy: { has_scheduler: true, enable: false },
+      Duel: { has_scheduler: true, enable: false },
     };
 
     const res = partitionCatalogAllView(menu, tasks);
+    // Only universal rock-solid tasks (not RealmRaid, DailyTrifles, Duel) appear in coreQuick
     assert.deepEqual(res.coreQuick, [
       "KekkaiActivation",
       "RichMan",
       "WeeklyTrifles",
       "Hunt",
-      "DailyTrifles",
     ]);
-    assert.equal(res.moreCount, 3);
+    assert.equal(res.moreCount, 5);
     assert.deepEqual(
       res.moreCategories.map((c) => c.cat),
-      ["Daily Task", "Weekly Task"],
+      ["Daily Task", "Guild", "Weekly Task"],
     );
-    assert.ok(CORE_TASKS.includes("RichMan"));
+    assert.deepEqual(CORE_TASKS, [
+      "KekkaiUtilize",
+      "KekkaiActivation",
+      "RichMan",
+      "WeeklyTrifles",
+      "AreaBoss",
+      "DemonEncounter",
+      "Delegation",
+      "Hunt",
+    ]);
   });
 });

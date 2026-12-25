@@ -27,7 +27,6 @@ main_costume_model = {
         'I_MAIN_GOTO_EXPLORATION': f'I_MAIN_GOTO_EXPLORATION_{i}',
         'I_MAIN_GOTO_SUMMON': f'I_MAIN_GOTO_SUMMON_{i}',
         'I_MAIN_GOTO_TOWN': f'I_MAIN_GOTO_TOWN_{i}',
-        'I_PET_HOUSE': f'I_PET_HOUSE_{i}'
     } for i in range(1, 17)
 }
 # 玉岚狐庭（issue #1824）
@@ -36,14 +35,12 @@ main_costume_model[getattr(MainType, "COSTUME_MAIN_17")] = {
     'I_MAIN_GOTO_EXPLORATION': ['I_MAIN_GOTO_EXPLORATION_17_A', 'I_MAIN_GOTO_EXPLORATION_17_B', 'I_MAIN_GOTO_EXPLORATION_17_C'],
     'I_MAIN_GOTO_SUMMON': ['I_MAIN_GOTO_SUMMON_17_A', 'I_MAIN_GOTO_SUMMON_17_B', 'I_MAIN_GOTO_SUMMON_17_C'],
     'I_MAIN_GOTO_TOWN': ['I_MAIN_GOTO_TOWN_17_A', 'I_MAIN_GOTO_TOWN_17_B', 'I_MAIN_GOTO_TOWN_17_C'],
-    'I_PET_HOUSE': ['I_PET_HOUSE_17_A', 'I_PET_HOUSE_17_B', 'I_PET_HOUSE_17_C'],
 }
 main_costume_model[getattr(MainType, "COSTUME_MAIN_13")] = {
     'I_CHECK_MAIN': ['I_CHECK_MAIN_13',],
     'I_MAIN_GOTO_EXPLORATION': ['I_MAIN_GOTO_EXPLORATION_13', ],
     'I_MAIN_GOTO_SUMMON': ['I_MAIN_GOTO_SUMMON_13',],
     'I_MAIN_GOTO_TOWN': ['I_MAIN_GOTO_TOWN_13',],
-    'I_PET_HOUSE': ['I_PET_HOUSE_13',],
 }
 
 

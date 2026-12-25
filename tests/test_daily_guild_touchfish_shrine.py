@@ -395,6 +395,38 @@ class TestShrineAndAffairsRefresh(unittest.TestCase):
             with self.assertRaises(CriticalErr):
                 fn(FakeTask(done_today=False))
 
+    def test_deprecated_tasks_and_dead_daily_trifles_switches_are_removed(self):
+        removed_tasks = (
+            "Pets",
+            "TalismanPass",
+            "AutoCheckinBigGod",
+            "MysteryShop",
+            "GuildActivityMonitor",
+            "KittyShop",
+            "DyeTrials",
+            "BudokaiTournament",
+            "FrogBoss",
+            "FloatParade",
+            "Quiz",
+            "MetaDemon",
+        )
+        menu_src = (ROOT / "module/config/config_menu.py").read_text(encoding="utf-8")
+        model_src = (ROOT / "module/config/config_model.py").read_text(encoding="utf-8")
+        for name in removed_tasks:
+            self.assertFalse((ROOT / "tasks" / name).exists(), f"deprecated dir still exists: {name}")
+            self.assertNotIn(f"'{name}'", menu_src)
+            self.assertNotIn(f'"{name}"', menu_src)
+            self.assertNotIn(f"tasks.{name}.config", model_src)
+
+        dt_cfg = (ROOT / "tasks/DailyTrifles/config.py").read_text(encoding="utf-8")
+        dt_task = (ROOT / "tasks/DailyTrifles/script_task.py").read_text(encoding="utf-8")
+        for dead in ("guild_wish", "friend_love", "luck_msg", "draw_mystery_pattern"):
+            self.assertNotIn(dead, dt_cfg)
+        self.assertNotIn("def run_guild_wish", dt_task)
+        self.assertNotIn("def run_friend_love", dt_task)
+        self.assertNotIn("def run_luck_msg", dt_task)
+        self.assertIn("def run_store_sign", dt_task)
+
 
 if __name__ == "__main__":
     unittest.main()

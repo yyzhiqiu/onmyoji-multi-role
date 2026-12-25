@@ -9,7 +9,7 @@ from exceptiongroup import catch
 from tasks.DailyTrifles.page import page_store_gift_room
 
 from tasks.GameUi.game_ui import GameUi
-from tasks.GameUi.page import page_main, page_summon, page_guild, page_mall, page_friends
+from tasks.GameUi.page import page_main, page_summon, page_mall
 from tasks.DailyTrifles.config import DailyTriflesConfig
 from tasks.DailyTrifles.assets import DailyTriflesAssets
 from tasks.Component.Summon.summon import Summon
@@ -29,16 +29,6 @@ class ScriptTask(GameUi, Summon, DailyTriflesAssets):
         if con.one_summon:
             self.run_one_summon()
             notes.append('每日召唤')
-        if con.guild_wish:
-            pass
-        # 友情点
-        if con.friend_love:
-            self.run_friend_love()
-            notes.append('友情点')
-        # 吉闻
-        if con.luck_msg:
-            self.run_luck_msg()
-            notes.append('吉闻')
         # 商店签到 or 购买寿司
         if con.store_sign or con.buy_sushi_count > 0:
             store_note = self.run_store()
@@ -50,29 +40,12 @@ class ScriptTask(GameUi, Summon, DailyTriflesAssets):
 
     def run_one_summon(self):
         self.goto_page(page_summon)
-        config=self.config.daily_trifles.trifles_config
+        config = self.config.daily_trifles.trifles_config
         if config.summon_type == SummonType.default:
-            self.summon_one(draw_mystery_pattern=config.draw_mystery_pattern)
-            self.check_time()
+            self.summon_one(draw_mystery_pattern=False)
         elif config.summon_type == SummonType.recall:
             self.summon_recall()
         self.back_summon_main()
-
-    def check_time(self):
-        config = self.config.daily_trifles.trifles_config
-        now = datetime.now()
-        next_run = now + self.config.daily_trifles.scheduler.success_interval
-        # 检查是否跨月（next_run的月份与当前月份不同）
-        if next_run.month != now.month:
-            # 跨月重置神秘图案触发状态
-            if not config.draw_mystery_pattern:
-                config.draw_mystery_pattern = True
-                logger.info(
-                    f"reset draw_mystery_pattern to True, next_run: {next_run}")
-        else:
-            # 如果还是在同一月份，则没必要再绘制神秘图案
-            config.draw_mystery_pattern = False
-        self.config.save()
 
     def summon_recall(self):
         """
@@ -152,67 +125,6 @@ class ScriptTask(GameUi, Summon, DailyTriflesAssets):
                     self.summon()
                     continue
             logger.info('Summon one success')
-
-    def run_guild_wish(self):
-        pass
-
-    def run_luck_msg(self):
-        self.goto_page(page_friends)
-        while 1:
-            self.screenshot()
-            if self.appear(self.I_LUCK_TITLE):
-                break
-            if self.appear_then_click(self.I_FRIENDSHIP_UP, interval=1):
-                continue
-            if self.ocr_appear_click(self.O_LUCK_MSG, interval=1):
-                continue
-        logger.info('Start luck msg')
-        check_timer = Timer(2)
-        check_timer.start()
-        while 1:
-            self.screenshot()
-
-            if self.appear_then_click(self.I_CLICK_BLESS, interval=1):
-                continue
-            if self.appear_then_click(self.I_ONE_CLICK_BLESS, interval=1):
-                continue
-            if self.ui_reward_appear_click():
-                logger.info('Get reward of luck msg')
-                break
-            if check_timer.reached():
-                logger.warning('There is no any luck msg')
-                break
-
-        self.ui_click(self.I_UI_BACK_RED, self.I_CHECK_MAIN)
-
-    def run_friend_love(self):
-        self.goto_page(page_friends)
-        while 1:
-            self.screenshot()
-            if self.appear(self.I_L_LOVE):
-                break
-            if self.appear_then_click(self.I_FRIENDSHIP_UP, interval=1):
-                continue
-            if self.appear_then_click(self.I_L_FRIENDS, interval=1):
-                continue
-            if self.appear_then_click(self.I_FRIEND_TAB, interval=3):
-                continue
-        logger.info('Start friend love')
-        check_timer = Timer(2)
-        check_timer.start()
-        while 1:
-            self.screenshot()
-
-            if self.appear_then_click(self.I_L_COLLECT, interval=1):
-                continue
-            if self.ui_reward_appear_click():
-                logger.info('Get reward of friend love')
-                break
-            if check_timer.reached():
-                logger.warning('There is no any love')
-                break
-
-        self.ui_click(self.I_UI_BACK_RED, self.I_CHECK_MAIN)
 
     def run_store(self):
         notes = []
@@ -410,5 +322,4 @@ if __name__ == '__main__':
     c = Config('oas1')
     d = Device(c)
     t = ScriptTask(c, d)
-
-    t.run_friend_love()
+    t.run_store_sign()
