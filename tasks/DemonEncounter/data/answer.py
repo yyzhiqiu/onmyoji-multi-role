@@ -39,19 +39,37 @@ class Answer:
     answer_question: dict[str, set[str]] = {}  # 标准答案: {题目}
     question_index: dict[str, set[str]] = {}  # 倒排索引
     question_cache: dict[str, set[str]] = {}  # 缓存：识别到的问题 -> {标准答案, 选项答案}
+    _loaded_sig: tuple[str, int] | None = None
 
     def __init__(self, top_n: int = 30):
         self.top_n = top_n
-        with open(self.data_file, newline='', encoding='utf-8') as csvfile:
+        self._ensure_loaded()
+
+    @classmethod
+    def _ensure_loaded(cls) -> None:
+        path = Path(cls.data_file)
+        try:
+            sig = (str(path.resolve()), path.stat().st_mtime_ns)
+        except OSError:
+            sig = (str(path), 0)
+        if cls._loaded_sig == sig and cls.question_answer:
+            return
+        cls.question_answer.clear()
+        cls.answer_question.clear()
+        cls.question_index.clear()
+        with open(path, newline='', encoding='utf-8') as csvfile:
             reader = csv.reader(csvfile)
-            next(reader)
+            next(reader, None)
             for row in reader:
+                if len(row) < 2:
+                    continue
                 key = remove_symbols(row[0])
                 value = remove_symbols(row[1])
-                self.question_answer.setdefault(key, set()).add(value)
-                self.answer_question.setdefault(value, set()).add(key)
+                cls.question_answer.setdefault(key, set()).add(value)
+                cls.answer_question.setdefault(value, set()).add(key)
                 for token in _tokenize_question(key):
-                    self.question_index.setdefault(token, set()).add(key)
+                    cls.question_index.setdefault(token, set()).add(key)
+        cls._loaded_sig = sig
 
     def answer_one(self, question: str, options: list[str]) -> int | None:
         """

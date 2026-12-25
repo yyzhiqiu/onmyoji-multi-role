@@ -23,6 +23,8 @@ except ImportError:
 
 DIALOGUE_OCR_CONFIDENCE = 0.72
 DIALOGUE_DETECT_BOX = (290, 605, 980, 695)
+SETTLEMENT_CONTINUE_BOX = (460, 655, 820, 718)
+SETTLEMENT_CONTINUE_CONFIDENCE = 0.80
 
 DONE_RECT = (933, 265, 1190, 385)
 DONE_INNER_RECT = (970, 295, 1150, 368)
@@ -172,3 +174,33 @@ def dialogue_text(task, *, min_cjk: int = 4, allow_ellipsis: bool = False):
     if confidence < DIALOGUE_OCR_CONFIDENCE:
         return None
     return _clean_dialogue(text, min_cjk=min_cjk, allow_ellipsis=allow_ellipsis)
+
+
+def settlement_continue_point(task):
+    """兜底识别「顺利达成/完美达成/差强人意」委派结算页底部的「点击屏幕继续」提示。
+
+    当大号祝碗动画或暗化帧使红色巴纹模板得分略低于阈值时，若底部暗色遮罩区
+    高置信度出现「点击屏幕继续」，返回其中心点以便安全推进结算（绝不触碰收费按钮）。
+    """
+    image = getattr(getattr(task, 'device', None), 'image', None)
+    if _valid_frame_shape(image) is None:
+        return None
+    if task.appear(DelegationAssets.I_REWARDS_DONE):
+        return None
+    panel = image[655:718, 460:820]
+    if panel is None or getattr(panel, 'size', 1) == 0:
+        return None
+    if np.median(panel.max(axis=2)) > 95:
+        return None
+    from module.ocr.models import get_ocr_model
+    x1, y1, x2, y2 = SETTLEMENT_CONTINUE_BOX
+    words = get_ocr_model().detect_and_ocr(np.ascontiguousarray(image[y1:y2, x1:x2, ::-1])) or []
+    for word in words:
+        score = float(getattr(word, 'score', 0.0) or 0.0)
+        text = re.sub(r'\s+', '', str(getattr(word, 'ocr_text', '') or ''))
+        if score >= SETTLEMENT_CONTINUE_CONFIDENCE and ('点击屏幕继续' in text or '点击继续' in text):
+            bounds = box_bounds(getattr(word, 'box', None))
+            if bounds is not None:
+                return int(x1 + bounds[4]), int(y1 + bounds[5])
+            return (640, 686)
+    return None

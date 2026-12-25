@@ -106,7 +106,7 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
 
-      - name: Run all 29 pure-Python suites (unified UTC, Asia/Shanghai, and reverse order)
+      - name: Run all 31 pure-Python suites (unified UTC, Asia/Shanghai, and reverse order)
         run: |
           PURE_TESTS=(
             tests/test_activation_rule.py
@@ -124,6 +124,7 @@ jobs:
             tests/test_log_scan_fixes.py
             tests/test_notice_and_skip.py
             tests/test_p0_recovery.py
+            tests/test_prod_reliability_fixes.py
             tests/test_reauth.py
             tests/test_role_idle_stop_game.py
             tests/test_role_quiet.py
@@ -132,6 +133,7 @@ jobs:
             tests/test_room_and_hunt_fixes.py
             tests/test_server_security_and_logs.py
             tests/test_skip_switch.py
+            tests/test_thousand_things.py
             tests/test_title_16plus_crop.py
             tests/test_utilize_rule.py
             tests/test_vision_and_tasks_hardening.py

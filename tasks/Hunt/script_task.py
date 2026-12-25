@@ -189,6 +189,9 @@ class ScriptTask(GameUi, GeneralBattle, GeneralInvite, SwitchSoul, HuntAssets):
         overall_deadline = _time.monotonic() + 1200
         while _time.monotonic() < overall_deadline:
             self.screenshot()
+            detect_rec = getattr(self.device, 'detect_record', None)
+            if detect_rec is not None and 'BATTLE_STATUS_S' not in detect_rec:
+                self.device.stuck_record_add('BATTLE_STATUS_S')
             if self.appear(self.I_WIN):
                 logger.info('Battle win')
                 self.ui_click_until_disappear(self.I_WIN)

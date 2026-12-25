@@ -130,15 +130,19 @@ class ScriptTask(GameUi, GeneralBattle, GeneralRoom, GeneralInvite, SwitchSoul, 
 
     def battle_wait(self, random_click_swipt_enable: bool) -> bool:
         # 重写
-        self.device.stuck_record_add('BATTLE_STATUS_S')
+        from tasks.Component.GeneralBattle.battle_stuck_guard import BattleStuckGuard
+        guard = BattleStuckGuard(max_extensions=5)
+        guard.arm(self.device)
         self.device.click_record_clear()
         # 战斗过程 随机点击和滑动 防封
         logger.info("Start battle process")
         deadline = time.monotonic() + 600
         while time.monotonic() < deadline:
             self.screenshot()
+            guard.keep_alive(self.device)
             if self.appear_then_click(self.I_PREPARE_HIGHLIGHT, interval=1):
                 logger.info('click prepare')
+                guard.keep_alive(self.device)
             if self.appear(self.I_DE_WIN):
                 logger.info('Win battle')
                 self.ui_click_until_disappear(self.I_DE_WIN)

@@ -14,6 +14,11 @@ try:
 except ImportError:
     CRITICAL_TASK_EXCEPTIONS = (TaskEnd,)
 from tasks.Delegation.reward_screen import result_buttons, dialogue_text, raw_dialogue_ocr
+try:
+    from tasks.Delegation.reward_screen import settlement_continue_point
+except ImportError:
+    def settlement_continue_point(_task):
+        return None
 from module.base.timer import Timer
 
 from tasks.GameUi.game_ui import GameUi
@@ -394,13 +399,17 @@ class ScriptTask(GameUi, DelegationAssets):
                     if now < next_dialogue_read:
                         continue
                     next_dialogue_read = now + 3
-                    dialogue = dialogue_text(self)
-                    if not dialogue and dialogue_clicks >= 1:
-                        dialogue = dialogue_text(self, min_cjk=1, allow_ellipsis=True)
-                    if not dialogue:
-                        quiet_since = None
-                        continue
-                    action, point = '继续委派对白', (950, 650)
+                    continue_pt = settlement_continue_point(self)
+                    if continue_pt is not None:
+                        action, point = '继续委派结算', continue_pt
+                    else:
+                        dialogue = dialogue_text(self)
+                        if not dialogue and dialogue_clicks >= 1:
+                            dialogue = dialogue_text(self, min_cjk=1, allow_ellipsis=True)
+                        if not dialogue:
+                            quiet_since = None
+                            continue
+                        action, point = '继续委派对白', (950, 650)
             else:
                 quiet_since = None
                 continue

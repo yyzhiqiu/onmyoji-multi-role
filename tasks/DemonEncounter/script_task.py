@@ -861,22 +861,30 @@ class ScriptTask(GameUi, GeneralBattle, DemonEncounterAssets, SwitchSoul):
 
     def battle_wait(self, random_click_swipt_enable: bool) -> bool:
         # 重写
-        self.device.stuck_record_add('BATTLE_STATUS_S')
+        from tasks.Component.GeneralBattle.battle_stuck_guard import BattleStuckGuard
+        guard = BattleStuckGuard(max_extensions=10)
+        guard.arm(self.device)
         self.device.click_record_clear()
         # 战斗过程 随机点击和滑动 防封
         logger.info("Start battle process")
         check_timer = None
+        saw_win = False
         deadline = time.monotonic() + 18 * 60
         while time.monotonic() < deadline:
             self.screenshot()
+            guard.keep_alive(self.device)
             if self.appear(self.I_DE_WIN):
                 logger.info('Appear [demon encounter] win button')
                 self.ui_click_until_disappear(self.I_DE_WIN)
+                guard.keep_alive(self.device)
+                saw_win = True
                 check_timer = Timer(3)
                 check_timer.start()
                 continue
             if self.appear_then_click(self.I_WIN, interval=1):
                 logger.info('Appear win button')
+                guard.keep_alive(self.device)
+                saw_win = True
                 check_timer = Timer(3)
                 check_timer.start()
                 continue
@@ -890,9 +898,13 @@ class ScriptTask(GameUi, GeneralBattle, DemonEncounterAssets, SwitchSoul):
                 logger.warning('False battle')
                 self.ui_click_until_disappear(self.I_FALSE)
                 return False
-            # 时间到
-            if check_timer and check_timer.reached():
-                logger.warning('Obtain battle timeout')
+            # 胜利结算后若已回到逢魔地图/首领界面或 3s 内无额外奖励弹窗，直接视为正常结算
+            if saw_win and (
+                self.appear(self.I_DE_LOCATION)
+                or self.appear(self.I_BOSS_BACK_WHITE)
+                or (check_timer and check_timer.reached())
+            ):
+                logger.info('DemonEncounter battle win settled')
                 return True
         raise GameStuckError('逢魔战斗等待超过 18 分钟仍未结束')
 
