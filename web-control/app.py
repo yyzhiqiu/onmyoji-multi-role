@@ -38,8 +38,19 @@ SERIAL = os.environ.get('ANDROID_SERIAL', 'android:5555')
 SECURE_COOKIE = ORIGIN.startswith('https://')
 COOKIE = 'android_control_session'
 
-SESSION_SECONDS = 24 * 3600
-REMEMBER_SESSION_SECONDS = 30 * 86400
+def _parse_bounded_int_env(name: str, default: int, *, low: int, high: int) -> int:
+    raw = os.environ.get(name, '').strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        return default
+    return max(low, min(high, value))
+
+
+SESSION_SECONDS = _parse_bounded_int_env('SESSION_TTL_SECONDS', 24 * 3600, low=3600, high=7 * 86400)
+REMEMBER_SESSION_SECONDS = _parse_bounded_int_env('REMEMBER_SESSION_TTL_SECONDS', 30 * 86400, low=86400, high=90 * 86400)
 MAX_ACTIVE_SESSIONS = 64
 MAX_TRACKED_IPS = 2048
 RATE_WINDOW_SECONDS = 300.0
@@ -436,6 +447,25 @@ def valid_session(request) -> bool:
     return SESSIONS.validate(token)
 
 
+def _normalize_forwarded_host(raw: str) -> str:
+    host = (raw or '').split(',', 1)[0].strip().lower()
+    if host.startswith('['):
+        end = host.find(']')
+        return host[:end + 1] if end != -1 else host
+    if ':' in host:
+        host = host.rsplit(':', 1)[0]
+    return host
+
+
+def _ops_portal_login_location(forwarded_uri: str) -> str:
+    uri = (forwarded_uri or '').strip()
+    if uri.startswith('/gateway'):
+        return '/login?next=gateway'
+    if uri.startswith('/android/tasks') or uri.startswith('/tasks'):
+        return '/login?next=tasks'
+    return '/login'
+
+
 def is_api_panel_check(request) -> bool:
     forwarded_uri = (request.headers.get('X-Forwarded-Uri') or '').strip()
     if forwarded_uri.startswith('/android/task-api'):
@@ -506,8 +536,9 @@ async def security(request, handler):
                     status=401,
                     headers={'Cache-Control': 'no-store'},
                 )
-            if request.headers.get('X-Forwarded-Host', '').lower() in OPS_HOSTS:
-                raise web.HTTPFound('/login')
+            forwarded_host = _normalize_forwarded_host(request.headers.get('X-Forwarded-Host', ''))
+            if forwarded_host and forwarded_host in OPS_HOSTS:
+                raise web.HTTPFound(_ops_portal_login_location(request.headers.get('X-Forwarded-Uri', '')))
             raise web.HTTPFound(BASE + 'login?next=tasks')
         raise web.HTTPFound(BASE + 'login')
 
@@ -578,7 +609,7 @@ async def login_submit(request):
     token = SESSIONS.create(AUTH['username'], ttl=ttl)
     log.info('auth_login_ok ip=%s user=%s remember=%s ttl=%d', ip, AUTH['username'], remember, ttl)
 
-    response = web.json_response({'ok': True})
+    response = web.json_response({'ok': True, 'remember': remember})
     response.set_cookie(
         COOKIE,
         token,

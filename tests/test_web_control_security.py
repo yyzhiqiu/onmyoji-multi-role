@@ -322,6 +322,77 @@ class TestWebControlSecurity(unittest.TestCase):
             asyncio.run(self.wc.security(html_req, ok_handler))
         self.assertEqual(ctx.exception.location, "/android/login?next=tasks")
 
+    def test_ops_portal_hosts_redirect_and_configurable_ttl_bounds(self):
+        async def ok_handler(_req):
+            return _FakeResponse(status=204)
+
+        orig_ops = set(self.wc.OPS_HOSTS)
+        try:
+            self.wc.OPS_HOSTS.add("ops.example.com")
+
+            # Root portal access on ops host -> /login
+            req_root = _make_request(
+                path="/panel-session",
+                headers={"X-Forwarded-Host": "OPS.EXAMPLE.COM:443", "X-Forwarded-Uri": "/", "Accept": "text/html"},
+            )
+            with self.assertRaises(_FakeHTTPFound) as ctx_root:
+                asyncio.run(self.wc.security(req_root, ok_handler))
+            self.assertEqual(ctx_root.exception.location, "/login")
+
+            # Gateway access on ops host -> /login?next=gateway
+            req_gw = _make_request(
+                path="/panel-session",
+                headers={"X-Forwarded-Host": "ops.example.com", "X-Forwarded-Uri": "/gateway/", "Accept": "text/html"},
+            )
+            with self.assertRaises(_FakeHTTPFound) as ctx_gw:
+                asyncio.run(self.wc.security(req_gw, ok_handler))
+            self.assertEqual(ctx_gw.exception.location, "/login?next=gateway")
+
+            # Tasks access on ops host -> /login?next=tasks
+            req_tasks = _make_request(
+                path="/panel-session",
+                headers={"X-Forwarded-Host": "ops.example.com", "X-Forwarded-Uri": "/android/tasks/", "Accept": "text/html"},
+            )
+            with self.assertRaises(_FakeHTTPFound) as ctx_tasks:
+                asyncio.run(self.wc.security(req_tasks, ok_handler))
+            self.assertEqual(ctx_tasks.exception.location, "/login?next=tasks")
+
+            # API access on ops host STILL returns 401 JSON (never HTML 302!)
+            req_api = _make_request(
+                path="/panel-session",
+                headers={"X-Forwarded-Host": "ops.example.com", "X-Forwarded-Uri": "/android/task-api/role-catalog"},
+            )
+            resp_api = asyncio.run(self.wc.security(req_api, ok_handler))
+            self.assertEqual(resp_api.status, 401)
+            self.assertEqual(json.loads(resp_api.text)["code"], "unauthorized")
+        finally:
+            self.wc.OPS_HOSTS.clear()
+            self.wc.OPS_HOSTS.update(orig_ops)
+
+        # Bounded TTL env parsing clamps safely
+        saved = os.environ.get("REMEMBER_SESSION_TTL_SECONDS")
+        try:
+            os.environ["REMEMBER_SESSION_TTL_SECONDS"] = "7776000"
+            self.assertEqual(
+                self.wc._parse_bounded_int_env("REMEMBER_SESSION_TTL_SECONDS", 30 * 86400, low=86400, high=90 * 86400),
+                90 * 86400,
+            )
+            os.environ["REMEMBER_SESSION_TTL_SECONDS"] = "999999999"
+            self.assertEqual(
+                self.wc._parse_bounded_int_env("REMEMBER_SESSION_TTL_SECONDS", 30 * 86400, low=86400, high=90 * 86400),
+                90 * 86400,
+            )
+            os.environ["REMEMBER_SESSION_TTL_SECONDS"] = "not-a-number"
+            self.assertEqual(
+                self.wc._parse_bounded_int_env("REMEMBER_SESSION_TTL_SECONDS", 30 * 86400, low=86400, high=90 * 86400),
+                30 * 86400,
+            )
+        finally:
+            if saved is None:
+                os.environ.pop("REMEMBER_SESSION_TTL_SECONDS", None)
+            else:
+                os.environ["REMEMBER_SESSION_TTL_SECONDS"] = saved
+
     def test_scrypt_supports_upgraded_n65536_and_legacy_n16384(self):
         salt = secrets.token_bytes(16)
         maxmem = self.wc.compute_scrypt_maxmem(65536, 8, 1)
