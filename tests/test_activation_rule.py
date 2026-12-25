@@ -711,7 +711,7 @@ class TestKekkaiActivationRule(unittest.TestCase):
             "taiko_order",
             "fish_order",
             "syncRvFieldVisibility",
-            "oas-i18n-zh-v5",
+            "oas-i18n-zh-v6",
         ):
             self.assertIn(token, html)
         self.assertNotIn("min_taiko_num", html)

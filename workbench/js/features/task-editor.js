@@ -7,6 +7,7 @@ import {
 } from "../core/kekkai-rules.js";
 import { quietTaskSummaryText } from "../core/quiet-model.js";
 import { rvFmtDue } from "../core/selectors.js";
+import { countActiveFields, organizeTaskGroups } from "../core/task-layout.js";
 import { validateRvInput } from "../core/validators.js";
 import {
   api,
@@ -50,6 +51,18 @@ export function hasDirtyTaskFields() {
 export function confirmLeaveDirtyTask() {
   if (!hasDirtyTaskFields()) return true;
   return window.confirm("当前页面有尚未保存的参数修改，离开后将丢失这些修改。确定离开吗？");
+}
+
+function refreshToggleableGroupBadge(group) {
+  if (!group || !rvState.taskArgs || !rvState.taskArgs[group]) return;
+  const badge = document.querySelector(`[data-rv-group-badge="${CSS.escape ? CSS.escape(group) : group}"]`);
+  if (!badge) return;
+  const fields = rvState.taskArgs[group];
+  const en = fields.find((f) => f && f.name === "enable");
+  const isOn = en ? !!en.value : true;
+  const cnt = countActiveFields(fields);
+  badge.classList.toggle("on", isOn);
+  badge.textContent = isOn ? (cnt > 0 ? `已启用 · ${cnt} 项` : "已启用") : "未启用";
 }
 
 function rvFlashFieldSaved(fieldEl) {
@@ -259,19 +272,87 @@ export function renderRvTask(anim) {
       "</div>";
   }
 
-  let hasNonSched = false;
-  Object.keys(data).forEach((g) => {
-    if (g === "scheduler") return;
-    const fields = data[g] || [];
-    if (!fields.length) return;
-    hasNonSched = true;
-    const gZh = rvTr(g, "");
-    const gTitle = gZh || g;
+  const groups = organizeTaskGroups(rvState.task, data, {
+    preserveOrder: rvState.groupOrder,
+  });
+  if (groups.length && !rvState.groupOrder) {
+    rvState.groupOrder = groups.map((g) => g.group);
+    groups.forEach((g) => {
+      if (g.toggleable && rvState.groupOpen[g.group] === undefined) {
+        rvState.groupOpen[g.group] = g.enabled;
+      }
+    });
+  }
+
+  const toggleableGroups = groups.filter((g) => g.toggleable);
+  if (toggleableGroups.length >= 3) {
+    const enabledCount = toggleableGroups.filter((g) => g.enabled).length;
+    const allOpen = toggleableGroups.every((g) => !!rvState.groupOpen[g.group]);
     html +=
-      '<div class="card rv-group">' +
-      `<div class="rv-group-hd"><span>${esc(gTitle)}</span>${gZh ? "" : `<span class="gk">${esc(g)}</span>`}</div>` +
-      fields.map((f) => rvFieldHtml(g, f)).join("") +
+      '<div class="rv-groups-bar">' +
+      `<span class="rv-groups-bar-stat">已启用 <strong class="num">${enabledCount}</strong> / <span class="num">${toggleableGroups.length}</span> 项子模块</span>` +
+      '<span class="sp"></span>' +
+      `<button type="button" class="rv-groups-bar-btn" data-rv-groups-action="${allOpen ? "collapse-off" : "expand-all"}">${
+        allOpen ? "仅展开已启用" : "全部展开"
+      }</button>` +
       "</div>";
+  }
+
+  let hasNonSched = false;
+  groups.forEach((g) => {
+    hasNonSched = true;
+    const gZh = rvTr(g.group, "");
+    const gTitle = gZh || g.group;
+    const primaryHtml = g.primaryFields.map((f) => rvFieldHtml(g.group, f)).join("");
+    let foldedHtml = "";
+    if (g.foldedFields.length) {
+      const fKey = `${rvState.task}:${g.group}`;
+      const fOpen = !!rvState.foldOpen[fKey];
+      const badgeTxt =
+        g.foldedActiveCount > 0 ? `（已开启 ${g.foldedActiveCount} 项）` : `（${g.foldedFields.length} 项）`;
+      foldedHtml =
+        `<button type="button" class="rv-fold-tog" data-rv-fold-toggle="${esc(fKey)}" aria-expanded="${fOpen ? "true" : "false"}">` +
+        `<span>${esc(g.foldLabel)}${esc(badgeTxt)}</span>` +
+        `<span class="rv-fold-ico">${fOpen ? chevUpSvg(13) : chevDownSvg(13)}</span>` +
+        "</button>" +
+        `<div class="acc-wrap${fOpen ? " open" : ""}" data-rv-fold-body="${esc(fKey)}"><div class="acc-in">` +
+        g.foldedFields.map((f) => rvFieldHtml(g.group, f)).join("") +
+        "</div></div>";
+    }
+
+    if (g.toggleable) {
+      const isOpen =
+        rvState.groupOpen[g.group] !== undefined ? !!rvState.groupOpen[g.group] : g.enabled;
+      const badgeText = g.enabled
+        ? g.activeCount > 0
+          ? `已启用 · ${g.activeCount} 项`
+          : "已启用"
+        : "未启用";
+      html +=
+        `<div class="card rv-group rv-group-tog${g.enabled ? " is-on" : ""}${isOpen ? " is-open" : ""}" data-rv-card-group="${esc(g.group)}">` +
+        '<div class="rv-group-hd rv-group-hd-tog">' +
+        `<button type="button" class="rv-group-hd-btn" data-rv-group-toggle="${esc(g.group)}" aria-expanded="${isOpen ? "true" : "false"}">` +
+        `<span class="rv-group-chev" aria-hidden="true">${isOpen ? chevUpSvg(14) : chevDownSvg(14)}</span>` +
+        '<span class="rv-group-title-wrap">' +
+        `<span class="rv-group-title">${esc(gTitle)}</span>` +
+        `<span class="rv-group-badge${g.enabled ? " on" : ""}" data-rv-group-badge="${esc(g.group)}">${esc(badgeText)}</span>` +
+        "</span></button>" +
+        `<div class="rv-group-sw rv-field" data-rv-group="${esc(g.group)}" data-rv-arg="enable" data-rv-type="boolean">` +
+        '<span class="rv-field-saved">✓</span>' +
+        `<button type="button" class="switch rv-arg-sw" role="switch" aria-checked="${g.enabled ? "true" : "false"}" aria-label="启用${esc(gTitle)}"><span class="pill"></span></button>` +
+        "</div></div>" +
+        `<div class="acc-wrap${isOpen ? " open" : ""}" data-rv-group-body="${esc(g.group)}"><div class="acc-in">` +
+        primaryHtml +
+        foldedHtml +
+        "</div></div></div>";
+    } else {
+      html +=
+        '<div class="card rv-group">' +
+        `<div class="rv-group-hd"><span>${esc(gTitle)}</span>${gZh ? "" : `<span class="gk">${esc(g.group)}</span>`}</div>` +
+        primaryHtml +
+        foldedHtml +
+        "</div>";
+    }
   });
 
   if (hasNonSched) {
@@ -297,10 +378,16 @@ export async function openTaskDetail(task, opts = {}) {
   if (!opts.skipPush) rvState.catalogScrollY = window.scrollY || 0;
   const cacheKey = `${rvState.pid}:${task}`;
   const cached = rvState.argsCache[cacheKey];
+  const isNewTask = rvState.task !== task;
   rvState.task = task;
   rvState.taskArgs = cached || null;
   rvState.loadingTask = !cached;
-  if (!opts.silent) rvState.schedOpen = false;
+  if (!opts.silent || isNewTask) {
+    rvState.schedOpen = false;
+    rvState.groupOrder = null;
+    rvState.groupOpen = Object.create(null);
+    rvState.foldOpen = Object.create(null);
+  }
   if (!opts.skipPush) {
     history.pushState(
       { pid: rvState.pid, task },
@@ -351,6 +438,9 @@ export function closeTaskDetail(opts = {}) {
   rvState.task = null;
   rvState.taskArgs = null;
   rvState.loadingTask = false;
+  rvState.groupOrder = null;
+  rvState.groupOpen = Object.create(null);
+  rvState.foldOpen = Object.create(null);
   if (!opts.skipPush && rvState.pid) {
     history.pushState(
       { pid: rvState.pid, task: null },
@@ -421,6 +511,7 @@ export function commitRvInput(fieldEl, ctrl) {
         else sb.hidden = true;
       }
       rvFlashFieldSaved(fieldEl);
+      refreshToggleableGroupBadge(group);
       if (group === "scheduler" && arg === "next_run") {
         const nv = $("rvSchedNextVal");
         const nr = $("rvSchedNextRel");
@@ -619,6 +710,47 @@ export function initTaskEditor() {
       }
       return;
     }
+    const gActBtn = e.target.closest("[data-rv-groups-action]");
+    if (gActBtn && rvState.taskArgs) {
+      const act = gActBtn.getAttribute("data-rv-groups-action");
+      const groups = organizeTaskGroups(rvState.task, rvState.taskArgs, {
+        preserveOrder: rvState.groupOrder,
+      });
+      groups.forEach((g) => {
+        if (!g.toggleable) return;
+        rvState.groupOpen[g.group] = act === "expand-all" ? true : g.enabled;
+      });
+      renderRvTask();
+      return;
+    }
+    const gTogBtn = e.target.closest("[data-rv-group-toggle]");
+    if (gTogBtn) {
+      const grp = gTogBtn.getAttribute("data-rv-group-toggle");
+      const nextOpen = !rvState.groupOpen[grp];
+      rvState.groupOpen[grp] = nextOpen;
+      gTogBtn.setAttribute("aria-expanded", nextOpen ? "true" : "false");
+      const card = gTogBtn.closest(".rv-group-tog");
+      if (card) card.classList.toggle("is-open", nextOpen);
+      const chev = gTogBtn.querySelector(".rv-group-chev");
+      if (chev) chev.innerHTML = nextOpen ? chevUpSvg(14) : chevDownSvg(14);
+      const gBody = card && card.querySelector("[data-rv-group-body]");
+      if (gBody) gBody.classList.toggle("open", nextOpen);
+      return;
+    }
+    const fTogBtn = e.target.closest("[data-rv-fold-toggle]");
+    if (fTogBtn) {
+      const fKey = fTogBtn.getAttribute("data-rv-fold-toggle");
+      const nextOpen = !rvState.foldOpen[fKey];
+      rvState.foldOpen[fKey] = nextOpen;
+      fTogBtn.setAttribute("aria-expanded", nextOpen ? "true" : "false");
+      const ico = fTogBtn.querySelector(".rv-fold-ico");
+      if (ico) ico.innerHTML = nextOpen ? chevUpSvg(13) : chevDownSvg(13);
+      const fBody = fTogBtn.nextElementSibling;
+      if (fBody && fBody.hasAttribute("data-rv-fold-body")) {
+        fBody.classList.toggle("open", nextOpen);
+      }
+      return;
+    }
     const argSw = e.target.closest(".rv-arg-sw");
     if (argSw && rvState.pid && rvState.task) {
       const fieldEl = argSw.closest(".rv-field");
@@ -629,19 +761,31 @@ export function initTaskEditor() {
       const prev = argSw.getAttribute("aria-checked") === "true";
       const want = !prev;
       const task = rvState.task;
+      const isGroupEnable = group !== "scheduler" && arg === "enable" && fieldEl.classList.contains("rv-group-sw");
+      const prevGroupOpen = rvState.groupOpen[group];
       argSw.setAttribute("aria-checked", want ? "true" : "false");
       argSw.classList.add("pending");
       argSw.disabled = true;
       rvFieldCache(task, group, arg, want);
+      if (isGroupEnable) {
+        rvState.groupOpen[group] = want;
+      }
       api
         .saveTaskArg(rvState.pid, task, group, arg, "boolean", want)
         .then(() => {
           rvFlashFieldSaved(fieldEl);
-          if (group === "scheduler" && arg === "enable") renderRvTask();
+          refreshToggleableGroupBadge(group);
+          if ((group === "scheduler" && arg === "enable") || isGroupEnable) {
+            renderRvTask();
+          }
         })
         .catch((err) => {
           argSw.setAttribute("aria-checked", prev ? "true" : "false");
           rvFieldCache(task, group, arg, prev);
+          if (isGroupEnable) {
+            rvState.groupOpen[group] = prevGroupOpen;
+            renderRvTask();
+          }
           toast("保存失败：" + ((err && err.message) || "请重试"));
         })
         .finally(() => {

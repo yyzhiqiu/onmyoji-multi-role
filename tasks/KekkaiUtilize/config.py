@@ -36,6 +36,7 @@ class UtilizeConfig(BaseModel):
     min_run_interval: TimeDelta = Field(default=timedelta(0), description='min_run_interval_help')
     harvest_guild_max_times: int = Field(default=3, description='收取寮资金或体力失败的最大尝试次数')
     utilize_enable: bool = Field(default=True, description='是否蹭卡，小号可以选择不蹭卡')
+    gift_room_daily_free: bool = Field(default=True, description='gift_room_daily_free_help')
     guild_ap_enable: bool = Field(default=True, description='guild_ap_enable_help')
     guild_assets_enable: bool = Field(default=True, description='guild_assets_enable_help')
     box_ap_enable: bool = Field(default=True, description='box_ap_enable_help')

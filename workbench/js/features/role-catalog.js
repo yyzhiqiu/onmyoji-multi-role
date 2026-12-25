@@ -14,6 +14,7 @@ import {
   roleQuietWindows,
 } from "../core/quiet-model.js";
 import { rvEffectiveDue, rvFmtDue, rvSummaryStats } from "../core/selectors.js";
+import { getTaskSubtitle, partitionCatalogAllView } from "../core/task-layout.js";
 import { loadI18n, sortWithSavedOrder } from "../services/cache.js";
 import { refreshAll, stopBoardPolling } from "../services/poller.js";
 import {
@@ -27,7 +28,7 @@ import {
   rvTr,
 } from "../state/store.js";
 import { $, $all, showErr } from "../ui/dom.js";
-import { chevRightSvg } from "../ui/icons.js";
+import { chevDownSvg, chevRightSvg, chevUpSvg } from "../ui/icons.js";
 import { toast } from "../ui/toast.js";
 import { syncPaneHeight, syncTabInk } from "./tabs-gestures.js";
 
@@ -277,7 +278,8 @@ function rvTaskRowHtml(t, info, q, opts = {}) {
       : "";
   const subHtml = `<span class="rv-t-sub ${due.cls}${info.has_scheduler ? " num" : ""}"${subAttr}>${esc(subText)}</span>`;
   const qOwn = quietTaskOwnText(rvState.role, t);
-  const ruleText = [info.summary || "", qOwn ? `禁跑 ${qOwn}` : ""].filter(Boolean).join(" · ");
+  const fallbackSub = !info.summary ? getTaskSubtitle(t) : "";
+  const ruleText = [info.summary || fallbackSub, qOwn ? `禁跑 ${qOwn}` : ""].filter(Boolean).join(" · ");
   const ruleHtml = ruleText ? `<span class="rv-t-rule">${esc(ruleText)}</span>` : "";
   const nowBtnHtml =
     info.has_scheduler && info.enable && due.cls !== "due"
@@ -414,6 +416,8 @@ export function renderRvCatalog(anim) {
 
   const q = rvState.search.trim().toLowerCase();
   let secsHtml = "";
+  rvState.matchedTasks = [];
+
   if (rvState.cat === "all" && !q && !rvState.onlyEnabled) {
     const enabledList = [];
     cats.forEach((cat) => {
@@ -430,34 +434,66 @@ export function renderRvCatalog(anim) {
     });
     enabledList.sort((a, b) => a.sec - b.sec);
     if (enabledList.length) {
+      enabledList.forEach((x) => rvState.matchedTasks.push(x.t));
       secsHtml +=
         '<section class="rv-sec" data-rv-pinned="1">' +
         `<div class="rv-sec-hd"><span>已启用 · 按计划排序</span><span class="cnt num">${enabledList.length}</span></div>` +
         `<div class="card">${enabledList.map((x) => rvTaskRowHtml(x.t, x.info, "")).join("")}</div>` +
         "</section>";
     }
-  }
 
-  rvState.matchedTasks = [];
-  cats.forEach((cat) => {
-    if (rvState.cat !== "all" && rvState.cat !== cat) return;
-    const items = (menu[cat] || []).filter((t) => {
-      const info = tasks[t] || {};
-      if (rvState.onlyEnabled && !(info.has_scheduler && info.enable)) return false;
-      if (q) {
-        const zh = rvTr(t, "").toLowerCase();
-        if (zh.indexOf(q) < 0 && t.toLowerCase().indexOf(q) < 0) return false;
-      }
-      return true;
+    const { coreQuick, moreCategories, moreCount } = partitionCatalogAllView(menu, tasks);
+    if (coreQuick.length) {
+      coreQuick.forEach((t) => rvState.matchedTasks.push(t));
+      secsHtml +=
+        '<section class="rv-sec" data-rv-core="1">' +
+        `<div class="rv-sec-hd"><span>常用推荐 · 一键启用</span><span class="cnt num">${coreQuick.length}</span></div>` +
+        `<div class="card">${coreQuick.map((t) => rvTaskRowHtml(t, tasks[t] || {}, "")).join("")}</div>` +
+        "</section>";
+    }
+
+    if (moreCount > 0) {
+      const openMore = !!rvState.moreCatsOpen;
+      let moreInner = "";
+      moreCategories.forEach(({ cat, items }) => {
+        items.forEach((t) => rvState.matchedTasks.push(t));
+        const rowsHtml = items.map((t) => rvTaskRowHtml(t, tasks[t] || {}, "")).join("");
+        moreInner +=
+          '<section class="rv-sec">' +
+          `<div class="rv-sec-hd"><span>${esc(rvTr(cat, cat))}</span><span class="cnt num">${items.length}</span></div>` +
+          `<div class="card">${rowsHtml}</div></section>`;
+      });
+      secsHtml +=
+        '<div class="rv-more-cats">' +
+        `<button type="button" class="rv-more-cats-btn" id="rvMoreCatsTog" aria-expanded="${openMore ? "true" : "false"}">` +
+        `<span>${openMore ? `收起其余 ${moreCount} 项副本与历史任务` : `展开其余 ${moreCount} 项副本与历史任务`}</span>` +
+        `<span class="rv-more-cats-ico" aria-hidden="true">${openMore ? chevUpSvg(14) : chevDownSvg(14)}</span>` +
+        "</button>" +
+        `<div class="acc-wrap${openMore ? " open" : ""}" id="rvMoreCatsBody"><div class="acc-in">${moreInner}</div></div>` +
+        "</div>";
+    }
+  } else {
+    cats.forEach((cat) => {
+      if (rvState.cat !== "all" && rvState.cat !== cat) return;
+      const items = (menu[cat] || []).filter((t) => {
+        const info = tasks[t] || {};
+        if (rvState.onlyEnabled && !(info.has_scheduler && info.enable)) return false;
+        if (q) {
+          const zh = rvTr(t, "").toLowerCase();
+          const sub = getTaskSubtitle(t).toLowerCase();
+          if (zh.indexOf(q) < 0 && t.toLowerCase().indexOf(q) < 0 && sub.indexOf(q) < 0) return false;
+        }
+        return true;
+      });
+      if (!items.length) return;
+      items.forEach((t) => rvState.matchedTasks.push(t));
+      const rowsHtml = items.map((t) => rvTaskRowHtml(t, tasks[t] || {}, q)).join("");
+      secsHtml +=
+        '<section class="rv-sec">' +
+        `<div class="rv-sec-hd"><span>${esc(rvTr(cat, cat))}</span><span class="cnt num">${items.length}</span></div>` +
+        `<div class="card">${rowsHtml}</div></section>`;
     });
-    if (!items.length) return;
-    items.forEach((t) => rvState.matchedTasks.push(t));
-    const rowsHtml = items.map((t) => rvTaskRowHtml(t, tasks[t] || {}, q)).join("");
-    secsHtml +=
-      '<section class="rv-sec">' +
-      `<div class="rv-sec-hd"><span>${esc(rvTr(cat, cat))}</span><span class="cnt num">${items.length}</span></div>` +
-      `<div class="card">${rowsHtml}</div></section>`;
-  });
+  }
 
   if (!secsHtml) {
     secsHtml = `<div class="card rv-empty">${
@@ -491,6 +527,7 @@ export async function openRoleView(pid, opts = {}) {
     rvState.cat = "all";
     rvState.onlyEnabled = false;
     rvState.search = "";
+    rvState.moreCatsOpen = false;
   }
   if (opts.push) {
     const url =
@@ -745,6 +782,23 @@ export function initRoleCatalog() {
   });
 
   $("rvList").addEventListener("click", (e) => {
+    const moreBtn = e.target.closest("#rvMoreCatsTog");
+    if (moreBtn) {
+      rvState.moreCatsOpen = !rvState.moreCatsOpen;
+      moreBtn.setAttribute("aria-expanded", rvState.moreCatsOpen ? "true" : "false");
+      const bodyEl = $("rvMoreCatsBody");
+      if (bodyEl) bodyEl.classList.toggle("open", rvState.moreCatsOpen);
+      const lbl = moreBtn.querySelector("span");
+      const ico = moreBtn.querySelector(".rv-more-cats-ico");
+      if (lbl) {
+        lbl.textContent = rvState.moreCatsOpen
+          ? lbl.textContent.replace(/^展开/, "收起")
+          : lbl.textContent.replace(/^收起/, "展开");
+      }
+      if (ico) ico.innerHTML = rvState.moreCatsOpen ? chevUpSvg(14) : chevDownSvg(14);
+      return;
+    }
+
     const nowBtn = e.target.closest("[data-rv-run-now]");
     if (nowBtn) {
       e.stopPropagation();

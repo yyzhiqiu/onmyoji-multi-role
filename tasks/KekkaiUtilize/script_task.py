@@ -124,6 +124,12 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
         self._register_unknown_closers()
         self._checkin_note = self.maybe_daily_checkin()
         con = self.config.kekkai_utilize.utilize_config
+        if getattr(con, 'gift_room_daily_free', False):
+            gift_note = self.maybe_daily_gift_room_free()
+            if gift_note:
+                self._checkin_note = (
+                    f'{self._checkin_note}；{gift_note}' if self._checkin_note else gift_note
+                )
         self.goto_page(page_guild)
 
         # 进入寮结界
@@ -626,6 +632,61 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
                     )
         except Exception as exc:
             logger.warning(f'每日签到：写入今日签到缓存失败：{exc}')
+
+    def _is_gift_room_free_done_today(self) -> bool:
+        pid = self._checkin_role_pid()
+        if not pid:
+            return False
+        try:
+            from module.role_store import database
+            with database() as db:
+                row = db.execute('SELECT v FROM meta WHERE k=?', (f'gift_room_free_done:{pid}',)).fetchone()
+            return bool(row and row[0] == self._today_shanghai_str())
+        except Exception as exc:
+            logger.warning(f'礼包屋每日礼包：读取今日缓存失败，继续检查：{exc}')
+            return False
+
+    def _mark_gift_room_free_done_today(self) -> None:
+        pid = self._checkin_role_pid()
+        if not pid:
+            return
+        try:
+            from module.role_store import database
+            today = self._today_shanghai_str()
+            with database() as db:
+                db.execute('INSERT OR REPLACE INTO meta(k,v) VALUES(?,?)', (f'gift_room_free_done:{pid}', today))
+        except Exception as exc:
+            logger.warning(f'礼包屋每日礼包：写入今日缓存失败：{exc}')
+
+    def maybe_daily_gift_room_free(self):
+        """每日首次跑结界蹭卡时顺手去礼包屋领取免费「每日礼包」（累计 50 天领整黑蛋）。
+
+        按角色记录北京时间当日幂等标记：当天已领过或已确认领完则 0 毫秒直接跳过，
+        绝不重复进商店，也绝不因异常阻塞结界蹭卡。
+        """
+        if self._is_gift_room_free_done_today():
+            return None
+        try:
+            from tasks.DailyTrifles.script_task import ScriptTask as DailyTriflesTask
+
+            dt = DailyTriflesTask(self.config, self.device)
+            note = dt.run_store_sign()
+            try:
+                self.goto_page(page_main)
+            except CRITICAL_TASK_EXCEPTIONS:
+                raise
+            except Exception as exc:
+                logger.warning(f'礼包屋每日礼包：返回庭院失败，交由后续导航恢复：{exc}')
+
+            if note in ('礼包屋每日礼包已领取', '礼包屋每日礼包今日已领'):
+                self._mark_gift_room_free_done_today()
+                return '礼包屋免费礼包已领' if note == '礼包屋每日礼包已领取' else None
+            return None
+        except CRITICAL_TASK_EXCEPTIONS:
+            raise
+        except Exception as exc:
+            logger.warning(f'礼包屋每日礼包未完成，继续寄养：{exc}')
+            return None
 
     def _maybe_refresh_affairs_if_glowing(self):
         """午间(12-20点)/晚间(20-24点)若庭院事务发光红点重新亮起，顺手一键补领体力/寮包/周末加成。"""

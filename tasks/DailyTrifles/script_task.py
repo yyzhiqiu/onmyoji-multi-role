@@ -230,6 +230,21 @@ class ScriptTask(GameUi, Summon, DailyTriflesAssets):
         self.goto_page(page_main)
         return ' · '.join(notes)
 
+    def _mark_gift_room_free_done_today(self) -> None:
+        """同步写入当日幂等标记，避免 DailyTrifles 与 KekkaiUtilize 同日重复进入礼包屋。"""
+        cfg = getattr(self, 'config', None)
+        pid = str(getattr(cfg, 'config_name', '') or '')
+        if not re.fullmatch(r'r[0-9a-f]{24}', pid):
+            return
+        try:
+            from datetime import timezone
+            from module.role_store import database
+            today = datetime.now(timezone(timedelta(hours=8))).strftime('%Y-%m-%d')
+            with database() as db:
+                db.execute('INSERT OR REPLACE INTO meta(k,v) VALUES(?,?)', (f'gift_room_free_done:{pid}', today))
+        except Exception as exc:
+            logger.warning(f'礼包屋每日礼包：写入当日缓存失败：{exc}')
+
     def _ocr_gift_room_tokens(self):
         from module.ocr.models import get_ocr_model
         from module.ocr.vision_ocr import prepare_bgr_crop
@@ -293,11 +308,13 @@ class ScriptTask(GameUi, Summon, DailyTriflesAssets):
                         break
                     self.ui_reward_appear_click()
                 logger.info('礼包屋免费「每日礼包」领取成功')
+                self._mark_gift_room_free_done_today()
                 return '礼包屋每日礼包已领取'
 
             tokens = self._ocr_gift_room_tokens()
             action, pt = find_free_daily_gift_action(tokens)
             if action == 'already_claimed':
+                self._mark_gift_room_free_done_today()
                 if clicked > 0:
                     logger.info('礼包屋免费「每日礼包」已变为已领取状态')
                     return '礼包屋每日礼包已领取'

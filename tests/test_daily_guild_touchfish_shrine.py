@@ -313,6 +313,88 @@ class TestShrineAndAffairsRefresh(unittest.TestCase):
         self.assertEqual(slot(20), "eve")
         self.assertEqual(slot(23), "eve")
 
+    def test_kekkai_utilize_gift_room_daily_free_idempotency_and_error_isolation(self):
+        src = (ROOT / "tasks/KekkaiUtilize/script_task.py").read_text(encoding="utf-8")
+        self.assertIn("def maybe_daily_gift_room_free(self):", src)
+        self.assertIn("gift_room_free_done:", src)
+        self.assertIn("getattr(con, 'gift_room_daily_free', False)", src)
+
+        # Verify config field exists and defaults to True
+        cfg_src = (ROOT / "tasks/KekkaiUtilize/config.py").read_text(encoding="utf-8")
+        self.assertIn("gift_room_daily_free: bool = Field(default=True", cfg_src)
+
+        # Exercise maybe_daily_gift_room_free method logic directly
+        start = src.index("    def maybe_daily_gift_room_free(self):")
+        end = src.index("\n    def _maybe_refresh_affairs_if_glowing(self):")
+        fn_src = "\n".join(line[4:] for line in src[start:end].splitlines())
+
+        class CriticalErr(Exception):
+            pass
+
+        ns = {
+            "CRITICAL_TASK_EXCEPTIONS": (CriticalErr,),
+            "page_main": "page_main",
+            "logger": types.SimpleNamespace(warning=lambda *a, **k: None, info=lambda *a, **k: None),
+        }
+        exec(fn_src, ns)
+        fn = ns["maybe_daily_gift_room_free"]
+
+        calls = []
+        marks = []
+
+        class FakeTask:
+            def __init__(self, done_today=False):
+                self._done = done_today
+                self.config = "cfg"
+                self.device = "dev"
+
+            def _is_gift_room_free_done_today(self):
+                return self._done
+
+            def _mark_gift_room_free_done_today(self):
+                marks.append("marked")
+
+            def goto_page(self, p):
+                calls.append(("goto", p))
+
+        # Case 1: Already done today -> 0ms skip, never imports/calls DailyTrifles
+        self.assertIsNone(fn(FakeTask(done_today=True)))
+        self.assertEqual(calls, [])
+
+        # Case 2: Claims successfully -> marks today & returns summary note
+        def _fake_dt_mod(return_val=None, exc=None):
+            class _DT:
+                def __init__(self, c, d):
+                    pass
+
+                def run_store_sign(self):
+                    calls.append("run_store_sign")
+                    if exc is not None:
+                        raise exc
+                    return return_val
+
+            return types.SimpleNamespace(ScriptTask=_DT)
+
+        with patch.dict(sys.modules, {"tasks.DailyTrifles.script_task": _fake_dt_mod("礼包屋每日礼包已领取")}):
+            res = fn(FakeTask(done_today=False))
+        self.assertEqual(res, "礼包屋免费礼包已领")
+        self.assertEqual(marks, ["marked"])
+        self.assertIn(("goto", "page_main"), calls)
+
+        # Case 3: Already claimed -> marks today, returns None (quiet)
+        marks.clear()
+        with patch.dict(sys.modules, {"tasks.DailyTrifles.script_task": _fake_dt_mod("礼包屋每日礼包今日已领")}):
+            res2 = fn(FakeTask(done_today=False))
+        self.assertIsNone(res2)
+        self.assertEqual(marks, ["marked"])
+
+        # Case 4: Transient exception is isolated; critical exception propagates
+        with patch.dict(sys.modules, {"tasks.DailyTrifles.script_task": _fake_dt_mod(exc=RuntimeError("ocr glitch"))}):
+            self.assertIsNone(fn(FakeTask(done_today=False)))
+        with patch.dict(sys.modules, {"tasks.DailyTrifles.script_task": _fake_dt_mod(exc=CriticalErr("takeover"))}):
+            with self.assertRaises(CriticalErr):
+                fn(FakeTask(done_today=False))
+
 
 if __name__ == "__main__":
     unittest.main()
