@@ -1,4 +1,4 @@
-import { esc, shanghaiNowStr } from "../core/format.js";
+import { esc, shanghaiNow } from "../core/format.js";
 import { buildMatrixView } from "../core/ops-model.js";
 import { loadBoard, loadCatalog, refreshAll } from "../services/poller.js";
 import { api, data, rvTr } from "../state/store.js";
@@ -117,7 +117,7 @@ async function handleCellToggle(pid, task, nextEnable) {
   showMatrixErr("");
   renderMatrixSheet();
   try {
-    await api.saveTaskArg(pid, task, "scheduler", "enable", nextEnable);
+    await api.saveTaskArg(pid, task, "scheduler", "enable", "boolean", nextEnable);
     await Promise.all([loadBoard(), loadCatalog(false)]);
     toast(`${rvTr(task, task)}已${nextEnable ? "开启" : "暂停"}`);
   } catch (e) {
@@ -140,7 +140,7 @@ async function handleColToggle(task, nextEnable) {
   renderMatrixSheet();
   try {
     const results = await Promise.allSettled(
-      pids.map((pid) => api.saveTaskArg(pid, task, "scheduler", "enable", nextEnable)),
+      pids.map((pid) => api.saveTaskArg(pid, task, "scheduler", "enable", "boolean", nextEnable)),
     );
     const failed = results.filter((r) => r.status === "rejected").length;
     await Promise.all([loadBoard(), loadCatalog(false)]);
@@ -164,9 +164,9 @@ async function handleRunNow(pid, task) {
   showMatrixErr("");
   renderMatrixSheet();
   try {
-    const nowStr = shanghaiNowStr();
-    await api.saveTaskArg(pid, task, "scheduler", "enable", true);
-    await api.saveTaskArg(pid, task, "scheduler", "next_run", nowStr);
+    const nowStr = shanghaiNow();
+    await api.saveTaskArg(pid, task, "scheduler", "enable", "boolean", true);
+    await api.saveTaskArg(pid, task, "scheduler", "next_run", "date_time", nowStr);
     await refreshAll();
     toast(`已将「${rvTr(task, task)}」设为立即执行`);
   } catch (e) {

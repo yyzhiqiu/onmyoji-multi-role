@@ -190,6 +190,43 @@ class TestCaddyAndRouteContracts(unittest.TestCase):
         for path in blocked_paths:
             self.assertIsNone(pattern.fullmatch(path), f"@oasroute MUST block {path}")
 
+    def test_workbench_es_module_named_imports_resolve_cleanly(self):
+        """Every relative ES module named import in workbench/js/ must resolve to a real export."""
+        wb_js = repo_path("workbench", "js")
+        exports_by_file: dict[Path, set[str]] = {}
+        for js_file in sorted(wb_js.rglob("*.js")):
+            txt = js_file.read_text(encoding="utf-8")
+            exps = set(re.findall(r"\bexport\s+(?:async\s+)?(?:function|const|let|var|class)\s+([A-Za-z0-9_$]+)", txt))
+            for blk in re.findall(r"\bexport\s*\{([^}]+)\}", txt):
+                for item in blk.split(","):
+                    parts = item.strip().split(" as ")
+                    sym = (parts[-1] if parts else "").strip()
+                    if sym:
+                        exps.add(sym)
+            exports_by_file[js_file.resolve()] = exps
+
+        broken: list[tuple[str, str, str]] = []
+        for js_file in sorted(wb_js.rglob("*.js")):
+            txt = js_file.read_text(encoding="utf-8")
+            for m in re.finditer(
+                r"import\s*\{([^}]+)\}\s*from\s*['\"](\./[^'\"]+|\.\./[^'\"]+)['\"]",
+                txt,
+                re.S,
+            ):
+                target = (js_file.parent / m.group(2)).resolve()
+                if not target.is_file():
+                    broken.append((str(js_file.relative_to(wb_js)), m.group(2), "<MISSING_FILE>"))
+                    continue
+                avail = exports_by_file.get(target, set())
+                for item in m.group(1).split(","):
+                    raw = item.strip()
+                    if not raw:
+                        continue
+                    sym = raw.split(" as ")[0].strip()
+                    if sym and sym not in avail:
+                        broken.append((str(js_file.relative_to(wb_js)), m.group(2), sym))
+        self.assertEqual(broken, [], f"Broken ES module named imports in workbench/js: {broken}")
+
     def test_caddyfile_security_headers_and_csrf_rules(self):
         caddy = repo_path("deploy", "Caddyfile.example").read_text(encoding="utf-8")
         self.assertIn("header_up X-Real-IP {remote_host}", caddy)
