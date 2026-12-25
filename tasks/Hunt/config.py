@@ -12,7 +12,7 @@ from tasks.Component.config_base import ConfigBase, Time, dynamic_hide
 class HuntTime(ConfigBase):
     # 自定义运行时间
     kirin_time: Time = Field(default=Time(hour=19, minute=0, second=0))
-    netherworld_time: Time = Field(default=Time(hour=19, minute=0, second=0))
+    netherworld_time: Time = Field(default=Time(hour=17, minute=0, second=0))
 
 
 class HuntConfig(BaseModel):

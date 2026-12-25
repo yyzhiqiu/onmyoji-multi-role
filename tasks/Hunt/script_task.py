@@ -52,7 +52,7 @@ class ScriptTask(GameUi, GeneralBattle, GeneralInvite, SwitchSoul, HuntAssets):
     def check_datetime(self) -> bool:
         """
         检查日期和时间, 会设置是麒麟还是阴界之门
-        :return: 符合麒麟19:00-21:00、阴界19:00-23:00的时间返回True, 否则返回False
+        :return: 符合麒麟6:00-23:00、阴界17:00-23:00的时间返回True, 否则返回False
         """
         now = datetime.now()
         day_of_week = now.weekday()
@@ -67,7 +67,7 @@ class ScriptTask(GameUi, GeneralBattle, GeneralInvite, SwitchSoul, HuntAssets):
             self.tomorrow_kirin_day = True
 
         now = datetime.now()
-        # 如果时间在可执行时间(麒麟日6:00、阴界日19:00)之前则设定时间为当天的自定义时间，返回False
+        # 如果时间在可执行时间(麒麟日6:00、阴界日17:00)之前则设定时间为当天的自定义时间，返回False
         # 如果是在可执行时间则返回True
         if self.kirin_day:
             logger.info('Today is the Kirin day')
