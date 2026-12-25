@@ -1526,7 +1526,6 @@ class TestDailyMailMatrixDiagnosticsAndTailSlimming(unittest.TestCase):
                     "use_ssl": True,
                     "username": "sender@example.test",
                     "password": "dummy-secret-value",
-                    "sender_name": "OAS测试",
                     "recipients": ["ops@example.test"],
                     "cooldown_seconds": 1800,
                     "events": {"task_skipped": True, "auth_expired": True, "hard_stop": False},
@@ -1565,8 +1564,8 @@ class TestDailyMailMatrixDiagnosticsAndTailSlimming(unittest.TestCase):
                 def login(self, user, pwd):
                     self.user = user
 
-                def send_message(self, msg):
-                    sent_messages.append(msg)
+                def send_message(self, msg, from_addr=None, to_addrs=None):
+                    sent_messages.append((msg, from_addr, to_addrs))
 
             stubs = {
                 "filelock": _stub_mod("filelock", FileLock=_DummyLock, Timeout=TimeoutError),
@@ -1594,7 +1593,15 @@ class TestDailyMailMatrixDiagnosticsAndTailSlimming(unittest.TestCase):
                     )
                     self.assertTrue(ok1)
                     self.assertEqual(len(sent_messages), 1)
-                    attachments = list(sent_messages[0].iter_attachments())
+                    msg0, env_from, env_to = sent_messages[0]
+                    self.assertEqual(env_from, "sender@example.test")
+                    self.assertEqual(env_to, ["ops@example.test"])
+                    self.assertEqual(msg0["From"], "sender@example.test")
+                    self.assertTrue(msg0["Date"])
+                    self.assertTrue(msg0["Message-ID"].startswith("<") and msg0["Message-ID"].endswith("@example.test>"))
+                    body_text = msg0.get_body(preferencelist=("plain",)).get_content()
+                    self.assertTrue(body_text.startswith("请立刻在主聊天通知我以下异常，只描述现象：\n"))
+                    attachments = list(msg0.iter_attachments())
                     self.assertEqual(len(attachments), 1)
                     self.assertEqual(attachments[0].get_filename(), f"{pid1}-RichMan.jpg")
 

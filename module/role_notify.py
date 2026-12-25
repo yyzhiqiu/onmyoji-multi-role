@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
-from email.utils import formataddr
+from email.utils import format_datetime, formataddr, make_msgid
 import json
 import os
 from pathlib import Path
@@ -23,6 +23,7 @@ from module.role_store import D, database
 _TZ_SH = timezone(timedelta(hours=8))
 _DEFAULT_COOLDOWN_SECONDS = 1800
 _MAX_ATTACHMENT_BYTES = 2 * 1024 * 1024
+_DEFAULT_BODY_PREFIX = '请立刻在主聊天通知我以下异常，只描述现象：'
 
 EVENT_TITLES = {
     'auth_expired': '账号授权已过期（需重新扫码）',
@@ -67,6 +68,8 @@ def load_notify_config() -> dict[str, Any] | None:
         ]
     if 'OAS_NOTIFY_ENABLED' in os.environ:
         cfg['enabled'] = os.environ['OAS_NOTIFY_ENABLED'].strip().lower() in ('1', 'true', 'yes', 'on')
+    if 'OAS_NOTIFY_BODY_PREFIX' in os.environ:
+        cfg['body_prefix'] = os.environ['OAS_NOTIFY_BODY_PREFIX'].strip()
 
     if not cfg.get('enabled'):
         return None
@@ -99,7 +102,12 @@ def load_notify_config() -> dict[str, Any] | None:
         'use_ssl': bool(cfg.get('use_ssl', port == 465)),
         'username': user,
         'password': pwd,
-        'sender_name': str(cfg.get('sender_name') or '阴阳师多角色运维').strip(),
+        'sender_name': str(cfg.get('sender_name') or '').strip(),
+        'body_prefix': (
+            str(cfg['body_prefix']).strip()
+            if 'body_prefix' in cfg and cfg['body_prefix'] is not None
+            else _DEFAULT_BODY_PREFIX
+        ),
         'recipients': recipients,
         'cooldown_seconds': cooldown,
         'events': cfg.get('events') if isinstance(cfg.get('events'), dict) else {},
@@ -168,6 +176,8 @@ def build_alert_message(
 ) -> EmailMessage:
     """Build a UTF-8 alert EmailMessage (optionally attaching diagnostic frame)."""
     sh_now = now_dt or datetime.now(_TZ_SH)
+    if sh_now.tzinfo is None:
+        sh_now = sh_now.replace(tzinfo=_TZ_SH)
     stamp = sh_now.strftime('%Y-%m-%d %H:%M:%S')
     title = EVENT_TITLES.get(event_kind, event_kind)
 
@@ -177,10 +187,14 @@ def build_alert_message(
     if task:
         subject_parts.append(task)
 
-    lines = [
+    lines: list[str] = []
+    body_prefix = str(cfg.get('body_prefix') or '').strip()
+    if body_prefix:
+        lines.append(body_prefix)
+    lines.extend([
         f'告警类型：{title}',
         f'发生时间：{stamp} (Asia/Shanghai)',
-    ]
+    ])
     if role_label:
         lines.append(f'涉及角色：{role_label}')
     if task:
@@ -192,10 +206,16 @@ def build_alert_message(
     if attachment is not None:
         lines.append(f'现场截图：已附带 ({attachment[2]})')
 
+    sender_addr = cfg['username']
+    sender_name = str(cfg.get('sender_name') or '').strip()
+    sender_domain = sender_addr.rsplit('@', 1)[1].strip() if '@' in sender_addr else None
+
     msg = EmailMessage()
     msg['Subject'] = ' · '.join(subject_parts)
-    msg['From'] = formataddr((cfg.get('sender_name') or 'OAS', cfg['username']))
+    msg['From'] = formataddr((sender_name, sender_addr)) if sender_name else sender_addr
     msg['To'] = ', '.join(cfg['recipients'])
+    msg['Date'] = format_datetime(sh_now)
+    msg['Message-ID'] = make_msgid(domain=sender_domain or None)
     msg.set_content('\n'.join(lines) + '\n', charset='utf-8')
 
     if attachment is not None:
@@ -207,16 +227,18 @@ def build_alert_message(
 def _deliver_smtp(cfg: dict[str, Any], msg: EmailMessage, *, timeout: float = 15.0) -> None:
     host = cfg['smtp_host']
     port = int(cfg['smtp_port'])
+    from_addr = cfg['username']
+    to_addrs = list(cfg['recipients'])
     if cfg.get('use_ssl', True):
         with smtplib.SMTP_SSL(host, port, timeout=timeout) as server:
             server.login(cfg['username'], cfg['password'])
-            server.send_message(msg)
+            server.send_message(msg, from_addr=from_addr, to_addrs=to_addrs)
     else:
         with smtplib.SMTP(host, port, timeout=timeout) as server:
             server.ehlo()
             server.starttls()
             server.login(cfg['username'], cfg['password'])
-            server.send_message(msg)
+            server.send_message(msg, from_addr=from_addr, to_addrs=to_addrs)
 
 
 def send_alert(
