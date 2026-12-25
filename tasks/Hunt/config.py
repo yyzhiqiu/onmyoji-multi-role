@@ -18,6 +18,7 @@ class HuntTime(ConfigBase):
 class HuntConfig(BaseModel):
     kirin_group_team: str = Field(default='-1,-1', description='switch_group_team_help')
     netherworld_group_team: str = Field(default='-1,-1')
+    netherworld_force_quit: bool = Field(default=False, description='netherworld_force_quit_help')
 
 
 class HuntGeneralBattleConfig(GeneralBattleConfig):

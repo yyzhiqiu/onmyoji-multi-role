@@ -117,6 +117,17 @@ def _mark_emulator_dirty(reason: str, db=None) -> None:
     clear_verified_yard_role(db=db)
 
 
+def _clear_emulator_dirty(db=None) -> None:
+    try:
+        from module import role_handoff as handoff
+        fn = getattr(handoff, 'clear_emulator_dirty', None)
+        if callable(fn):
+            fn(db=db)
+            return
+    except Exception:
+        pass
+
+
 def set_verified_yard_role(db, pid: str, account: str, uid: str, *, at: float | None = None) -> None:
     payload = json.dumps(
         {
@@ -1090,37 +1101,54 @@ def run_job(pid, command, due):
             )
 
         result = getattr(script_task, 'result_message', '') or ('失败，按配置重试' if scheduled_failure else '完成')
+        force_quit_handoff = bool(
+            getattr(script_task, 'force_quit_handoff', False)
+            and not preflight_recheck
+            and not soft_deferred
+        )
         passthrough_exc = None
         final_in_yard = False
-        try:
-            cur_page = kind(frame())
-            if cur_page == 'other':
-                if preflight_recheck or soft_deferred:
-                    # 延后重试时也要安全释放模拟器；未知页面不盲点，软延后时直接在锁内重开回登录页。
-                    if not return_from_known_page(config, device):
-                        if soft_deferred:
-                            from module.role_vision import wait as wait_login_pages
-                            if not relaunch_to_entry(device, wait_login_pages, LAUNCH_ENTRY_TIMEOUT):
-                                _mark_emulator_dirty(f'{command} 软延后重启回登录入口未完成')
-                        cleanup_errors.append(
-                            '异常延后时未识别到可安全退出的页面' if soft_deferred else '寄养复查时未识别到可安全退出的页面'
-                        )
+        if force_quit_handoff:
+            display_name = row.get('manual_name') or row.get('recognized_name') or name
+            logger.info(
+                f"角色任务 | {row['zone']} · {display_name} | {command} | "
+                f"战斗已启动，执行大退交接（直接结束游戏进程，保留后台战斗）"
+            )
+            try:
+                device.app_stop()
+                time.sleep(1.5)
+            except Exception as exc:
+                cleanup_errors.append(f'大退停止游戏失败：{board.reason(exc)}')
+        else:
+            try:
+                cur_page = kind(frame())
+                if cur_page == 'other':
+                    if preflight_recheck or soft_deferred:
+                        # 延后重试时也要安全释放模拟器；未知页面不盲点，软延后时直接在锁内重开回登录页。
+                        if not return_from_known_page(config, device):
+                            if soft_deferred:
+                                from module.role_vision import wait as wait_login_pages
+                                if not relaunch_to_entry(device, wait_login_pages, LAUNCH_ENTRY_TIMEOUT):
+                                    _mark_emulator_dirty(f'{command} 软延后重启回登录入口未完成')
+                            cleanup_errors.append(
+                                '异常延后时未识别到可安全退出的页面' if soft_deferred else '寄养复查时未识别到可安全退出的页面'
+                            )
+                        else:
+                            final_in_yard = True
                     else:
+                        home()
                         final_in_yard = True
-                else:
-                    home()
+                elif cur_page == 'yard':
                     final_in_yard = True
-            elif cur_page == 'yard':
-                final_in_yard = True
-        except Exception as exc:
-            if passthrough_errors and isinstance(exc, passthrough_errors):
-                passthrough_exc = exc
-                cleanup_errors.append(board.reason(exc))
-            elif isinstance(exc, (*navigation_errors, RotationError)):
-                # 执行至此说明下次调度时间已推进，收尾回庭院异常统一记入提醒并交由下次交接恢复，不再锁死角色。
-                cleanup_errors.append(board.reason(exc))
-            else:
-                raise
+            except Exception as exc:
+                if passthrough_errors and isinstance(exc, passthrough_errors):
+                    passthrough_exc = exc
+                    cleanup_errors.append(board.reason(exc))
+                elif isinstance(exc, (*navigation_errors, RotationError)):
+                    # 执行至此说明下次调度时间已推进，收尾回庭院异常统一记入提醒并交由下次交接恢复，不再锁死角色。
+                    cleanup_errors.append(board.reason(exc))
+                else:
+                    raise
 
         if cleanup_errors:
             result += '；收尾未完成：' + '，'.join(dict.fromkeys(cleanup_errors))
@@ -1143,7 +1171,11 @@ def run_job(pid, command, due):
             )
             if recorded_result != result:
                 board.add(db, pid, command, "收尾", level, result)
-            if final_in_yard and not cleanup_errors and not preflight_recheck and not soft_deferred and passthrough_exc is None:
+            if force_quit_handoff and not cleanup_errors and passthrough_exc is None:
+                clear_verified_yard_role(db=db)
+                db.execute("DELETE FROM meta WHERE k='emulator_login_account' AND v=?", (row['account'],))
+                _clear_emulator_dirty(db=db)
+            elif final_in_yard and not cleanup_errors and not preflight_recheck and not soft_deferred and passthrough_exc is None:
                 set_verified_yard_role(db, pid, row['account'], uid)
             else:
                 clear_verified_yard_role(db=db)
@@ -1572,6 +1604,8 @@ def serve():
                             )
                         else:
                             noop_backoff.pop(job_key, None)
+                        if last_account and not _current_emulator_account():
+                            last_account = None
 
                     cache.pop(pid, None)
                     profiles.release(pid, problem)

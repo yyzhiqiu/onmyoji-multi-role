@@ -479,12 +479,15 @@ def task_rule_summaries(cfg_dict):
         )
         if soul_on:
             parts.append('换御魂')
+        if bool((de.get('fast_quit_config') or {}).get('force_quit_after_battle')):
+            parts.append('进战大退')
         out['DemonEncounter'] = (de_en, ' · '.join(parts))
 
     ht = cfg_dict.get('hunt')
     if isinstance(ht, dict):
         ht_en = bool((ht.get('scheduler') or {}).get('enable', False))
         ht_time = ht.get('hunt_time') or {}
+        ht_cfg = ht.get('hunt_config') or {}
         parts = []
         kirin = str(ht_time.get('kirin_time') or '').strip()[:5]
         nether = str(ht_time.get('netherworld_time') or '').strip()[:5]
@@ -492,6 +495,8 @@ def task_rule_summaries(cfg_dict):
             parts.append(f'麒麟 {kirin}')
         if nether:
             parts.append(f'阴界 {nether}')
+        if isinstance(ht_cfg, dict) and ht_cfg.get('netherworld_force_quit'):
+            parts.append('阴界大退')
         if parts:
             out['Hunt'] = (ht_en, ' · '.join(parts))
 

@@ -79,6 +79,97 @@ class GeneralBattle(BattleWait, GeneralBuff):
             sleep(random.uniform(0.4, 0.8))
         return False
 
+    def confirm_battle_started_for_force_quit(
+        self,
+        config: GeneralBattleConfig = None,
+        *,
+        settle_seconds: float = 5.0,
+        timeout: float = 65.0,
+        prepare_filter=None,
+    ) -> str:
+        """进入战斗并点完准备，确认服务端正式开打后立即返回以便大退托管。
+
+        返回值：
+        - ``'started'``：已连续两帧确认离开准备界面并进入真实战斗，且稳跑完 ``settle_seconds``；
+        - ``'finished'``：等待/缓冲期间战斗已经直接出现胜负或结算画面（交由常规流程收尾）；
+        - ``'timeout'``：超时仍未确认进入真实战斗（交由常规 ``battle_wait`` 兜底，绝不盲目大退）。
+        """
+        if config is None:
+            config = GeneralBattleConfig()
+        self.device.click_record_clear()
+        self.device.stuck_record_clear()
+        self.device.stuck_record_add('BATTLE_STATUS_S')
+
+        confed = False
+        prepare_clicked = False
+        real_battle_frames = 0
+        deadline = time.monotonic() + float(timeout)
+
+        def _battle_already_ended() -> bool:
+            return bool(
+                self.appear(self.I_WIN)
+                or self.appear(self.I_DE_WIN)
+                or self.appear(self.I_FALSE)
+                or self.appear(self.I_REWARD)
+            )
+
+        while time.monotonic() < deadline:
+            self.screenshot()
+            detect_rec = getattr(self.device, 'detect_record', None)
+            if detect_rec is not None and 'BATTLE_STATUS_S' not in detect_rec:
+                self.device.stuck_record_add('BATTLE_STATUS_S')
+            if _battle_already_ended():
+                logger.info('Force-quit monitor saw battle already ended before handoff')
+                return 'finished'
+            if self.appear_then_click(self.I_DISABLE_7DAYS_DIFF_SOUL, interval=0.6):
+                continue
+            if self.appear_then_click(self.I_CONFIRM_CLOSE_DIFF_SOUL, interval=0.6):
+                continue
+
+            in_prepare = self.is_in_prepare(False)
+            if in_prepare:
+                real_battle_frames = 0
+                if not getattr(config, 'lock_team_enable', False):
+                    if not confed:
+                        self.switch_preset_team(config.preset_enable, config.preset_group, config.preset_team)
+                        confed = True
+                    if self.appear(self.I_PREPARE_HIGHLIGHT) and (prepare_filter is None or prepare_filter()):
+                        if self.appear_then_click(self.I_PREPARE_HIGHLIGHT, interval=1.5):
+                            prepare_clicked = True
+                            logger.info('Force-quit battle: clicked prepare button')
+                            continue
+                sleep(0.4)
+                continue
+
+            in_real = self.is_in_real_battle(False) or (
+                prepare_clicked and self.appear(self.I_EXIT) and not in_prepare
+            )
+            if in_real:
+                real_battle_frames += 1
+                if real_battle_frames >= 2:
+                    if getattr(config, 'green_enable', False):
+                        self.green_mark(config.green_enable, config.green_mark)
+                    logger.info(
+                        f'Force-quit battle confirmed started (prepare_clicked={prepare_clicked}), '
+                        f'settling {settle_seconds:.1f}s before handoff'
+                    )
+                    settle_end = time.monotonic() + max(0.0, float(settle_seconds))
+                    while time.monotonic() < settle_end:
+                        sleep(min(1.0, max(0.05, settle_end - time.monotonic())))
+                        self.screenshot()
+                        if _battle_already_ended():
+                            logger.info('Battle finished during force-quit settle window')
+                            return 'finished'
+                    return 'started'
+                sleep(0.4)
+                continue
+
+            real_battle_frames = 0
+            sleep(0.4)
+
+        logger.warning(f'Force-quit battle did not confirm real battle within {timeout:.0f}s, falling back to normal wait')
+        return 'timeout'
+
     def run_general_battle_back(self, config: GeneralBattleConfig = None, exit_four: bool = False) -> bool:
         """
         进入挑战然后直接返回

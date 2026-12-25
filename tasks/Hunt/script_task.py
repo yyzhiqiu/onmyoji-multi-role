@@ -168,7 +168,20 @@ class ScriptTask(GameUi, GeneralBattle, GeneralInvite, SwitchSoul, HuntAssets):
             logger.warning('Netherworld enter battle timeout (90s)')
             return
         logger.info('Start battle')
-        self.run_general_battle(self.config.hunt.netherworld_battle_config)
+        battle_cfg = self.config.hunt.netherworld_battle_config
+        if bool(getattr(self.config.hunt.hunt_config, 'netherworld_force_quit', False)):
+            fq_state = self.confirm_battle_started_for_force_quit(
+                battle_cfg,
+                settle_seconds=5.0,
+                timeout=50.0,
+                prepare_filter=self._prepare_button_is_bright,
+            )
+            if fq_state == 'started':
+                self.force_quit_handoff = True
+                self.result_message = '阴界之门已进战大退托管，奖励由邮箱发放'
+                logger.info(self.result_message)
+                return
+        self.run_general_battle(battle_cfg)
 
     def battle_wait(self, random_click_swipt_enable: bool) -> bool:
         """

@@ -292,16 +292,24 @@ class LoginNotices:
         return '自动关闭的加成（点取消）', point
 
     def _unfinished_battle(self, image):
-        """未完成战斗提示：出现时点“否”，不继续未完成的战斗（用户 2026-11-25 定）。
-        每 5 秒最多扫一次全帧 OCR，避免每帧 OCR 拖慢切号等待。只认同时出现
-        “未完成”与“继续”的正文，且在画面下半部分找到“否”或“取消”按钮才点；
-        找不到按钮不点，由等待超时走原有流程。注意：节流时间要在 OCR 扫完后
+        """未完成/刚刚的战斗提示：出现时点“否”，不继续未完成的战斗（用户 2026-11-25 定）。
+        每 5 秒最多扫一次全帧 OCR，避免每帧 OCR 拖慢切号等待。支持“是否继续未完成的战斗”
+        及“是否继续刚刚/正在进行的战斗”等文案变体，且在画面下半部分找到“否”或“取消”
+        按钮才点；找不到按钮不点，由等待超时走原有流程。注意：节流时间要在 OCR 扫完后
         再定——扫一帧本身就可能超过 5 秒，扫前定会让节流失效。"""
         kept = self._get_ocr_words_for_detector(image)
         if kept is None:
             return None
         text = ''.join(w.ocr_text.replace(' ', '') for w in kept)
-        if '未完成' not in text or '继续' not in text:
+        has_battle_prompt = (
+            ('未完成' in text and '继续' in text)
+            or (
+                '继续' in text
+                and '战斗' in text
+                and any(k in text for k in ('刚刚', '未完成', '正在进行', '是否继续', '上次'))
+            )
+        )
+        if not has_battle_prompt:
             return None
         point = _button_center(kept, ('否', '取消'))
         if point is None:

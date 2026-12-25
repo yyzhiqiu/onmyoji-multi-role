@@ -25,6 +25,13 @@ class BoxBuyConfig(BaseModel):
     box_buy_sushi: bool = Field(default=False, description='逢魔宝箱是否购买体力')
 
 
+class DemonFastQuitConfig(BaseModel):
+    force_quit_after_battle: bool = Field(
+        default=False,
+        description='demon_force_quit_help',
+    )
+
+
 class BestDemonBossSelect(BaseModel):
     best_demon_kiryou_utahime_select: bool = Field(title='Best Kiryou Utahime Select', default=False, description='极鬼灵歌姬是否开启')
     best_demon_shinkirou_select: bool = Field(title='Best Shinkirou Select', default=False, description='极蜃气楼是否开启')
@@ -131,6 +138,7 @@ class UtilizeScheduler(Scheduler):
 
 class DemonEncounter(ConfigBase):
     scheduler: UtilizeScheduler = Field(default_factory=UtilizeScheduler)
+    fast_quit_config: DemonFastQuitConfig = Field(default_factory=DemonFastQuitConfig)
     box_buy_config: BoxBuyConfig = Field(default_factory=BoxBuyConfig)
     best_demon_boss_config: BestDemonBossSelect = Field(default_factory=BestDemonBossSelect)
     demon_soul_config: DemonConfig = Field(default_factory=DemonConfig)

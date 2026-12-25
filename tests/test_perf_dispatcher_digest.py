@@ -915,5 +915,404 @@ class TestProductionBugFixes(unittest.TestCase):
             )
 
 
+class TestForceQuitBattleHandoff(unittest.TestCase):
+    def _load_general_battle(self):
+        stubs = {
+            "cv2": _stub_mod("cv2"),
+            "module": _stub_mod("module", __path__=[str(REPO_ROOT / "module")]),
+            "module.base": _stub_mod("module.base", __path__=[]),
+            "module.base.timer": _stub_mod("module.base.timer", Timer=object),
+            "module.base.utils": _stub_mod("module.base.utils", get_color=lambda *a: (0, 0, 0), color_similar=lambda *a: False),
+            "module.logger": _stub_mod("module.logger", logger=_logger_stub()),
+            "tasks": _stub_mod("tasks", __path__=[str(REPO_ROOT / "tasks")]),
+            "tasks.base_task": _stub_mod("tasks.base_task", BaseTask=type("BaseTask", (), {})),
+            "tasks.Component": _stub_mod("tasks.Component", __path__=[]),
+            "tasks.Component.GeneralBattle": _stub_mod("tasks.Component.GeneralBattle", __path__=[]),
+            "tasks.Component.GeneralBattle.assets": _stub_mod("tasks.Component.GeneralBattle.assets", GeneralBattleAssets=type("GBA", (), {})),
+            "tasks.Component.GeneralBattle.battle_wait": _stub_mod("tasks.Component.GeneralBattle.battle_wait", BattleWait=type("BW", (), {})),
+            "tasks.Component.GeneralBattle.config_general_battle": _stub_mod(
+                "tasks.Component.GeneralBattle.config_general_battle",
+                GreenMarkType=types.SimpleNamespace(GREEN_MAIN="MAIN"),
+                GreenMarkEnum=types.SimpleNamespace(CHOOSE="CHOOSE"),
+                GeneralBattleConfig=lambda **kw: types.SimpleNamespace(
+                    lock_team_enable=kw.get("lock_team_enable", False),
+                    preset_enable=kw.get("preset_enable", False),
+                    preset_group=kw.get("preset_group", 1),
+                    preset_team=kw.get("preset_team", 1),
+                    green_enable=kw.get("green_enable", False),
+                    green_mark=kw.get("green_mark", None),
+                ),
+            ),
+            "tasks.Component.GeneralBuff": _stub_mod("tasks.Component.GeneralBuff", __path__=[]),
+            "tasks.Component.GeneralBuff.config_buff": _stub_mod("tasks.Component.GeneralBuff.config_buff", BuffClass=object),
+            "tasks.Component.GeneralBuff.general_buff": _stub_mod("tasks.Component.GeneralBuff.general_buff", GeneralBuff=type("GBuff", (), {})),
+        }
+        return stubs
+
+    def test_confirm_battle_started_for_force_quit_state_machine(self):
+        with isolated_modules(self._load_general_battle()):
+            gb_mod = load_module_from_path(
+                "tasks.Component.GeneralBattle.general_battle",
+                REPO_ROOT / "tasks" / "Component" / "GeneralBattle" / "general_battle.py",
+            )
+
+            def _make_gb(frames):
+                gb = gb_mod.GeneralBattle.__new__(gb_mod.GeneralBattle)
+                gb.I_WIN = "WIN"
+                gb.I_DE_WIN = "DE_WIN"
+                gb.I_FALSE = "FALSE"
+                gb.I_REWARD = "REWARD"
+                gb.I_DISABLE_7DAYS_DIFF_SOUL = "DIFF7"
+                gb.I_CONFIRM_CLOSE_DIFF_SOUL = "DIFF_CFM"
+                gb.I_PREPARE_HIGHLIGHT = "PREP_HI"
+                gb.I_PREPARE_DARK = "PREP_DARK"
+                gb.I_BUFF = "BUFF"
+                gb.I_PRESET = "PRESET"
+                gb.I_PRESET_WIT_NUMBER = "PRESET_NUM"
+                gb.I_BATTLE_INFO = "BATTLE_INFO"
+                gb.I_EXIT = "EXIT"
+                idx = {"i": -1}
+                clicks = []
+                presets = []
+                gb.device = types.SimpleNamespace(
+                    detect_record=[],
+                    click_record_clear=lambda: None,
+                    stuck_record_clear=lambda: None,
+                    stuck_record_add=lambda s: gb.device.detect_record.append(s),
+                )
+
+                def screenshot():
+                    idx["i"] = min(idx["i"] + 1, len(frames) - 1)
+
+                def cur():
+                    return frames[max(0, idx["i"])]
+
+                gb.screenshot = screenshot
+                gb.appear = lambda target: target in cur()
+                gb.appear_then_click = lambda target, interval=None: (clicks.append(target), True)[1] if target in cur() else False
+                gb.switch_preset_team = lambda en, g, t: presets.append((en, g, t))
+                gb.green_mark = lambda en, m: None
+                return gb, clicks, presets
+
+            now = {"t": 100.0}
+
+            def tick_mono():
+                now["t"] += 0.5
+                return now["t"]
+
+            # 1) Prepare -> click prepare -> prepare_dark -> 2 frames BATTLE_INFO -> settle -> 'started'
+            gb, clicks, presets = _make_gb([
+                {"PREP_HI"},
+                {"PREP_DARK"},
+                {"BATTLE_INFO"},
+                {"BATTLE_INFO"},
+                {"BATTLE_INFO"},
+                {"BATTLE_INFO"},
+            ])
+            cfg = types.SimpleNamespace(lock_team_enable=False, preset_enable=True, preset_group=2, preset_team=3, green_enable=False, green_mark=None)
+            with patch.object(gb_mod.time, "monotonic", side_effect=tick_mono), patch.object(gb_mod, "sleep"):
+                res = gb.confirm_battle_started_for_force_quit(cfg, settle_seconds=1.0, timeout=30.0)
+            self.assertEqual(res, "started")
+            self.assertEqual(clicks, ["PREP_HI"])
+            self.assertEqual(presets, [(True, 2, 3)])
+
+            # 2) Locked team skips prepare straight to BATTLE_INFO -> 'started'
+            gb2, clicks2, _ = _make_gb([{"BATTLE_INFO"}, {"BATTLE_INFO"}, {"BATTLE_INFO"}])
+            cfg_locked = types.SimpleNamespace(lock_team_enable=True, preset_enable=False, preset_group=1, preset_team=1, green_enable=False, green_mark=None)
+            with patch.object(gb_mod.time, "monotonic", side_effect=tick_mono), patch.object(gb_mod, "sleep"):
+                res2 = gb2.confirm_battle_started_for_force_quit(cfg_locked, settle_seconds=0.5, timeout=30.0)
+            self.assertEqual(res2, "started")
+            self.assertEqual(clicks2, [])
+
+            # 3) Victory appears during settle -> 'finished'
+            gb3, _, _ = _make_gb([{"BATTLE_INFO"}, {"BATTLE_INFO"}, {"DE_WIN"}])
+            with patch.object(gb_mod.time, "monotonic", side_effect=tick_mono), patch.object(gb_mod, "sleep"):
+                res3 = gb3.confirm_battle_started_for_force_quit(cfg_locked, settle_seconds=2.0, timeout=30.0)
+            self.assertEqual(res3, "finished")
+
+            # 4) Never leaves prepare before timeout -> 'timeout'
+            gb4, _, _ = _make_gb([{"PREP_DARK"}])
+            t_fast = {"t": 100.0}
+
+            def tick_fast():
+                t_fast["t"] += 20.0
+                return t_fast["t"]
+
+            with patch.object(gb_mod.time, "monotonic", side_effect=tick_fast), patch.object(gb_mod, "sleep"):
+                res4 = gb4.confirm_battle_started_for_force_quit(cfg_locked, settle_seconds=1.0, timeout=30.0)
+            self.assertEqual(res4, "timeout")
+
+    def test_demon_encounter_and_hunt_force_quit_wiring_and_digest_status(self):
+        # Verify DemonEncounter & Hunt wire force_quit_handoff and digest classifies status as 'done'
+        de_src = (REPO_ROOT / "tasks" / "DemonEncounter" / "script_task.py").read_text(encoding="utf-8")
+        self.assertIn("confirm_battle_started_for_force_quit", de_src)
+        self.assertIn("self.force_quit_handoff = True", de_src)
+        self.assertIn("首领已进战大退托管", de_src)
+
+        hunt_src = (REPO_ROOT / "tasks" / "Hunt" / "script_task.py").read_text(encoding="utf-8")
+        self.assertIn("netherworld_force_quit", hunt_src)
+        self.assertIn("confirm_battle_started_for_force_quit", hunt_src)
+        self.assertIn("self.force_quit_handoff = True", hunt_src)
+        # Kirin must NOT use force-quit
+        kirin_block = hunt_src.split("def kirin(self):", 1)[1].split("def netherworld(self):", 1)[0]
+        self.assertNotIn("force_quit", kirin_block)
+
+        # Verify tracked Workbench i18n fallback contains all new force-quit keys
+        i18n_js = (REPO_ROOT / "workbench" / "js" / "core" / "i18n.js").read_text(encoding="utf-8")
+        for key in (
+            "fast_quit_config",
+            "force_quit_after_battle",
+            "demon_force_quit_help",
+            "netherworld_force_quit",
+            "netherworld_force_quit_help",
+        ):
+            self.assertIn(f"{key}:", i18n_js, f"Missing workbench i18n key: {key}")
+
+        # Verify role_board digest classifies DemonEncounter force-quit status as done
+        stubs = {
+            "filelock": _stub_mod("filelock", FileLock=_DummyLock, Timeout=TimeoutError),
+            "module.logger": _stub_mod("module.logger", logger=_logger_stub()),
+            "module.config.utils": _stub_mod("module.config.utils", read_file=lambda p: {}, write_file=lambda p, d: None),
+            "module.server.i18n": _stub_mod("module.server.i18n", I18n=types.SimpleNamespace(load_zh_cn=lambda: {})),
+        }
+        with isolated_modules(stubs):
+            from module import role_board, role_profiles
+
+            self.assertEqual(
+                role_board._classify_digest_status(
+                    "DemonEncounter",
+                    "现世探索剩余 0/4；首领已进战大退托管（原剩余 1/1，奖励由邮箱发放）",
+                ),
+                "done",
+            )
+            sums = role_profiles.task_rule_summaries(
+                {
+                    "demon_encounter": {
+                        "scheduler": {"enable": True},
+                        "fast_quit_config": {"force_quit_after_battle": True},
+                        "box_buy_config": {"box_buy_amulet": True},
+                    },
+                    "hunt": {
+                        "scheduler": {"enable": True},
+                        "hunt_time": {"kirin_time": "11:00:00", "netherworld_time": "19:00:00"},
+                        "hunt_config": {"netherworld_force_quit": True},
+                    },
+                }
+            )
+            self.assertEqual(sums["DemonEncounter"], (True, "常规逢魔 · 买蓝票 · 进战大退"))
+            self.assertEqual(sums["Hunt"], (True, "麒麟 11:00 · 阴界 19:00 · 阴界大退"))
+
+    def test_unfinished_battle_popup_handles_just_now_and_in_progress_variants(self):
+        stubs = {
+            "cv2": _stub_mod("cv2", TM_SQDIFF_NORMED=1, inRange=lambda *a, **k: _GridImage(10, 10), countNonZero=lambda *a, **k: 0, matchTemplate=lambda *a, **k: types.SimpleNamespace(min=lambda: 1.0), imread=lambda *a, **k: None),
+            "numpy": _stub_mod("numpy", ascontiguousarray=lambda x: x),
+            "module": _stub_mod("module", __path__=[str(REPO_ROOT / "module")]),
+            "module.logger": _stub_mod("module.logger", logger=_logger_stub()),
+            "module.ocr": _stub_mod("module.ocr", __path__=[str(REPO_ROOT / "module" / "ocr")]),
+        }
+        for prompt_text in (
+            "是否继续刚刚的战斗？",
+            "检测到您有正在进行的战斗，是否继续？",
+            "是否继续上次的战斗",
+        ):
+            words = [_Word(prompt_text, 640, 300), _Word("否", 500, 520), _Word("是", 780, 520)]
+            mod_stubs = dict(stubs)
+            mod_stubs["module.ocr.models"] = _stub_mod(
+                "module.ocr.models",
+                get_ocr_model=lambda w=words: types.SimpleNamespace(detect_and_ocr=lambda _im: w),
+            )
+            with isolated_modules(mod_stubs):
+                ln = load_module_from_path("module.login_notices", REPO_ROOT / "module" / "login_notices.py")
+                got = ln.LoginNotices()._unfinished_battle(_GridImage())
+                self.assertEqual(got, ("未完成战斗（点否）", (500, 520)))
+
+    def test_dispatcher_force_quit_handoff_stops_app_without_home_or_dirty_flag(self):
+        with tempfile.TemporaryDirectory() as td:
+            rot_dir = Path(td)
+            db_path = rot_dir / "accounts.sqlite"
+            c = sqlite3.connect(db_path)
+            c.executescript(
+                """
+                CREATE TABLE meta(k TEXT PRIMARY KEY, v TEXT);
+                CREATE TABLE history(task TEXT, due TEXT, a TEXT, zone TEXT, status TEXT, stamp TEXT DEFAULT CURRENT_TIMESTAMP);
+                CREATE TABLE schedule_events(id INTEGER PRIMARY KEY, at INTEGER, pid TEXT, task TEXT, phase TEXT, level TEXT, detail TEXT);
+                INSERT INTO meta VALUES('emulator_login_account', 'acct_a');
+                INSERT INTO meta VALUES('verified_yard_role', '{"pid":"pid1"}');
+                INSERT INTO meta VALUES('emulator_needs_relaunch', '{"at":1}');
+                """
+            )
+            c.commit()
+            c.close()
+
+            @contextmanager
+            def fake_db():
+                conn = sqlite3.connect(db_path)
+                conn.row_factory = sqlite3.Row
+                try:
+                    with conn:
+                        yield conn
+                finally:
+                    conn.close()
+
+            events = []
+            app_stops = []
+            home_calls = []
+
+            class _FakeScriptTask:
+                def __init__(self, config, device):
+                    self.config = config
+                    self.device = device
+                    self.force_quit_handoff = False
+                    self.result_message = ""
+
+                def run(self):
+                    self.force_quit_handoff = True
+                    self.result_message = "阴界之门已进战大退托管，奖励由邮箱发放"
+                    self.config.task_delay("Hunt", success=True)
+
+            class _FakeConfig:
+                def __init__(self, pid):
+                    self.pid = pid
+                    self.pending_task = [types.SimpleNamespace(command="Hunt", next_run="2026-12-25 19:00:00")]
+                    self.waiting_task = []
+                    self.task = None
+                    self._advanced = False
+
+                def update_scheduler(self):
+                    if self._advanced:
+                        self.pending_task = []
+
+                def task_delay(self, *a, **k):
+                    self._advanced = True
+                    _FakeConfig._shared_advanced = True
+
+            _FakeConfig._shared_advanced = False
+
+            def _make_cfg(pid):
+                cfg = _FakeConfig(pid)
+                if _FakeConfig._shared_advanced:
+                    cfg.pending_task = []
+                return cfg
+
+            fake_device = types.SimpleNamespace(
+                app_is_running=lambda: True,
+                app_stop=lambda: app_stops.append(1),
+                stuck_record_clear=lambda: None,
+                click_record_clear=lambda: None,
+                image=_GridImage(),
+            )
+
+            class _FakeScript:
+                def __init__(self, config_name):
+                    self.device = fake_device
+
+            stubs = {
+                "filelock": _stub_mod("filelock", FileLock=_DummyLock, Timeout=TimeoutError),
+                "script": _stub_mod(
+                    "script",
+                    Script=_FakeScript,
+                    load_module=lambda *a, **k: types.SimpleNamespace(ScriptTask=_FakeScriptTask),
+                ),
+                "module.logger": _stub_mod("module.logger", logger=_logger_stub(), set_file_logger=lambda *a: None),
+                "module.config": _stub_mod("module.config", __path__=[]),
+                "module.config.config": _stub_mod("module.config.config", Config=_make_cfg),
+                "module.config.anti_ban": _stub_mod("module.config.anti_ban", AntiBanGuard=object),
+                "module.config.utils": _stub_mod("module.config.utils", read_file=lambda p: {}, write_file=lambda p, d: None, convert_to_underscore=lambda s: s.lower()),
+                "module.role_store": _stub_mod(
+                    "module.role_store",
+                    D=rot_dir,
+                    database=fake_db,
+                    device_lock=lambda **k: _DummyLock(),
+                    verified=lambda *a, **k: None,
+                ),
+                "module.role_profiles": _stub_mod(
+                    "module.role_profiles",
+                    D=rot_dir,
+                    get=lambda pid: {
+                        "id": pid,
+                        "account": "acct_a",
+                        "zone": "Z1",
+                        "name": "测试角色",
+                        "manual_name": "测试角色",
+                        "recognized_name": "测试角色",
+                        "login": "acct_a",
+                        "uid": "123456",
+                        "enabled": True,
+                    },
+                ),
+                "module.role_board": _stub_mod(
+                    "module.role_board",
+                    add=lambda db, pid, cmd, phase, lvl, detail: events.append((phase, lvl, detail)),
+                    record=lambda *a, **k: None,
+                    reason=str,
+                ),
+                "module.role_displacement": _stub_mod(
+                    "module.role_displacement",
+                    cooling=lambda: {},
+                    service_pause=lambda: None,
+                    prepare=lambda *a, **k: None,
+                    arm=lambda *a, **k: None,
+                    set_owner=lambda *a, **k: None,
+                    INTERRUPTED="INTERRUPTED",
+                    OFFLINE_INTERRUPTED="OFFLINE_INTERRUPTED",
+                ),
+                "module.role_quiet": _stub_mod(
+                    "module.role_quiet",
+                    active_quiet_until=lambda *a, **k: (None, None),
+                    project_task_due=lambda dt, *a, **k: (dt, False, None),
+                    load_windows_map=lambda: {},
+                    effective_windows_by_role=lambda *a, **k: {},
+                ),
+                "module.role_handoff": _stub_mod(
+                    "module.role_handoff",
+                    HandoffUnavailable=RuntimeError,
+                    prepare_switch_surface=lambda *a, **k: None,
+                    return_from_known_page=lambda *a, **k: False,
+                    clear_emulator_dirty=lambda db=None: db.execute("DELETE FROM meta WHERE k='emulator_needs_relaunch'") if db else None,
+                    mark_emulator_dirty=lambda *a, **k: (_ for _ in ()).throw(AssertionError("must not mark dirty")),
+                ),
+                "module.role_vision": _stub_mod(
+                    "module.role_vision",
+                    AuthExpiredError=RuntimeError,
+                    FrameUnavailable=RuntimeError,
+                    RotationError=RuntimeError,
+                    activate=lambda *a, **k: ("测试角色", "123456"),
+                    frame=lambda: (home_calls.append("frame"), _GridImage())[1],
+                    kind=lambda im: "other",
+                    initial_page=lambda: "title",
+                ),
+                "tasks": _stub_mod("tasks", __path__=[]),
+                "tasks.GameUi": _stub_mod("tasks.GameUi", __path__=[]),
+                "tasks.GameUi.game_ui": _stub_mod(
+                    "tasks.GameUi.game_ui",
+                    GameUi=lambda *a, **k: types.SimpleNamespace(goto_page=lambda *x, **y: home_calls.append("home")),
+                ),
+                "tasks.GameUi.page": _stub_mod("tasks.GameUi.page", page_main=object()),
+                "tasks.Script": _stub_mod("tasks.Script", __path__=[]),
+                "tasks.Script.config_optimization": _stub_mod("tasks.Script.config_optimization", load_module=lambda *a, **k: types.SimpleNamespace(ScriptTask=_FakeScriptTask)),
+                "module.base": _stub_mod("module.base", __path__=[]),
+                "module.base.utils": _stub_mod("module.base.utils", load_module=lambda *a, **k: types.SimpleNamespace(ScriptTask=_FakeScriptTask)),
+            }
+
+            with isolated_modules(stubs):
+                load_module_from_path("module.exception", REPO_ROOT / "module" / "exception.py")
+                rd = load_module_from_path("module.role_dispatcher", REPO_ROOT / "module" / "role_dispatcher.py")
+                with patch.object(rd, "_effective_quiet_windows_for_pid", return_value=[]), \
+                        patch.object(rd.time, "sleep"):
+                    level, detail = rd.run_job("pid1", "Hunt", "2026-12-25 19:00:00")
+
+            self.assertEqual(level, "信息")
+            self.assertEqual(detail, "阴界之门已进战大退托管，奖励由邮箱发放")
+            self.assertEqual(app_stops, [1])
+            self.assertEqual(home_calls, [])
+            with fake_db() as conn:
+                meta = dict(conn.execute("SELECT k, v FROM meta").fetchall())
+                hist = conn.execute("SELECT status FROM history WHERE task='Hunt'").fetchone()[0]
+            self.assertNotIn("emulator_login_account", meta)
+            self.assertEqual(meta.get("verified_yard_role"), "")
+            self.assertNotIn("emulator_needs_relaunch", meta)
+            self.assertEqual(hist, "阴界之门已进战大退托管，奖励由邮箱发放")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,4 +1,4 @@
-export const I18N_KEY = "oas-i18n-zh-v6";
+export const I18N_KEY = "oas-i18n-zh-v7";
 export const I18N_TTL_MS = 30 * 60 * 1000;
 
 export const RV_FALLBACK_I18N = {
@@ -16,6 +16,11 @@ export const RV_FALLBACK_I18N = {
   demon_oboroguruma_enable: "胧车",
   demon_nightly_aramitama_enable: "夜荒魂",
   box_buy_amulet: "逢魔宝箱购买符咒",
+  fast_quit_config: "进战大退托管",
+  force_quit_after_battle: "逢魔开战后直接大退",
+  demon_force_quit_help: "完成4次现世探索并进入首领战斗、点完准备确认开打后直接大退切号，战斗由服务器自动打完、奖励发至邮箱（单号省时 8~12 分钟）",
+  netherworld_force_quit: "阴界之门开战后直接大退",
+  netherworld_force_quit_help: "进入阴界之门战斗并点完准备确认开打后直接大退切号，战斗由服务器自动打完、奖励发至邮箱（仅影响周五至周日阴界之门，不影响麒麟）",
   gift_seimei_fan: "阵容助手赠送晴明扇",
   gift_seimei_fan_help: "魅力不足时自动前往式神录→阵容助手→社区，用金币赠送晴明扇至本周上限（绝不消耗勾玉）后再购买蓝票与黑碎",
   thousand_things: "千物宝库",

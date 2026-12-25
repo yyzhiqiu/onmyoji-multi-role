@@ -82,7 +82,12 @@ class ScriptTask(GameUi, GeneralBattle, DemonEncounterAssets, SwitchSoul):
         if current == 0:
             self.finish_daily(f'现世探索剩余 0/4；首领剩余 0/{total}，本轮未发起挑战', True)
 
-        self.execute_boss()
+        boss_outcome = self.execute_boss()
+        if boss_outcome == 'force_quit':
+            self.finish_daily(
+                f'现世探索剩余 0/4；首领已进战大退托管（原剩余 {current}/{total}，奖励由邮箱发放）',
+                True,
+            )
         self.goto_page(page_demon_encounter_realworld)
         after = self.read_boss_count()
         if after is None or after[1] != total or after[0] >= current:
@@ -269,10 +274,14 @@ class ScriptTask(GameUi, GeneralBattle, DemonEncounterAssets, SwitchSoul):
         # 小车队（<6 人）极·逢魔单局可达 9~13 分钟；放宽长战斗卡死阈值至 780s（外层仍有 18 分钟总超时兜底）。
         self.device.stuck_timer_long = Timer(780, count=780).start()
         try:
-            self.wait_boss_battle()
+            return self.wait_boss_battle()
         finally:
             self.device.stuck_timer_long = saved_timer
             saved_timer.reset()
+
+    def _force_quit_enabled(self) -> bool:
+        fq = getattr(self.conf, 'fast_quit_config', None)
+        return bool(getattr(fq, 'force_quit_after_battle', False))
 
     def boss_fight_visible(self):
         # 集结倒计时可能很短，下一帧已进入准备、战斗或结算，不能只等集结标志。
@@ -386,6 +395,16 @@ class ScriptTask(GameUi, GeneralBattle, DemonEncounterAssets, SwitchSoul):
                     else:
                         conf = convert_to_general_battle_config(self.boss_type,
                             demon_battle_conf=self.conf.demon_battle_config)
+                    if self._force_quit_enabled():
+                        fq_state = self.confirm_battle_started_for_force_quit(
+                            conf,
+                            settle_seconds=5.0,
+                            timeout=65.0,
+                        )
+                        if fq_state == 'started':
+                            self.force_quit_handoff = True
+                            logger.info('逢魔首领已确认进战，触发大退交接，奖励将由邮箱发放')
+                            return 'force_quit'
                     won = self.run_general_battle(config=conf)
                 else:
                     won = self.run_general_battle()
