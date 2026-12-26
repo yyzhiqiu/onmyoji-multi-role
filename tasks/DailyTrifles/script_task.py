@@ -5,7 +5,6 @@ import copy
 from time import sleep
 from datetime import time, datetime, timedelta
 
-from exceptiongroup import catch
 from tasks.DailyTrifles.page import page_store_gift_room
 
 from tasks.GameUi.game_ui import GameUi

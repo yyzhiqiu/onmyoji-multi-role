@@ -37,6 +37,12 @@ services:
       - androidboot.redroid_fps=10
       - androidboot.redroid_gpu_mode=${REDROID_GPU_MODE:-guest}
       - androidboot.use_memfd=true
+    healthcheck:
+      test: ["CMD-SHELL", 'test "$(getprop sys.boot_completed 2>/dev/null)" = "1"']
+      interval: 15s
+      timeout: 5s
+      retries: 8
+      start_period: 30s
     logging:
       driver: json-file
       options:

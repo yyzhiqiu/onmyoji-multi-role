@@ -1873,6 +1873,125 @@ class TestDailyMailMatrixDiagnosticsAndTailSlimming(unittest.TestCase):
         finally:
             conn.close()
 
+    def test_adb_reconnect_hunt_hardening_and_same_role_stickiness(self):
+        import subprocess
+        import tempfile
+
+        # A) ADB auto-reconnect recovers once on CalledProcessError
+        with isolated_modules({
+            "cv2": _stub_mod("cv2"),
+            "numpy": _stub_mod("numpy"),
+            "module.ocr": _stub_mod("module.ocr", __path__=[]),
+            "module.ocr.models": _stub_mod("module.ocr.models", get_ocr_model=lambda: None),
+            "module.ocr.vision_ocr": _stub_mod("module.ocr.vision_ocr", box_bounds=lambda *a: None, clamp_roi=lambda *a: None),
+            "module.role_vision_parser": _stub_mod(
+                "module.role_vision_parser",
+                detect_auth_prompt_tokens=lambda *a: None,
+                parse_profile_identity_tokens=lambda *a: None,
+                parse_title_fallback=lambda *a: None,
+            ),
+        }):
+            rv = load_module_from_path("module.role_vision", REPO_ROOT / "module" / "role_vision.py")
+            calls = []
+
+            def fake_check_output(cmd, **kw):
+                calls.append(list(cmd))
+                if len(calls) == 1:
+                    raise subprocess.CalledProcessError(1, cmd)
+                return b"ok"
+
+            run_calls = []
+
+            def fake_run(cmd, **kw):
+                run_calls.append(list(cmd))
+                return types.SimpleNamespace(returncode=0, stdout="connected to 127.0.0.1:15555\n")
+
+            with patch.object(rv, "get_android_serial", return_value="127.0.0.1:15555"), \
+                 patch.object(rv.subprocess, "check_output", side_effect=fake_check_output), \
+                 patch.object(rv.subprocess, "run", side_effect=fake_run):
+                self.assertEqual(rv.adb("shell", "echo", "hi"), b"ok")
+            self.assertEqual(len(calls), 2)
+            self.assertEqual(run_calls, [["adb", "connect", "127.0.0.1:15555"]])
+
+        # B + C) Hunt defer/digest/priority + exact same-role stickiness + log/error pruning + file-backed health cache id
+        pid_a = "r" + "a" * 24
+        pid_b = "r" + "b" * 24
+        with tempfile.TemporaryDirectory() as td:
+            log_dir = Path(td) / "log"
+            err_sub = log_dir / "error" / "2020-01-01"
+            err_sub.mkdir(parents=True)
+            old_err = err_sub / "crash.txt"
+            old_err.write_text("old", encoding="utf-8")
+            old_ts = 1577836800.0
+            os.utime(old_err, (old_ts, old_ts))
+
+            db_file = Path(td) / "test.sqlite"
+            c1 = sqlite3.connect(db_file)
+            c2 = sqlite3.connect(db_file)
+            try:
+                with isolated_modules({
+                    "filelock": _stub_mod("filelock", FileLock=_DummyLock, Timeout=TimeoutError),
+                    "module.config": _stub_mod("module.config", __path__=[]),
+                    "module.config.config": _stub_mod("module.config.config", Config=object),
+                    "module.config.anti_ban": _stub_mod("module.config.anti_ban", AntiBanGuard=object),
+                    "module.config.utils": _stub_mod(
+                        "module.config.utils",
+                        read_file=lambda p: {},
+                        write_file=lambda p, d: None,
+                        convert_to_underscore=lambda s: s.lower(),
+                    ),
+                    "module.logger": _stub_mod("module.logger", logger=_logger_stub(), set_file_logger=lambda *a: None),
+                    "module.role_store": _stub_mod("module.role_store", D=Path(td), database=lambda: None, device_lock=lambda **k: _DummyLock(), Issue=RuntimeError),
+                    "module.role_profiles": _stub_mod("module.role_profiles", D=Path(td), CONFIG=Path(td)),
+                }):
+                    rb = load_module_from_path("module.role_board", REPO_ROOT / "module" / "role_board.py")
+                    self.assertIn("hunt", [col["key"] for col in rb.DIGEST_COLUMNS])
+                    self.assertEqual(rb._health_db_cache_id(c1), rb._health_db_cache_id(c2))
+                    self.assertIn("test.sqlite", rb._health_db_cache_id(c1))
+
+                    rd = load_module_from_path("module.role_dispatcher", REPO_ROOT / "module" / "role_dispatcher.py")
+                    self.assertEqual(rd.SOFT_DEFER_MINUTES.get("Hunt"), 20)
+                    self.assertIn("Hunt", rd._NARROW_WINDOW_TASKS)
+
+                    # Lookahead with exact last_pid waits ONLY for pid_a, NOT same-account other zone pid_b
+                    now_ep = 1_800_000_000.0
+                    plan = {"waiting": [{"pid": pid_b, "task": "Delegation", "due": now_ep + 30}]}
+                    self.assertEqual(
+                        rd.same_role_lookahead_wait_seconds(
+                            now_ep, plan, "acc1", None,
+                            account_by_pid={pid_a: "acc1", pid_b: "acc1"},
+                            last_pid=pid_a,
+                        ),
+                        0.0,
+                    )
+                    plan_a = {"waiting": [{"pid": pid_a, "task": "Delegation", "due": now_ep + 30}]}
+                    self.assertEqual(
+                        rd.same_role_lookahead_wait_seconds(
+                            now_ep, plan_a, "acc1", None,
+                            account_by_pid={pid_a: "acc1", pid_b: "acc1"},
+                            last_pid=pid_a,
+                        ),
+                        30.0,
+                    )
+                    # Hunt choice bypasses lookahead wait just like DemonEncounter
+                    hunt_choice = (datetime(2026, 12, 25, 17, 0, 0), 5, "acc2", "二区", pid_b, "Hunt")
+                    self.assertEqual(
+                        rd.same_role_lookahead_wait_seconds(
+                            now_ep, plan_a, "acc1", hunt_choice,
+                            account_by_pid={pid_a: "acc1", pid_b: "acc2"},
+                            last_pid=pid_a,
+                        ),
+                        0.0,
+                    )
+
+                    pruned = rd.prune_old_logs(log_dir=log_dir, keep_days=30)
+                    self.assertEqual(pruned["logs"], 1)
+                    self.assertFalse(old_err.exists())
+                    self.assertFalse(err_sub.exists())
+            finally:
+                c1.close()
+                c2.close()
+
 
 if __name__ == "__main__":
     unittest.main()

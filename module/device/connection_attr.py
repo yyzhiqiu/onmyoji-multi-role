@@ -68,6 +68,10 @@ class ConnectionAttr:
         # Parse custom serial
         # self.serial = str(self.config.Emulator_Serial)
         self.serial = str(self.config.script.device.serial)
+        env_serial = os.environ.get('ANDROID_SERIAL', '').strip()
+        if self.serial.strip().lower() in ('', 'auto') and env_serial:
+            logger.info(f'Serial "{self.serial}" resolved from ANDROID_SERIAL={env_serial}')
+            self.serial = env_serial
         self.serial_check()
         self.config.DEVICE_OVER_HTTP = self.is_over_http
 

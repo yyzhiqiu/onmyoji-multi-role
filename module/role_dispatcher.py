@@ -43,9 +43,11 @@ SOFT_DEFER_MINUTES = {
     'Delegation': 30,
     'DailyTrifles': 30,
     'DemonEncounter': 30,
+    'Hunt': 20,
     'WeeklyTrifles': 30,
     'RichMan': 30,
 }
+_NARROW_WINDOW_TASKS = frozenset({'DemonEncounter', 'Hunt'})
 TASK_SOFT_FAIL_LIMIT = 2
 
 ENTRY_PAGES = {'title', 'yard', 'login', 'center', 'list', 'role_confirm', 'profile'}
@@ -418,6 +420,30 @@ def _current_emulator_account() -> str:
         return ''
 
 
+def _current_verified_yard_pid(account: str | None = None, *, now_epoch: float | None = None) -> str:
+    """Return the active verified-yard role pid if still fresh within fast-relay window."""
+    try:
+        with database() as db:
+            row = db.execute("SELECT v FROM meta WHERE k=?", (VERIFIED_YARD_META_KEY,)).fetchone()
+        raw = str(row[0] or '').strip() if row else ''
+        if not raw:
+            return ''
+        marker = json.loads(raw)
+        if not isinstance(marker, dict):
+            return ''
+        pid = str(marker.get('pid') or '').strip()
+        m_acct = str(marker.get('account') or '').strip()
+        m_at = float(marker.get('at') or 0)
+        cur = float(time.time() if now_epoch is None else now_epoch)
+        if not pid or (cur - m_at) > SAME_ROLE_FAST_RELAY_SECONDS:
+            return ''
+        if account and m_acct and m_acct != account:
+            return ''
+        return pid
+    except Exception:
+        return ''
+
+
 def same_role_lookahead_wait_seconds(
     now_epoch: float,
     plan: dict | None,
@@ -425,17 +451,20 @@ def same_role_lookahead_wait_seconds(
     choice,
     *,
     account_by_pid: dict[str, str] | None = None,
+    last_pid: str | None = None,
     max_wait_seconds: int = SAME_ROLE_LOOKAHEAD_SECONDS,
 ) -> float:
-    """若当前已登录账号在短窗口（默认 90s）内即将有新任务到期，且无其他高优/久等任务，
-    返回需等待的秒数以便就地接力（~7s），避免先切走再切回浪费 ~155s。"""
+    """若当前已登录角色（优先精确匹配在庭院内的 last_pid）在短窗口（默认 90s）内即将有新任务到期，
+    且无其他高优/久等任务，返回需等待的秒数以便就地接力（~7s），避免先切走再切回浪费 ~155s。"""
     if not last_account or not isinstance(plan, dict) or plan.get('service') or max_wait_seconds <= 0:
         return 0.0
     if choice is not None:
-        when, _, choice_acct, _, _, choice_cmd = choice
-        if choice_acct == last_account:
+        when, _, choice_acct, _, choice_pid, choice_cmd = choice
+        if last_pid and choice_pid == last_pid:
             return 0.0
-        if choice_cmd == 'DemonEncounter':
+        if not last_pid and choice_acct == last_account:
+            return 0.0
+        if choice_cmd in _NARROW_WINDOW_TASKS:
             return 0.0
         if (now_epoch - shanghai_timestamp(when)) > LOOKAHEAD_MAX_OTHER_OVERDUE_SECONDS:
             return 0.0
@@ -446,7 +475,10 @@ def same_role_lookahead_wait_seconds(
         if not isinstance(item, dict) or item.get('noop_backoff'):
             continue
         pid = item.get('pid')
-        if acct_map.get(pid) != last_account:
+        if last_pid:
+            if pid != last_pid:
+                continue
+        elif acct_map.get(pid) != last_account:
             continue
         due_ts = item.get('due')
         if not isinstance(due_ts, (int, float)):
@@ -458,16 +490,16 @@ def same_role_lookahead_wait_seconds(
     return float(best_wait) if best_wait is not None else 0.0
 
 
-# 同账号粘性：切一次号要走登录、选区、双帧 UID 核验、回庭院，耗时
-# 几分钟且多一次顶号/风控风险。用“虚拟到期时间”实现软粘性：刚跑完
-# 的账号的任务，到期时间视作提前 STICKY_BONUS 秒参与排序；其他账号
-# 逾期远超这个幅度时仍会赢，不会饿死。逢魔之时（DemonEncounter）
-# 时间窗口短，其他账号的该任务也给一个小幅提前，避免错过窗口。
+# 同账号/同角色粘性：切一次号要走登录、选区、双帧 UID 核验、回庭院，耗时
+# 几分钟且多一次顶号/风控风险。当前仍在庭院中的角色（last_pid）给予更高
+# 粘性以原地 7s 接力，避免同账号跨区来回切；逢魔与狩猎时间窗口短，其他账号
+# 的该任务也给一个小幅提前，避免错过窗口。
+STICKY_SAME_ROLE_BONUS_SECONDS = 2 * 60 * 60 + 30 * 60
 STICKY_BONUS_SECONDS = 2 * 60 * 60
 STICKY_DEMON_ENCOUNTER_BONUS_SECONDS = 30 * 60
 
 
-def schedule_plan(now, guards, cache, deferred=None, last_account=None, noop_backoff=None):
+def schedule_plan(now, guards, cache, deferred=None, last_account=None, noop_backoff=None, last_pid=None):
     from module.role_displacement import cooling, service_pause
     from module import role_quiet
 
@@ -594,13 +626,15 @@ def schedule_plan(now, guards, cache, deferred=None, last_account=None, noop_bac
         if not row['running'] and not cfg.pending_task and not cfg.waiting_task:
             idle.append(pid)
 
-    if last_account:
+    if last_account or last_pid:
         def sticky_key(pair):
             key, _ = pair
             when, priority, account, zone, pid, command = key
-            if account == last_account:
+            if last_pid and pid == last_pid:
+                effective = when - timedelta(seconds=STICKY_SAME_ROLE_BONUS_SECONDS)
+            elif last_account and account == last_account:
                 effective = when - timedelta(seconds=STICKY_BONUS_SECONDS)
-            elif command == 'DemonEncounter':
+            elif command in _NARROW_WINDOW_TASKS:
                 effective = when - timedelta(seconds=STICKY_DEMON_ENCOUNTER_BONUS_SECONDS)
             else:
                 effective = when
@@ -894,6 +928,11 @@ def run_job(pid, command, due):
             if previous and previous[0] not in ('允许重试', interrupt.INTERRUPTED, interrupt.OFFLINE_INTERRUPTED):
                 raise ValueError('这个执行时间已有运行记录，请核对记录并调整下次时间')
 
+            try:
+                from module.role_vision import ensure_adb_connected
+                ensure_adb_connected()
+            except Exception:
+                pass
             owner = Script(config_name=pid)
             config.task = matched_task
             owner.__dict__['config'] = config
@@ -1332,6 +1371,21 @@ def prune_old_logs(log_dir=None, keep_days: int = LOG_RETENTION_DAYS):
                         removed_shots += 1
                 except OSError:
                     pass
+        err_dir = base / 'error'
+        if err_dir.is_dir():
+            for entry in list(err_dir.rglob('*')):
+                try:
+                    if entry.is_file() and not entry.is_symlink() and entry.stat().st_mtime < cutoff:
+                        entry.unlink()
+                        removed_logs += 1
+                except OSError:
+                    pass
+            for sub in sorted((p for p in err_dir.rglob('*') if p.is_dir()), reverse=True):
+                try:
+                    if not any(sub.iterdir()):
+                        sub.rmdir()
+                except OSError:
+                    pass
     return {'logs': removed_logs, 'screenshots': removed_shots}
 
 
@@ -1391,6 +1445,10 @@ def prune_old_db_records(keep_days: int = LOG_RETENTION_DAYS):
             "DELETE FROM meta WHERE k LIKE 'notify_sent:%' AND CAST(v AS INTEGER) < ?",
             (notify_cutoff_ts,),
         )
+        try:
+            db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        except Exception:
+            pass
     return {
         'history': max(0, removed_history),
         'checkin_meta': max(0, removed_checkin),
@@ -1484,19 +1542,33 @@ def serve():
                             f"旧历史记录 {db_pruned['history']} 条（保留 {LOG_RETENTION_DAYS} 天）"
                         )
 
-                choice, plan = schedule_plan(now_naive_shanghai(), guard, cache, deferred, last_account, noop_backoff)
+                active_account = _current_emulator_account() if last_account else ''
+                warm_pid = _current_verified_yard_pid(active_account) if (last_account and active_account == last_account) else ''
+                choice, plan = schedule_plan(
+                    now_naive_shanghai(),
+                    guard,
+                    cache,
+                    deferred,
+                    last_account,
+                    noop_backoff,
+                    last_pid=warm_pid or None,
+                )
                 try:
                     board.publish(plan)
                 except Exception:
                     logger.exception('发布调度看板失败')
 
-                active_account = _current_emulator_account() if last_account else ''
                 lookahead_acct = last_account if (last_account and active_account == last_account) else None
                 lookahead_wait = 0.0
                 if lookahead_acct and plan.get('waiting'):
                     acct_by_pid = {r['id']: r['account'] for r in profiles.available()}
                     lookahead_wait = same_role_lookahead_wait_seconds(
-                        time.time(), plan, lookahead_acct, choice, account_by_pid=acct_by_pid
+                        time.time(),
+                        plan,
+                        lookahead_acct,
+                        choice,
+                        account_by_pid=acct_by_pid,
+                        last_pid=warm_pid or None,
                     )
 
                 if lookahead_wait > 0:

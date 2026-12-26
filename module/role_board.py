@@ -33,10 +33,11 @@ DIGEST_COLUMNS = (
     {"key": "gift", "label": "礼包", "period": "day", "task": "KekkaiUtilize"},
     {"key": "area_boss", "label": "地鬼", "period": "day", "task": "AreaBoss"},
     {"key": "demon", "label": "逢魔", "period": "day", "task": "DemonEncounter"},
+    {"key": "hunt", "label": "狩猎", "period": "day", "task": "Hunt"},
     {"key": "rich_man", "label": "商店", "period": "week", "task": "RichMan"},
     {"key": "weekly", "label": "摸鱼", "period": "week", "task": "WeeklyTrifles"},
 )
-_DIGEST_HISTORY_TASKS = ("AreaBoss", "DemonEncounter", "RichMan", "WeeklyTrifles")
+_DIGEST_HISTORY_TASKS = ("AreaBoss", "DemonEncounter", "Hunt", "RichMan", "WeeklyTrifles")
 _DIGEST_WARN_MARKERS = (
     "已跳过",
     "失败",
@@ -344,6 +345,7 @@ def _read_task_flags(pid: str) -> dict[str, bool]:
         'daily_mail_claim': mail_on,
         'AreaBoss': _task_on('area_boss'),
         'DemonEncounter': _task_on('demon_encounter'),
+        'Hunt': _task_on('hunt'),
         'RichMan': _task_on('rich_man'),
         'WeeklyTrifles': _task_on('weekly_trifles'),
     }
@@ -441,6 +443,7 @@ def compute_harvest_digest(db, rows, now_dt=None) -> dict:
             'gift': _meta_item(f'gift_room_free_done:{pid}', 'KekkaiUtilize', flags.get('gift_room_daily_free', False), '今日已领免费礼包'),
             'area_boss': _hist_item(day_hist, 'AreaBoss', flags.get('AreaBoss', False)),
             'demon': _hist_item(day_hist, 'DemonEncounter', flags.get('DemonEncounter', False)),
+            'hunt': _hist_item(day_hist, 'Hunt', flags.get('Hunt', False)),
             'rich_man': _hist_item(week_hist, 'RichMan', flags.get('RichMan', False)),
             'weekly': _hist_item(week_hist, 'WeeklyTrifles', flags.get('WeeklyTrifles', False)),
         }
@@ -503,11 +506,22 @@ def compute_task_matrix(rows, dictionary=None) -> dict:
     return {'tasks': tasks, 'rows': matrix_rows}
 
 
+def _health_db_cache_id(db) -> str:
+    try:
+        rows = db.execute("PRAGMA database_list").fetchall()
+        for row in rows:
+            if row[1] == 'main' and row[2]:
+                return str(row[2])
+    except Exception:
+        pass
+    return f"mem:{id(db)}"
+
+
 def compute_health_7d(db, rows, *, now_ts: int | None = None, diagnostics=None, dictionary=None) -> dict:
     """聚合近 7 天运行体检指标（成功率、切号均耗时、任务耗时分布、异常热点与诊断图体积）。"""
     cur_ts = int(time.time() if now_ts is None else now_ts)
     bucket = cur_ts // 60
-    cache_key = f"{id(db)}:{len(rows)}"
+    cache_key = f"{_health_db_cache_id(db)}:{len(rows)}"
     if now_ts is None:
         cached = _HEALTH_7D_CACHE.get(cache_key)
         if cached is not None and cached[0] == bucket:

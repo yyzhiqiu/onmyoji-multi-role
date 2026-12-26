@@ -5,7 +5,7 @@ import inspect
 import json
 import logging
 import re
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Literal
 
@@ -14,6 +14,11 @@ from fastapi.responses import FileResponse, PlainTextResponse
 from pydantic import BaseModel, StrictStr
 
 from module import role_profiles as profiles, role_store
+try:
+    from module.role_clock import now_naive_shanghai
+except ImportError:
+    def now_naive_shanghai() -> datetime:
+        return datetime.now(timezone(timedelta(hours=8))).replace(tzinfo=None)
 from module.config.config import Config
 from module.config.utils import convert_to_underscore
 from module.server import script_router as native
@@ -383,7 +388,7 @@ def tasks_summary(pid: str):
         role_wins = eff_map.get(pid, [])
     except Exception:
         role_wins = []
-    now_local = datetime.now()
+    now_local = now_naive_shanghai()
     tasks = {}
     for task_list in menu.values():
         for task in task_list:
@@ -419,7 +424,7 @@ def tasks_summary(pid: str):
                 entry['summary'] = task_sums[task][1]
             tasks[task] = entry
     return {
-        'server_now': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
+        'server_now': now_naive_shanghai().strftime('%Y-%m-%d %H:%M:%S'),
         'menu': menu,
         'tasks': tasks,
     }
@@ -712,13 +717,14 @@ async def ws(websocket: WebSocket, pid: str):
         while True:
             row, stamp = await asyncio.to_thread(_ws_snapshot, pid)
             # 到期时需要刷新等待队列，即使配置文件未改。
-            key = (stamp, row['enabled'], row['running'], row['problem'], int(datetime.now().timestamp()) // 5)
+            now_sh = now_naive_shanghai()
+            key = (stamp, row['enabled'], row['running'], row['problem'], int(now_sh.timestamp()) // 5)
             if key != previous:
                 await websocket.send_json({'state': 2 if row['problem'] else (1 if row['enabled'] else 0)})
                 data = await asyncio.to_thread(schedule, pid, row)
                 await websocket.send_json({'schedule': data})
                 previous = key
-            path = Path('log') / (datetime.now().strftime('%Y-%m-%d') + '_' + pid + '.txt')
+            path = Path('log') / (now_sh.strftime('%Y-%m-%d') + '_' + pid + '.txt')
             raw_text = await asyncio.to_thread(tailer.read_next, path)
             if raw_text:
                 rendered = await asyncio.to_thread(readable, raw_text.strip())

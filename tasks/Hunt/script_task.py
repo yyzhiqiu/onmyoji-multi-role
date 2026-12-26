@@ -7,6 +7,11 @@ from datetime import timedelta, datetime, time
 from cached_property import cached_property
 
 from module.exception import TaskEnd
+try:
+    from module.exception import GameStuckError
+except ImportError:
+    class GameStuckError(RuntimeError):
+        pass
 from module.logger import logger
 from module.base.timer import Timer
 
@@ -126,6 +131,7 @@ class ScriptTask(GameUi, GeneralBattle, GeneralInvite, SwitchSoul, HuntAssets):
             if self.appear(self.I_KIRIN_END):
                 # 今日已挑战
                 logger.warning('Today have already challenged the Kirin')
+                self.result_message = '麒麟今日已挑战'
                 self.ui_click_until_disappear(self.I_UI_BACK_YELLOW)
                 return
             if self.appear_then_click(self.I_UI_CONFIRM, interval=1.5)\
@@ -138,9 +144,10 @@ class ScriptTask(GameUi, GeneralBattle, GeneralInvite, SwitchSoul, HuntAssets):
                 continue
         else:
             logger.warning('Kirin enter battle timeout (90s)')
-            return
+            raise GameStuckError('麒麟进入战斗超时（90秒），等待调度延后重试')
         logger.info('Start battle')
         self.run_general_battle(self.config.hunt.kirin_battle_config)
+        self.result_message = '麒麟挑战已完成'
 
     def netherworld(self):
         logger.hr('netherworld', 2)
@@ -162,11 +169,12 @@ class ScriptTask(GameUi, GeneralBattle, GeneralInvite, SwitchSoul, HuntAssets):
             if self.appear(self.I_NW_DONE):
                 # 今日已挑战
                 logger.warning('Today have already challenged the Netherworld')
+                self.result_message = '阴界之门今日已挑战'
                 self.ui_click_until_disappear(self.I_UI_BACK_RED)
                 return
         else:
             logger.warning('Netherworld enter battle timeout (90s)')
-            return
+            raise GameStuckError('阴界之门进入战斗超时（90秒），等待调度延后重试')
         logger.info('Start battle')
         battle_cfg = self.config.hunt.netherworld_battle_config
         if bool(getattr(self.config.hunt.hunt_config, 'netherworld_force_quit', False)):
@@ -182,6 +190,7 @@ class ScriptTask(GameUi, GeneralBattle, GeneralInvite, SwitchSoul, HuntAssets):
                 logger.info(self.result_message)
                 return
         self.run_general_battle(battle_cfg)
+        self.result_message = '阴界之门挑战已完成'
 
     def battle_wait(self, random_click_swipt_enable: bool) -> bool:
         """

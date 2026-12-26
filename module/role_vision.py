@@ -61,14 +61,65 @@ class AuthExpiredError(RotationError):
 
 
 ANDROID_SERIAL = os.environ.get('ANDROID_SERIAL', '127.0.0.1:15555')
+_ADB_RECONNECT_COOLDOWN = 10.0
+_last_adb_connect_mono = 0.0
 
 
 def get_android_serial() -> str:
     return os.environ.get('ANDROID_SERIAL') or ANDROID_SERIAL
 
 
+def ensure_adb_connected(*, force: bool = False, timeout: float = 8.0) -> bool:
+    """Ensure TCP/IP ADB emulator serial is connected (rate-limited, auto-heals offline drops)."""
+    global _last_adb_connect_mono
+    serial = get_android_serial().strip()
+    if ':' not in serial:
+        return True
+    now = time.monotonic()
+    if not force and (now - _last_adb_connect_mono) < _ADB_RECONNECT_COOLDOWN:
+        return True
+    _last_adb_connect_mono = now
+    try:
+        res = subprocess.run(
+            ['adb', 'connect', serial],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            timeout=timeout,
+        )
+        out = (res.stdout or '').lower()
+        if res.returncode == 0 and ('connected to' in out or 'already connected' in out) and 'offline' not in out:
+            return True
+        if force:
+            subprocess.run(
+                ['adb', 'disconnect', serial],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=timeout,
+            )
+            res2 = subprocess.run(
+                ['adb', 'connect', serial],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                timeout=timeout,
+            )
+            out2 = (res2.stdout or '').lower()
+            return res2.returncode == 0 and ('connected to' in out2 or 'already connected' in out2)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return False
+
+
 def adb(*args, timeout=12):
-    return subprocess.check_output(['adb','-s',get_android_serial(),*map(str,args)],stderr=subprocess.DEVNULL,timeout=timeout)
+    serial = get_android_serial()
+    cmd = ['adb', '-s', serial, *map(str, args)]
+    try:
+        return subprocess.check_output(cmd, stderr=subprocess.DEVNULL, timeout=timeout)
+    except subprocess.CalledProcessError:
+        if ':' in serial and ensure_adb_connected(force=True):
+            return subprocess.check_output(cmd, stderr=subprocess.DEVNULL, timeout=timeout)
+        raise
 FRAME_TIMEOUT = 25
 
 
