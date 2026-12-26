@@ -23,6 +23,7 @@ export const DEFAULT_EVENT_CATALOG = [
   { key: "displaced", label: "账号异地顶号（进入冷却）" },
   { key: "task_skipped", label: "任务异常跳过本轮" },
   { key: "oom_kill", label: "容器内存不足强杀任务" },
+  { key: "card_depleted", label: "结界卡耗尽（未找到可用结界卡）" },
 ];
 
 export function isValidEmail(addr) {

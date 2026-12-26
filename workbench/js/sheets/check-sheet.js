@@ -59,6 +59,7 @@ function renderSheetContent() {
 
   const isAuthItem = !!(r && r.auth_expired) || (cur && cur.kind === "auth_expired");
   const hard = isAuthItem || !!(r && r.problem);
+  const isCardDepleted = !hard && cur && cur.kind === "card_depleted";
 
   $("sheetWho").textContent =
     (r.zone ? r.zone + " · " : "") + r.name + (r.label ? "（" + r.label + "）" : "");
@@ -68,7 +69,9 @@ function renderSheetContent() {
     ? "该账号登录授权已过期，同账号角色已暂停调度；扫码授权成功后将自动恢复。"
     : hard
       ? "已触发账号安全保护并暂停调度，请核对现场后恢复。"
-      : "异常任务已自动跳过，该角色其余任务仍正常运行。";
+      : isCardDepleted
+        ? "该角色暂无符合条件的结界卡，结界挂卡已顺延 24 小时；补卡后点下方重试可立即上卡，其余任务正常运行。"
+        : "异常任务已自动跳过，该角色其余任务仍正常运行。";
 
   const tabs = $("sheetTabs");
   if (items.length > 1) {
@@ -97,7 +100,11 @@ function renderSheetContent() {
     if (cur.next_run) kvRows.push({ k: "下次计划", v: cur.next_run, num: true });
     kvRows.push({
       k: "影响",
-      v: isHardItem ? "角色已停用调度，确认或补跑后恢复" : "仅跳过本轮任务，其余任务继续调度",
+      v: isHardItem
+        ? "角色已停用调度，确认或补跑后恢复"
+        : isCardDepleted
+          ? "其余任务正常运行，补卡后点「立即重试」即可重新上卡"
+          : "仅跳过本轮任务，其余任务继续调度",
     });
 
     let html = kvRows

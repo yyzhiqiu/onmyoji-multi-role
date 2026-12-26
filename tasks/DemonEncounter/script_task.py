@@ -37,15 +37,52 @@ class LanternClass(Enum):
 class ScriptTask(GameUi, GeneralBattle, DemonEncounterAssets, SwitchSoul):
     conf: DemonEncounter = None
     unstarted_boss = '现世探索剩余 0/4；首领次数未读清，未发起挑战'
+    remaining_boss_marker = '15 分钟后继续剩余首领'
     saved_lantern_warnings = None
+    resume_remaining_boss = False
+    previous_boss_remaining = None
 
     def resume_unstarted_boss(self, saved_result):
-        # 仅接受已经登记“四次探索用完、从未发起首领挑战”的本日结果。
-        previous = saved_result.partition('；收尾未完成')[0]
+        # 接受本日“四次探索用完、首领未发起”或“大退托管后仍有剩余首领”的结果，跳过重复探索。
+        previous = str(saved_result or '').partition('；收尾未完成')[0]
         if previous == self.unstarted_boss:
             self.saved_lantern_warnings = []
+            self.resume_remaining_boss = False
+            self.previous_boss_remaining = None
         elif previous.startswith(self.unstarted_boss + '；'):
             self.saved_lantern_warnings = [previous[len(self.unstarted_boss) + 1:]]
+            self.resume_remaining_boss = False
+            self.previous_boss_remaining = None
+        elif self.remaining_boss_marker in previous:
+            self.saved_lantern_warnings = []
+            self.resume_remaining_boss = True
+            m = re.search(r'原剩余\s*(\d+)\s*/\s*(\d+)', previous)
+            self.previous_boss_remaining = int(m.group(1)) if m else None
+            tail = previous.split(self.remaining_boss_marker, 1)[1]
+            if tail.startswith('；') and tail[1:]:
+                self.saved_lantern_warnings = [tail[1:]]
+
+    def _finish_force_quit_boss(self, before):
+        current, total = before if before is not None else (1, 1)
+        now = datetime.now()
+        next_target = now + timedelta(minutes=15)
+        window_close = now.replace(hour=21, minute=55, second=0, microsecond=0)
+        should_followup = (
+            before is not None
+            and current > 1
+            and (self.previous_boss_remaining is None or current < self.previous_boss_remaining)
+            and next_target < window_close
+        )
+        base_msg = f'现世探索剩余 0/4；首领已进战大退托管（原剩余 {current}/{total}，奖励由邮箱发放）'
+        if should_followup:
+            message = f'{base_msg}；{self.remaining_boss_marker}'
+            if getattr(self, 'lantern_warnings', None):
+                message += '；' + '、'.join(dict.fromkeys(self.lantern_warnings))
+            self.result_message = message
+            logger.info(message)
+            self.set_next_run(task='DemonEncounter', target=next_target, server=False)
+            raise TaskEnd('DemonEncounter')
+        self.finish_daily(base_msg, True)
 
     def run(self):
         self.conf = self.config.demon_encounter
@@ -61,9 +98,14 @@ class ScriptTask(GameUi, GeneralBattle, DemonEncounterAssets, SwitchSoul):
         self.goto_page(page_demon_encounter_realworld)
         # 右下角是探索次数，顶部是首领挑战次数。两者独立结算。
         self.lantern_warnings = list(self.saved_lantern_warnings or ())
+        self._lantern_boss_before = None
         if self.saved_lantern_warnings is None:
-            self.execute_lantern()
+            lantern_outcome = self.execute_lantern()
+            if lantern_outcome == 'force_quit':
+                self._finish_force_quit_boss(self._lantern_boss_before)
             self.goto_page(page_demon_encounter_realworld)
+        elif self.resume_remaining_boss:
+            logger.info('本日四次探索已核实，继续挑战剩余逢魔首领')
         else:
             logger.info('本日四次探索已核实，这次只补尚未发起的首领挑战')
         before = self.read_boss_count()
@@ -71,8 +113,8 @@ class ScriptTask(GameUi, GeneralBattle, DemonEncounterAssets, SwitchSoul):
             self.finish_daily(self.unstarted_boss, False)
         current, total = before
         if self.saved_lantern_warnings is not None:
-            # 用户也可能从其他设备打过首领。只在探索已尽且挑战次数仍满时补一次。
-            if current != total:
+            if not self.resume_remaining_boss and current != total:
+                # 用户也可能从其他设备打过首领。非双次续排场景下仅在挑战次数仍满时补一次。
                 self.finish_daily(f'本轮只补首领；游戏内剩余 {current}/{total}，已停止补挑战', False)
             for _ in range(2):
                 self.screenshot()
@@ -84,10 +126,7 @@ class ScriptTask(GameUi, GeneralBattle, DemonEncounterAssets, SwitchSoul):
 
         boss_outcome = self.execute_boss()
         if boss_outcome == 'force_quit':
-            self.finish_daily(
-                f'现世探索剩余 0/4；首领已进战大退托管（原剩余 {current}/{total}，奖励由邮箱发放）',
-                True,
-            )
+            self._finish_force_quit_boss(before)
         self.goto_page(page_demon_encounter_realworld)
         after = self.read_boss_count()
         if after is None or after[1] != total or after[0] >= current:
@@ -577,6 +616,7 @@ class ScriptTask(GameUi, GeneralBattle, DemonEncounterAssets, SwitchSoul):
             3: self.C_DE_3,
             4: self.C_DE_4,
         }
+        deferred_boss_lanterns = []
         for i in range(1, 5):
             logger.hr(f'Check lantern {i}', 3)
             lantern_type = self.check_lantern(i)
@@ -594,8 +634,15 @@ class ScriptTask(GameUi, GeneralBattle, DemonEncounterAssets, SwitchSoul):
                 case LanternClass.MYSTERY:
                     self._mystery(match_click[i])
                 case LanternClass.BOSS:
-                    self._boss(match_click[i])
+                    # 推迟到其他灯笼全部收完再打，避免首领进战大退导致后面的宝箱/答题被提前中止。
+                    deferred_boss_lanterns.append(match_click[i])
             time.sleep(1)
+
+        for target_click in deferred_boss_lanterns:
+            self._lantern_boss_before = self.read_boss_count()
+            if self._boss(target_click) == 'force_quit':
+                return 'force_quit'
+        return None
 
     def check_lantern(self, index: int = 1):
         """
@@ -873,11 +920,11 @@ class ScriptTask(GameUi, GeneralBattle, DemonEncounterAssets, SwitchSoul):
                 self.ui_click_until_disappear(self.I_UI_BACK_RED)
                 return
             if self.appear(self.I_BOSS_FIRE):
-                self.execute_boss()
-                return
+                return self.execute_boss()
             if self.click(target_click, interval=2.3):
                 continue
         logger.warning('Lantern boss open timeout')
+        return None
 
     def check_time(self):
         """

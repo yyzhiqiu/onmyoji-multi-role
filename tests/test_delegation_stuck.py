@@ -261,6 +261,65 @@ class TestEnterDelegationScroll(unittest.TestCase):
         task.scroll_list_to_top()
         self.assertEqual(task.device.screen, 0)
 
+    def test_single_pass_sweep_does_not_miss_top_cards_when_first_enabled_absent(self):
+        """场景 8：首项「画」不在列表时，不能翻到底把首屏「鸟之羽 / 猫老大」全漏掉。"""
+        task = make_scroll_task()
+        task.device.SCREENS = (
+            {"鸟之羽", "猫老大"},
+            {"寻找耳环"},
+            {"接送"},
+        )
+        task.started_names = []
+        task.active_names = []
+        dispatched = []
+
+        def fake_enter(name, *, check_active=True):
+            return True
+
+        def fake_select(name):
+            dispatched.append(name)
+            task.started_names.append(name)
+
+        task._active_countdown_from_words = lambda words, name: "3小时" if name == "寻找耳环" else None
+        task._enter_visible_delegation = fake_enter
+        task._select_shikigami_and_start = fake_select
+
+        task._dispatch_enabled_delegations(["画", "鸟之羽", "寻找耳环", "猫老大", "接送"])
+        self.assertEqual(dispatched, ["鸟之羽", "猫老大", "接送"])
+        self.assertEqual(task.active_names, ["寻找耳环"])
+
+    def test_single_pass_sweep_catches_reordered_card_after_dispatch_jump(self):
+        """场景 9：派完第 2 屏卡片后若游戏重置回顶部，二轮复核能补派被重排到顶部的目标。"""
+        task = make_scroll_task()
+        screens = [
+            {"普通任务A"},
+            {"猫老大"},
+            {"普通任务B"},
+        ]
+        task.device.SCREENS = screens
+        task.started_names = []
+        task.active_names = []
+        dispatched = []
+
+        def fake_enter(name, *, check_active=True):
+            return True
+
+        def fake_select(name):
+            dispatched.append(name)
+            task.started_names.append(name)
+            if name == "猫老大":
+                # 模拟派完后列表重排，「接送」出现在首屏但当前视图留在底部
+                screens[0] = {"接送", "普通任务A"}
+                screens[1] = {"普通任务C"}
+                task.device.screen = 2
+
+        task._active_countdown_from_words = lambda words, name: None
+        task._enter_visible_delegation = fake_enter
+        task._select_shikigami_and_start = fake_select
+
+        task._dispatch_enabled_delegations(["画", "猫老大", "接送"])
+        self.assertEqual(dispatched, ["猫老大", "接送"])
+
 
 class TestCheckRewardStuckScreenshot(unittest.TestCase):
     def test_stuck_saves_screenshot_and_returns_to_list(self):

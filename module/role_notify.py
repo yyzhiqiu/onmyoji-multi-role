@@ -48,6 +48,7 @@ ALERT_EVENT_KEYS = (
     'displaced',
     'task_skipped',
     'oom_kill',
+    'card_depleted',
 )
 
 EVENT_TITLES = {
@@ -56,6 +57,7 @@ EVENT_TITLES = {
     'displaced': '账号异地顶号（进入冷却）',
     'task_skipped': '任务异常跳过本轮',
     'oom_kill': '容器内存不足强杀任务',
+    'card_depleted': '结界卡耗尽（未找到可用结界卡）',
     'test': '模拟告警连通性测试',
 }
 

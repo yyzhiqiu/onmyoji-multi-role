@@ -350,6 +350,7 @@ class ScriptTask(KU, KekkaiActivationAssets):
 
     def schedule_active_card(self, newly_activated):
         # 游戏已显示邀请按钮，此后即使 OCR 暂时失败也只应复查，不能再次激活。
+        self.card_activated_ok = True
         self.result_message = '上卡成功，游戏已确认激活' if newly_activated else '已有结界卡生效'
         for _ in range(3):
             self.screenshot()
@@ -771,14 +772,17 @@ class ScriptTask(KU, KekkaiActivationAssets):
              f"斗鱼（{self._star_rule_label(getattr(activation, 'fish_star_rule', CardStarRule.STAR_6_ONLY))}）")
             for ct in plan
         ]
-        # 没有合格卡是正常结果，不更改用户所选类型，也不暂停角色的其他任务。
+        # 没有合格卡是正常结果，不更改用户所选类型，也不暂停角色的其他任务；标记断粮以便发告警提醒补卡。
+        next_check = datetime.now() + timedelta(days=1)
+        self.card_depleted_alert = True
+        self.card_depleted_next_run = next_check.strftime('%m-%d %H:%M')
         self.result_message = (
             f"未找到符合条件的{'或'.join(parts)}，"
             "本轮未激活结界卡，24 小时后重查"
         )
         logger.info(self.result_message)
         self.set_next_run("KekkaiActivation",
-                          target=datetime.now() + timedelta(days=1), server=False)
+                          target=next_check, server=False)
         raise TaskEnd('KekkaiActivation')
 
     def harvest_card(self):

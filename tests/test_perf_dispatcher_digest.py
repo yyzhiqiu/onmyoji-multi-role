@@ -1992,6 +1992,169 @@ class TestDailyMailMatrixDiagnosticsAndTailSlimming(unittest.TestCase):
                 c1.close()
                 c2.close()
 
+    def test_demon_encounter_two_boss_15min_defer_resume_and_lantern_boss(self):
+        """DemonEncounter 2/2 force-quit schedules +15m follow-up, resumes cleanly, prevents loops, and handles lantern boss force-quit."""
+        class _TaskEnd(Exception):
+            pass
+
+        class _GameStuckError(Exception):
+            pass
+
+        class _FakeTimer:
+            def __init__(self, *a, **k):
+                pass
+            def start(self):
+                return self
+            def reached(self):
+                return False
+
+        class _GameUi:
+            pass
+
+        class _GeneralBattle:
+            pass
+
+        class _DemonAssets:
+            pass
+
+        class _SwitchSoul:
+            pass
+
+        stubs = {
+            "cached_property": _stub_mod("cached_property", cached_property=property),
+            "module": _stub_mod("module", __path__=[]),
+            "module.logger": _stub_mod("module.logger", logger=_logger_stub()),
+            "module.exception": _stub_mod("module.exception", GameStuckError=_GameStuckError, TaskEnd=_TaskEnd),
+            "module.base": _stub_mod("module.base", __path__=[]),
+            "module.base.timer": _stub_mod("module.base.timer", Timer=_FakeTimer),
+            "tasks": _stub_mod("tasks", __path__=[]),
+            "tasks.Component": _stub_mod("tasks.Component", __path__=[]),
+            "tasks.Component.SwitchSoul": _stub_mod("tasks.Component.SwitchSoul", __path__=[]),
+            "tasks.Component.SwitchSoul.switch_soul": _stub_mod("tasks.Component.SwitchSoul.switch_soul", SwitchSoul=_SwitchSoul),
+            "tasks.Component.GeneralBattle": _stub_mod("tasks.Component.GeneralBattle", __path__=[]),
+            "tasks.Component.GeneralBattle.general_battle": _stub_mod("tasks.Component.GeneralBattle.general_battle", GeneralBattle=_GeneralBattle),
+            "tasks.Component.GeneralBattle.config_general_battle": _stub_mod("tasks.Component.GeneralBattle.config_general_battle", GeneralBattleConfig=object),
+            "tasks.DemonEncounter": _stub_mod("tasks.DemonEncounter", __path__=[]),
+            "tasks.DemonEncounter.config": _stub_mod("tasks.DemonEncounter.config", BossType=object, DemonEncounter=object, convert_to_general_battle_config=lambda *a, **k: None),
+            "tasks.DemonEncounter.assets": _stub_mod("tasks.DemonEncounter.assets", DemonEncounterAssets=_DemonAssets),
+            "tasks.DemonEncounter.data": _stub_mod("tasks.DemonEncounter.data", __path__=[]),
+            "tasks.DemonEncounter.data.answer": _stub_mod("tasks.DemonEncounter.data.answer", Answer=object),
+            "tasks.GameUi": _stub_mod("tasks.GameUi", __path__=[]),
+            "tasks.GameUi.game_ui": _stub_mod("tasks.GameUi.game_ui", GameUi=_GameUi),
+            "tasks.GameUi.courtyard_hud": _stub_mod("tasks.GameUi.courtyard_hud", town_landmarks=lambda *a, **k: []),
+            "tasks.GameUi.page": _stub_mod("tasks.GameUi.page", page_town=object(), page_demon_encounter_realworld=object(), page_shikigami_records=object()),
+        }
+        with isolated_modules(stubs, clear_prefixes=("module", "tasks")):
+            de = load_module_from_path("de_two_boss_test", REPO_ROOT / "tasks" / "DemonEncounter" / "script_task.py")
+
+            class _FakeDatetime(datetime):
+                @classmethod
+                def now(cls, tz=None):
+                    return cls(2026, 12, 26, 17, 10, 0)
+
+            de.datetime = _FakeDatetime
+
+            # 1) First run: 2/2 remaining + force_quit => schedules +15m follow-up
+            t1 = de.ScriptTask()
+            t1.lantern_warnings = []
+            scheduled = []
+            t1.set_next_run = lambda **kw: scheduled.append(kw)
+            with self.assertRaises(_TaskEnd):
+                t1._finish_force_quit_boss((2, 2))
+            self.assertIn("原剩余 2/2", t1.result_message)
+            self.assertIn(de.ScriptTask.remaining_boss_marker, t1.result_message)
+            self.assertEqual(len(scheduled), 1)
+            self.assertEqual(scheduled[0]["target"], _FakeDatetime(2026, 12, 26, 17, 25, 0))
+            self.assertIs(scheduled[0]["server"], False)
+
+            # 2) Resume parsing on Run 2: skips lanterns and allows current=1 != total=2
+            t2 = de.ScriptTask()
+            t2.resume_unstarted_boss(t1.result_message)
+            self.assertTrue(t2.resume_remaining_boss)
+            self.assertEqual(t2.previous_boss_remaining, 2)
+            self.assertEqual(t2.saved_lantern_warnings, [])
+
+            # Run 2 finishes 1/2 => normal finish_daily until tomorrow
+            scheduled2 = []
+            t2.lantern_warnings = []
+            t2.set_next_run = lambda **kw: scheduled2.append(kw)
+            with self.assertRaises(_TaskEnd):
+                t2._finish_force_quit_boss((1, 2))
+            self.assertNotIn(de.ScriptTask.remaining_boss_marker, t2.result_message)
+            self.assertTrue(scheduled2[0].get("success"))
+
+            # 3) Loop guard: if Run 2 STILL sees 2/2 (not < previous=2), do NOT reschedule +15m forever
+            t3 = de.ScriptTask()
+            t3.resume_unstarted_boss(t1.result_message)
+            t3.lantern_warnings = []
+            scheduled3 = []
+            t3.set_next_run = lambda **kw: scheduled3.append(kw)
+            with self.assertRaises(_TaskEnd):
+                t3._finish_force_quit_boss((2, 2))
+            self.assertNotIn(de.ScriptTask.remaining_boss_marker, t3.result_message)
+            self.assertTrue(scheduled3[0].get("success"))
+
+            # 4) Lantern boss is deferred until non-boss lanterns finish, and propagates 'force_quit'
+            t4 = de.ScriptTask()
+            t4.explore_world = lambda: None
+            t4.screenshot = lambda: None
+            t4.I_DE_AWARD = object()
+            t4.appear = lambda btn: btn is t4.I_DE_AWARD
+            t4.wait_until_appear = lambda *a, **k: True
+            t4.C_DE_1, t4.C_DE_2, t4.C_DE_3, t4.C_DE_4 = "L1", "L2", "L3", "L4"
+            t4.check_lantern = lambda idx: {
+                1: de.LanternClass.BOSS,
+                2: de.LanternClass.BOX,
+                3: de.LanternClass.MAIL,
+                4: de.LanternClass.EMPTY,
+            }[idx]
+            order = []
+            t4._box = lambda click: order.append(("box", click))
+            t4._mail = lambda click: order.append(("mail", click))
+            t4.read_boss_count = lambda: (2, 2)
+            t4._boss = lambda click: (order.append(("boss", click)) or "force_quit")
+            de.time.sleep = lambda *a, **k: None
+            outcome = t4.execute_lantern()
+            self.assertEqual(outcome, "force_quit")
+            self.assertEqual(order, [("box", "L2"), ("mail", "L3"), ("boss", "L1")])
+            self.assertEqual(t4._lantern_boss_before, (2, 2))
+
+    def test_card_depleted_notify_event_and_dispatcher_hooks(self):
+        """Verify card_depleted alert event in role_notify and KekkaiActivation / dispatcher wiring."""
+        with tempfile.TemporaryDirectory() as td:
+            with isolated_modules({
+                "filelock": _stub_mod("filelock", FileLock=_DummyLock, Timeout=TimeoutError),
+                "module.role_store": _stub_mod("module.role_store", D=Path(td), database=lambda: None),
+            }):
+                rn = load_module_from_path("module.role_notify", REPO_ROOT / "module" / "role_notify.py")
+                self.assertIn("card_depleted", rn.ALERT_EVENT_KEYS)
+                self.assertIn("card_depleted", rn.EVENT_TITLES)
+                # Missing key in legacy notify.json defaults to enabled
+                self.assertTrue(rn.normalize_events({}).get("card_depleted"))
+                msg = rn.build_alert_message(
+                    {
+                        "username": "bot@example.test",
+                        "recipients": ["owner@example.test"],
+                        "body_prefix": "请立刻在主聊天通知我以下异常，只描述现象：",
+                    },
+                    event_kind="card_depleted",
+                    role_label="测试区 · 测试角色",
+                    task="KekkaiActivation",
+                    detail="未找到符合条件的太鼓（仅5星），本轮未激活结界卡，24 小时后重查",
+                    next_run="12-27 13:05",
+                )
+                self.assertIn("结界卡耗尽", msg["Subject"])
+                self.assertIn("KekkaiActivation", msg["Subject"])
+
+        ka_src = (REPO_ROOT / "tasks" / "KekkaiActivation" / "script_task.py").read_text(encoding="utf-8")
+        self.assertIn("self.card_depleted_alert = True", ka_src)
+        self.assertIn("self.card_activated_ok = True", ka_src)
+        rd_src = (REPO_ROOT / "module" / "role_dispatcher.py").read_text(encoding="utf-8")
+        self.assertIn("'card_depleted'", rd_src)
+        self.assertIn("kind='card_depleted'", rd_src)
+        # Ensure empty card frame is captured BEFORE home() navigates away from the card page
+        self.assertLess(rd_src.index("if card_depleted:"), rd_src.index("if force_quit_handoff:"))
+
 
 if __name__ == "__main__":
     unittest.main()

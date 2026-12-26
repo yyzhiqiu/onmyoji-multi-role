@@ -3,6 +3,7 @@ import test from "node:test";
 
 import {
   DEFAULT_BODY_PREFIX,
+  DEFAULT_EVENT_CATALOG,
   createDraftFromServer,
   parseEmailInput,
   resolveRoleRouting,
@@ -65,6 +66,8 @@ test("createDraftFromServer and validateAndBuildNotifyPayload preserve saved pas
   assert.equal(draft.password_set, true);
   assert.equal(draft.cooldown_minutes, 30);
   assert.equal(draft.body_prefix, DEFAULT_BODY_PREFIX);
+  assert.ok(DEFAULT_EVENT_CATALOG.some((ev) => ev.key === "card_depleted"));
+  assert.equal(draft.events.card_depleted, true);
 
   const built = validateAndBuildNotifyPayload(draft, [
     { id: PID_A, name: "角色A" },

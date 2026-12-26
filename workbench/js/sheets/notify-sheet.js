@@ -190,7 +190,7 @@ function renderNotifySheet() {
 
   body.innerHTML =
     `<div class="nt-master">` +
-    `<div class="nt-master-tx"><div class="nt-master-t">启用异常邮件告警</div><div class="nt-master-s">开启后，授权过期、熔断、顶号、跳过或 OOM 时自动发信并附现场图</div></div>` +
+    `<div class="nt-master-tx"><div class="nt-master-t">启用异常邮件告警</div><div class="nt-master-s">开启后，授权过期、熔断、顶号、跳过、结界卡耗尽或 OOM 时自动发信并附现场图</div></div>` +
     `<button type="button" class="switch" id="ntEnabledSw" role="switch" aria-checked="${d.enabled ? "true" : "false"}" aria-label="启用异常邮件告警"><span class="pill"></span></button>` +
     `</div>` +
 

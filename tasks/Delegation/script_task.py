@@ -44,22 +44,8 @@ class ScriptTask(GameUi, DelegationAssets):
         self.started_names = []
         self.active_names = []
         con: DelegationConfig = self.config.delegation.delegation_config
-        # 进列表先确认在顶部，后面六个顺着往下找，不再逐个回顶（省时间，避卡死检测）。
-        self._last_list_names = None
-        self.scroll_list_to_top()
-        if con.miyoshino_painting:
-            self.delegate_one('画')
-        if con.bird_feather:
-            self.delegate_one('鸟之羽')
-        if con.find_earring:
-            self.delegate_one('寻找耳环')
-        if con.cat_boss:
-            self.delegate_one('猫老大')
-        if con.miyoshino:
-            self.delegate_one('接送')
-        if con.strange_trace:
-            self.delegate_one('痕迹')
-
+        desired = self._enabled_delegation_names(con)
+        self._dispatch_enabled_delegations(desired)
 
         started = '、'.join(self.started_names) or '本轮没有新出发'
         self.result_message = f'式神委派检查结束；完成列表已核对，处理 {claimed} 项；派遣：{started}'
@@ -86,20 +72,40 @@ class ScriptTask(GameUi, DelegationAssets):
         r'[^\w\u4e00-\u9fff]*(\d+(?:小时|时)(?:\d+(?:分钟|分))?|\d+(?:分钟|分))[^\w\u4e00-\u9fff]*'
     )
 
-    def _find_list_title_word(self, name: str):
-        """在当前委派列表屏中做严格子串匹配，避免 OAS Full.filter 退化为单字匹配（如“猫老大”误中“与猫谈判”）。"""
-        words = self.O_D_NAME.detect_and_ocr(self.device.image, logDisplay=False) or []
-        for w in words:
+    @staticmethod
+    def _enabled_delegation_names(con: DelegationConfig) -> list[str]:
+        desired: list[str] = []
+        if con.miyoshino_painting:
+            desired.append('画')
+        if con.bird_feather:
+            desired.append('鸟之羽')
+        if con.find_earring:
+            desired.append('寻找耳环')
+        if con.cat_boss:
+            desired.append('猫老大')
+        if con.miyoshino:
+            desired.append('接送')
+        if con.strange_trace:
+            desired.append('痕迹')
+        return desired
+
+    @staticmethod
+    def _find_list_title_word_in_words(words, name: str):
+        for w in words or ():
             if getattr(w, 'score', 1.0) >= 0.8 and name in w.ocr_text.replace(' ', ''):
                 return w
         return None
 
-    def active_countdown(self, name):
-        # 在列表同一张卡上同时读到目标名称和剩余时长，才跳过这项正在执行的委派。
+    def _find_list_title_word(self, name: str):
+        """在当前委派列表屏中做严格子串匹配，避免 OAS Full.filter 退化为单字匹配（如“猫老大”误中“与猫谈判”）。"""
         words = self.O_D_NAME.detect_and_ocr(self.device.image, logDisplay=False) or []
-        titles = [w.box.mean(axis=0) for w in words if w.score >= .8 and name in w.ocr_text.replace(' ', '')]
+        return self._find_list_title_word_in_words(words, name)
+
+    def _active_countdown_from_words(self, words, name: str):
+        # 在列表同一张卡上同时读到目标名称和剩余时长，才跳过这项正在执行的委派。
+        titles = [w.box.mean(axis=0) for w in words or () if w.score >= .8 and name in w.ocr_text.replace(' ', '')]
         timers = []
-        for w in words:
+        for w in words or ():
             if w.score < .8:
                 continue
             m = self._COUNTDOWN_RE.fullmatch(w.ocr_text.replace(' ', ''))
@@ -107,6 +113,17 @@ class ScriptTask(GameUi, DelegationAssets):
                 timers.append((m.group(1), w.box.mean(axis=0)))
         hits = [text for x, y in titles for text, (tx, ty) in timers if 80 <= x - tx <= 260 and abs(y - ty) <= 25]
         return hits[0] if len(titles) == 1 and len(hits) == 1 else None
+
+    def active_countdown(self, name):
+        words = self.O_D_NAME.detect_and_ocr(self.device.image, logDisplay=False) or []
+        return self._active_countdown_from_words(words, name)
+
+    def _clear_scroll_stuck_guard(self):
+        dev = getattr(self, 'device', None)
+        if hasattr(dev, 'stuck_record_clear'):
+            dev.stuck_record_clear()
+        if hasattr(dev, 'click_record_clear'):
+            dev.click_record_clear()
 
     def _list_names(self):
         """读当前一屏委派列表里的全部名称（去重后的 OCR 文本集合），并记下供下次比对。"""
@@ -120,22 +137,72 @@ class ScriptTask(GameUi, DelegationAssets):
         before = getattr(self, '_last_list_names', None)
         if before is None:
             before = self._list_names()
+        self._clear_scroll_stuck_guard()
         self.device.swipe_adb((1020, 550), (1020, 220), duration=0.8)
         time.sleep(0.35)
         self.screenshot()
         return before != self._list_names()
 
     def scroll_list_to_top(self):
-        """下滑回列表顶部。内容不再变化即停，最多 2 次。"""
-        for _ in range(2):
+        """下滑回列表顶部。内容不再变化即停，最多 3 次。"""
+        for _ in range(3):
             before = getattr(self, '_last_list_names', None)
             if before is None:
                 before = self._list_names()
+            self._clear_scroll_stuck_guard()
             self.device.swipe_adb((1020, 220), (1020, 550), duration=0.8)
             time.sleep(0.35)
             self.screenshot()
             if before == self._list_names():
                 return
+
+    def _dispatch_enabled_delegations(self, desired: list[str]) -> None:
+        """从顶到底逐屏扫描并按优先级处理全部已启用委派，避免首项缺席把列表翻到底后漏掉前屏任务。"""
+        if not desired:
+            return
+        self._last_list_names = None
+        self.screenshot()
+        self.scroll_list_to_top()
+
+        remaining = list(desired)
+        for sweep in range(2):
+            dispatched_this_sweep = False
+            scrolled = False
+            for _ in range(4):
+                while remaining:
+                    self.screenshot()
+                    words = self.O_D_NAME.detect_and_ocr(self.device.image, logDisplay=False) or []
+                    self._last_list_names = {
+                        w.ocr_text.strip() for w in words if getattr(w, 'score', 1.0) >= 0.8 and w.ocr_text.strip()
+                    }
+                    matched_name = next(
+                        (name for name in remaining if self._find_list_title_word_in_words(words, name) is not None),
+                        None,
+                    )
+                    if matched_name is None:
+                        break
+                    remaining.remove(matched_name)
+                    remaining_time = self._active_countdown_from_words(words, matched_name)
+                    if remaining_time:
+                        self.active_names.append(matched_name)
+                        logger.info(f'「{matched_name}」已在执行，剩余 {remaining_time}，跳过')
+                        continue
+                    self._clear_scroll_stuck_guard()
+                    if self._enter_visible_delegation(matched_name, check_active=False):
+                        self._select_shikigami_and_start(matched_name)
+                        dispatched_this_sweep = True
+                    # 派完或退回后列表可能重排或回顶，清空缓存名称重新读当前屏。
+                    self._last_list_names = None
+                if not remaining:
+                    return
+                if not self.scroll_list_up():
+                    break
+                scrolled = True
+            if not remaining or not dispatched_this_sweep or sweep >= 1:
+                break
+            if scrolled:
+                self._last_list_names = None
+                self.scroll_list_to_top()
 
     def enter_delegation(self, name: str) -> bool:
         logger.hr('Delegation one', 2)
@@ -153,12 +220,17 @@ class ScriptTask(GameUi, DelegationAssets):
         if not found:
             logger.info(f'Delegation: {name} not found')
             return False
+        return self._enter_visible_delegation(name, check_active=True)
 
-        remaining = self.active_countdown(name)
-        if remaining:
-            self.active_names.append(name)
-            logger.info(f'「{name}」已在执行，剩余 {remaining}，跳过')
-            return False
+    def _enter_visible_delegation(self, name: str, *, check_active: bool = True) -> bool:
+        logger.hr('Delegation one', 2)
+        self.O_D_NAME.keyword = name
+        if check_active:
+            remaining = self.active_countdown(name)
+            if remaining:
+                self.active_names.append(name)
+                logger.info(f'「{name}」已在执行，剩余 {remaining}，跳过')
+                return False
         deadline = Timer(55).start()
         waiting_for_team = False
         confirm_retries = 0
@@ -215,10 +287,7 @@ class ScriptTask(GameUi, DelegationAssets):
                         self.ocr_appear_click(self.O_D_NAME, interval=3)
                         next_card_click = now + 3.0
 
-    def delegate_one(self, name: str):
-        if not self.enter_delegation(name):
-            return
-
+    def _select_shikigami_and_start(self, name: str):
         for index, (slot, selected) in enumerate((
             (self.C_D_1, self.I_D_SELECT_1),
             (self.C_D_2, self.I_D_SELECT_2),
@@ -235,6 +304,11 @@ class ScriptTask(GameUi, DelegationAssets):
                 self.click(slot, interval=1.5)
 
         self.start_delegation(name)
+
+    def delegate_one(self, name: str):
+        if not self.enter_delegation(name):
+            return
+        self._select_shikigami_and_start(name)
 
     def start_delegation(self, name):
         """选人动画结束后再出发；最终以列表倒计时核验，输入最多两次。"""

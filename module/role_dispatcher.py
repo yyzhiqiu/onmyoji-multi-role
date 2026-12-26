@@ -1209,6 +1209,35 @@ def run_job(pid, command, due):
             )
 
         result = getattr(script_task, 'result_message', '') or ('失败，按配置重试' if scheduled_failure else '完成')
+        card_depleted = bool(
+            command == 'KekkaiActivation'
+            and getattr(script_task, 'card_depleted_alert', False)
+            and not preflight_recheck
+            and not soft_deferred
+        )
+        card_activated_ok = bool(
+            command == 'KekkaiActivation'
+            and getattr(script_task, 'card_activated_ok', False)
+            and not preflight_recheck
+            and not soft_deferred
+        )
+        card_depleted_next = ''
+        if card_depleted:
+            card_depleted_next = str(getattr(script_task, 'card_depleted_next_run', '') or '')
+            if not card_depleted_next:
+                nxt_task = next(
+                    (t for t in updated.pending_task + updated.waiting_task if t.command == command),
+                    None,
+                )
+                if nxt_task is not None and hasattr(nxt_task.next_run, 'strftime'):
+                    card_depleted_next = nxt_task.next_run.strftime('%m-%d %H:%M')
+            # 在回庭院（home()）前抓拍当前结界卡空列表画面，供告警邮件与核对弹窗展示。
+            if device is not None and getattr(device, 'image', None) is not None:
+                try:
+                    save_task_frame(device.image, pid, command)
+                except Exception:
+                    pass
+
         force_quit_handoff = bool(
             getattr(script_task, 'force_quit_handoff', False)
             and not preflight_recheck
@@ -1267,6 +1296,7 @@ def run_job(pid, command, due):
             or preflight_recheck
             or soft_deferred
             or cleanup_errors
+            or card_depleted
             or getattr(script_task, 'cleanup_warning', False)
         )
         level = '提醒' if needs_attention else '信息'
@@ -1279,6 +1309,20 @@ def run_job(pid, command, due):
             )
             if recorded_result != result:
                 board.add(db, pid, command, "收尾", level, result)
+            if card_depleted:
+                profiles.add_notice(
+                    pid,
+                    command,
+                    result,
+                    kind='card_depleted',
+                    next_run=card_depleted_next,
+                    db=db,
+                )
+            elif card_activated_ok:
+                db.execute(
+                    "UPDATE role_notices SET acked=1 WHERE pid=? AND task=? AND kind='card_depleted' AND acked=0",
+                    (pid, command),
+                )
             if force_quit_handoff and not cleanup_errors and passthrough_exc is None:
                 clear_verified_yard_role(db=db)
                 db.execute("DELETE FROM meta WHERE k='emulator_login_account' AND v=?", (row['account'],))
@@ -1289,6 +1333,19 @@ def run_job(pid, command, due):
                 clear_verified_yard_role(db=db)
                 if cleanup_errors:
                     _mark_emulator_dirty(f'{command} 收尾未完成', db=db)
+
+        if card_depleted:
+            display_name = row.get('manual_name') or row.get('recognized_name') or name
+            _safe_notify_alert(
+                'card_depleted',
+                pid=pid,
+                role_label=f"{row['zone']} · {display_name}",
+                task=command,
+                detail=result,
+                next_run=card_depleted_next,
+                attach_diagnostic=True,
+                sync=True,
+            )
 
         if passthrough_exc is not None:
             raise passthrough_exc
