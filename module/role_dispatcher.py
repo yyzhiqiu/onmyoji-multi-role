@@ -128,6 +128,31 @@ def _clear_emulator_dirty(db=None) -> None:
         pass
 
 
+def _role_display_label(db, pid: str) -> str:
+    """Resolve human-readable ``区服 · 角色名`` from workspace/role/role_preferences safely."""
+    try:
+        row = db.execute(
+            """SELECT w.zone, COALESCE(p.manual_name, r.name, '') AS display_name
+               FROM workspace w
+               LEFT JOIN role r ON r.a=w.account AND r.zone=w.zone
+               LEFT JOIN role_preferences p ON p.a=w.account AND p.zone=w.zone
+               WHERE w.id=?""",
+            (pid,),
+        ).fetchone()
+        if row:
+            zone = str(row['zone'] or '').strip()
+            name = str(row['display_name'] or '').strip() or pid[:6]
+            return f'{zone} · {name}'.strip(' ·')
+    except Exception:
+        try:
+            wrow = db.execute("SELECT zone FROM workspace WHERE id=?", (pid,)).fetchone()
+            if wrow and wrow['zone']:
+                return f"{wrow['zone']} · {pid[:6]}"
+        except Exception:
+            pass
+    return pid[:6]
+
+
 def _safe_notify_alert(event_kind: str, **kwargs) -> None:
     """尽力触发异步邮件告警；绝不抛出异常影响正常调度。"""
     try:
@@ -290,6 +315,7 @@ def _skip_task_with_notice(pid, row, command, due, job, config, device, exc):
         detail=reason_text,
         next_run=next_str,
         attach_diagnostic=True,
+        sync=True,
     )
     if device is not None:
         try:
@@ -957,6 +983,7 @@ def run_job(pid, command, due):
                 task=command,
                 detail=reason_text,
                 attach_diagnostic=True,
+                sync=True,
             )
             return '提醒', reason_text
         except Exception as exc:
@@ -1600,13 +1627,8 @@ def serve():
                                 board.add(db, pid, command, phase, "异常", why)
                             profiles.add_notice(pid, command, why, kind='hard_stop', db=db)
                             _mark_emulator_dirty(f'角色 {pid} 身份核验熔断', db=db)
-                            hrow = db.execute("SELECT zone, name, manual_name FROM workspace WHERE id=?", (pid,)).fetchone()
+                            h_label = _role_display_label(db, pid)
                         problem = why
-                        h_label = (
-                            f"{hrow['zone']} · {hrow['manual_name'] or hrow['name']}"
-                            if hrow
-                            else pid[:6]
-                        )
                         _safe_notify_alert(
                             'hard_stop',
                             pid=pid,
@@ -1644,7 +1666,7 @@ def serve():
                                 oom_skip_notice = True
                             if oom_skip_notice:
                                 next_str = _advance_skipped_task(pid, command, due_str)
-                                wrow = db.execute("SELECT account, zone, name, manual_name FROM workspace WHERE id=?", (pid,)).fetchone()
+                                wrow = db.execute("SELECT account, zone FROM workspace WHERE id=?", (pid,)).fetchone()
                                 if wrow:
                                     db.execute(
                                         "UPDATE history SET status=? WHERE task=? AND due=? AND a=? AND zone=? AND status='待核对'",
@@ -1652,11 +1674,7 @@ def serve():
                                     )
                                 board.add(db, pid, command, phase, '提醒', f'已跳过本轮（{why}），下次计划 {next_str}')
                                 profiles.add_notice(pid, command, why, kind='skipped', next_run=next_str, db=db)
-                                w_label = (
-                                    f"{wrow['zone']} · {wrow['manual_name'] or wrow['name']}"
-                                    if wrow
-                                    else pid[:6]
-                                )
+                                w_label = _role_display_label(db, pid)
                                 _safe_notify_alert(
                                     'oom_kill' if '内存不足' in str(why) else 'task_skipped',
                                     pid=pid,

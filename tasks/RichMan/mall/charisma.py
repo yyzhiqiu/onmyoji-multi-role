@@ -19,6 +19,7 @@ from tasks.RichMan.mall.charisma_logic import (
     OTHER_GIFT_CARD_BOXES,
     SEIMEI_FAN_CARD_BOX,
     SEIMEI_FAN_CHARISMA,
+    find_lineup_helper_entry,
     has_insufficient_gold_hint,
     is_community_list_ready,
     is_gift_drawer_open,
@@ -100,6 +101,54 @@ class Charisma(FriendshipPoints):
     def _ocr_texts(self, roi=None) -> list[str]:
         return [str(getattr(w, 'ocr_text', '') or '') for w in self._ocr_words(roi) if getattr(w, 'ocr_text', '')]
 
+    def _resolve_charisma_money_ocr(self):
+        """Resolve charisma top-bar currency OCR with fade-in settle and relaxed icon fallback."""
+        icon_asset = getattr(self, 'I_MALL_RESOURCE_CHARISMA', None)
+        build_fn = getattr(icon_asset, 'build_mall_resource_ocr', None)
+        if not callable(build_fn):
+            return self.resolve_mall_resource_ocr(icon_asset, self.O_MALL_RESOURCE_5)
+
+        def _try_icon(img):
+            ocr = build_fn(img)
+            if ocr is not None:
+                return ocr
+            return build_fn(img, threshold=0.60)
+
+        primary = _try_icon(self.device.image)
+        if primary is None:
+            time.sleep(0.7)
+            self.screenshot()
+            primary = _try_icon(self.device.image)
+
+        owner = self
+
+        class _ResilientCharismaOcr:
+            def __init__(self, initial_ocr):
+                self._ocr = initial_ocr
+
+            def ocr(self, image):
+                if self._ocr is not None:
+                    val = self._ocr.ocr(image)
+                    if isinstance(val, int) and val > 0:
+                        return val
+                fresh = _try_icon(image)
+                if fresh is not None:
+                    self._ocr = fresh
+                    val = fresh.ocr(image)
+                    if isinstance(val, int) and val > 0:
+                        return val
+                for slot in (getattr(owner, 'O_MALL_RESOURCE_5', None), getattr(owner, 'O_MALL_RESOURCE_4', None)):
+                    if slot is None:
+                        continue
+                    val = slot.ocr(image)
+                    if isinstance(val, int) and val > 0:
+                        return val
+                return 0
+
+        if primary is None:
+            logger.warning('Dynamic mall resource icon NAVBAR_MALL_RESOURCE_CHARISMA not found (0.70/0.60), using resilient fallback OCR')
+        return _ResilientCharismaOcr(primary)
+
     def _read_charisma_balance(self, money_ocr) -> int | None:
         if money_ocr is None:
             return None
@@ -170,9 +219,10 @@ class Charisma(FriendshipPoints):
             self.goto_page(page_shikigami_records)
             time.sleep(1.0)
 
-            # 1. Enter 阵容助手 from 式神录 top bar
+            # 1. Enter 阵容助手 from 式神录 top bar (template + OCR fallback)
             enter_deadline = time.monotonic() + 25.0
             in_helper = False
+            next_ocr_tap = 0.0
             while time.monotonic() < enter_deadline:
                 self.screenshot()
                 words = self._ocr_words()
@@ -191,6 +241,14 @@ class Charisma(FriendshipPoints):
                 if self.appear_then_click(self.I_CH_LINEUP_HELPER, interval=2):
                     time.sleep(1.5)
                     continue
+                now = time.monotonic()
+                if now >= next_ocr_tap:
+                    entry_pt = find_lineup_helper_entry(words)
+                    if entry_pt is not None:
+                        self._tap_point(entry_pt[0], entry_pt[1], name='CHARISMA_LINEUP_HELPER_OCR')
+                        next_ocr_tap = now + 2.5
+                        time.sleep(1.5)
+                        continue
                 time.sleep(0.5)
 
             if not in_helper:
@@ -342,7 +400,7 @@ class Charisma(FriendshipPoints):
             logger.warning('Enter charisma shop timeout')
             return
         self.screenshot()
-        money_ocr = self.resolve_mall_resource_ocr(self.I_MALL_RESOURCE_CHARISMA, self.O_MALL_RESOURCE_5)
+        money_ocr = self._resolve_charisma_money_ocr()
         notes = getattr(self, '_richman_notes', None)
         bought = 0
 
@@ -374,7 +432,7 @@ class Charisma(FriendshipPoints):
                         logger.warning('Re-enter charisma shop after gifting failed')
                         return
                     self.screenshot()
-                    money_ocr = self.resolve_mall_resource_ocr(self.I_MALL_RESOURCE_CHARISMA, self.O_MALL_RESOURCE_5)
+                    money_ocr = self._resolve_charisma_money_ocr()
                 else:
                     self.goto_page(page_main)
                     return

@@ -52,7 +52,19 @@ def parse_rule(rule: str) -> list[CardClass]:
 
 
 def parse_hourly_rate(text: str, resource: str) -> int | None:
-    """完整核对每小时收益；缺失单位或分隔符时不猜测数字。"""
+    """完整核对每小时收益；仅对明确超出合法上限的 `/`→`7`/`1`/`I`/`L` OCR 误识做受控修复。"""
     text = re.sub(r'\s+', '', unicodedata.normalize('NFKC', text)).upper()
     match = re.fullmatch(re.escape(resource) + r'\+([1-9][0-9]*)/H', text)
-    return int(match.group(1)) if match else None
+    if match:
+        return int(match.group(1))
+    # 实机偶发将 `/` 误识为 `7`/`1`/`I`/`L`/`|`（如 勾玉+7/h -> 勾玉+77h）；
+    # 仅在合法单小时产出范围内还原（太鼓 5-9/h、斗鱼 10-25/h），避免猜测其他格式。
+    if resource == '勾玉':
+        m_jade = re.fullmatch(r'勾玉\+([5-9])[71IL|]H', text)
+        if m_jade:
+            return int(m_jade.group(1))
+    elif resource == '体力':
+        m_ap = re.fullmatch(r'体力\+(1[0-9]|2[0-5])[71IL|]H', text)
+        if m_ap:
+            return int(m_ap.group(1))
+    return None

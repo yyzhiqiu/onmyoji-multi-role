@@ -1780,6 +1780,99 @@ class TestDailyMailMatrixDiagnosticsAndTailSlimming(unittest.TestCase):
                         {"enabled": False, "role_overrides": {pid_ovr: {"mode": "override", "recipients": []}}}
                     )
 
+    def test_overnight_fixes_mail_kekkai_charisma_activation_and_role_display_sql(self):
+        # 1) Mail OCR accepts tilted paper-doll '二键'/'领取' variants and exposes has_mail_items
+        ml = load_module_from_path("tasks.KekkaiUtilize.mail_logic", REPO_ROOT / "tasks" / "KekkaiUtilize" / "mail_logic.py")
+        words = [
+            types.SimpleNamespace(ocr_text="邮箱", score=0.95, box=[[610, 60], [670, 60], [670, 95], [610, 95]]),
+            types.SimpleNamespace(ocr_text="系统邮件", score=0.98, box=[[1190, 240], [1240, 240], [1240, 300], [1190, 300]]),
+            types.SimpleNamespace(ocr_text="地域鬼王奖励", score=0.92, box=[[220, 170], [420, 170], [420, 200], [220, 200]]),
+            types.SimpleNamespace(ocr_text="2026-12-26", score=0.95, box=[[220, 220], [380, 220], [380, 250], [220, 250]]),
+            types.SimpleNamespace(ocr_text="二键", score=0.60, box=[[90, 580], [135, 580], [135, 610], [90, 610]]),
+            types.SimpleNamespace(ocr_text="一键已读", score=0.99, box=[[210, 605], [290, 605], [290, 640], [210, 640]]),
+        ]
+        st = ml.parse_mail_panel_state(words)
+        self.assertTrue(st.is_open)
+        self.assertTrue(st.has_mail_items)
+        self.assertEqual(st.claim_point, (112, 595))
+
+        # 2) KekkaiUtilize template pruning & same-row deduplication
+        kr = load_module_from_path("tasks.KekkaiUtilize.rules", REPO_ROOT / "tasks" / "KekkaiUtilize" / "rules.py")
+        self.assertTrue(kr.should_inspect_card_template("UTILIZE_U_TAIKO_6", rule="taiko_first", selected_card=True, best_card_type="太鼓"))
+        self.assertFalse(kr.should_inspect_card_template("UTILIZE_U_FISH_6", rule="taiko_first", selected_card=True, best_card_type="太鼓"))
+        self.assertFalse(kr.should_inspect_card_template("UTILIZE_U_FISH_5", rule="taiko_first", selected_card=False, ap_max=151, jade_max=59))
+        self.assertTrue(kr.should_inspect_card_template("UTILIZE_U_TAIKO_6", rule="taiko_first", selected_card=False, ap_max=151, jade_max=59))
+        self.assertFalse(kr.should_inspect_card_template("UTILIZE_U_FISH_6", rule="kaiko", selected_card=False))
+        deduped = kr.dedupe_card_rows([
+            ("UTILIZE_U_FISH_6", 0.91, (540, 240, 60, 40)),
+            ("UTILIZE_U_FISH_5", 0.85, (540, 246, 60, 40)),
+            ("UTILIZE_U_TAIKO_5", 0.88, (540, 350, 60, 40)),
+        ])
+        self.assertEqual(len(deduped), 2)
+        self.assertEqual([x[0] for x in deduped], ["UTILIZE_U_FISH_6", "UTILIZE_U_TAIKO_5"])
+
+        # 3) Charisma OCR entry finder & page false-positive guard on 式神录
+        cl = load_module_from_path("tasks.RichMan.mall.charisma_logic", REPO_ROOT / "tasks" / "RichMan" / "mall" / "charisma_logic.py")
+        self.assertFalse(cl.is_lineup_helper_page(["式神录", "觉醒", "御魂", "阵容助手"]))
+        self.assertTrue(cl.is_lineup_helper_page(["阵容助手", "推荐阵容", "社区"]))
+        shiki_words = [
+            types.SimpleNamespace(ocr_text="阵容助手", score=0.88, box=[[310, 12], [390, 12], [390, 48], [310, 48]]),
+            types.SimpleNamespace(ocr_text="觉醒", score=0.95, box=[[1000, 300], [1060, 300], [1060, 340], [1000, 340]]),
+        ]
+        self.assertEqual(cl.find_lineup_helper_entry(shiki_words), (350, 30))
+
+        # 4) KekkaiActivation parse_hourly_rate safely fixes '/' -> '7'/'1' OCR misreads without guessing invalid text
+        with isolated_modules({
+            "tasks.KekkaiUtilize.utils": _stub_mod("tasks.KekkaiUtilize.utils", CardClass=types.SimpleNamespace(
+                TAIKO6="t6", TAIKO5="t5", TAIKO4="t4", TAIKO3="t3",
+                FISH6="f6", FISH5="f5", FISH4="f4", FISH3="f3",
+                MOON6="m6", MOON5="m5", MOON4="m4", MOON3="m3", MOON2="m2", MOON1="m1",
+            )),
+            "module.atom.image_grid": _stub_mod("module.atom.image_grid", ImageGrid=object),
+        }):
+            ka_u = load_module_from_path("tasks.KekkaiActivation.utils", REPO_ROOT / "tasks" / "KekkaiActivation" / "utils.py")
+            self.assertEqual(ka_u.parse_hourly_rate("勾玉+7/h", "勾玉"), 7)
+            self.assertEqual(ka_u.parse_hourly_rate("勾玉+77h", "勾玉"), 7)
+            self.assertEqual(ka_u.parse_hourly_rate("勾玉+81h", "勾玉"), 8)
+            self.assertEqual(ka_u.parse_hourly_rate("体力+187h", "体力"), 18)
+            self.assertIsNone(ka_u.parse_hourly_rate("勾玉+7h", "勾玉"))
+            self.assertIsNone(ka_u.parse_hourly_rate("勾玉+127h", "勾玉"))
+
+        # 5) P0 regression guard: _role_display_label works on the real workspace/role/role_preferences schema
+        conn = sqlite3.connect(":memory:")
+        try:
+            conn.row_factory = sqlite3.Row
+            conn.execute("CREATE TABLE workspace (id TEXT PRIMARY KEY, account TEXT, zone TEXT, enabled INT, problem TEXT, running TEXT, due TEXT)")
+            conn.execute("CREATE TABLE role (a TEXT, zone TEXT, name TEXT)")
+            conn.execute("CREATE TABLE role_preferences (a TEXT, zone TEXT, manual_name TEXT)")
+            pid = "r" + "a" * 24
+            conn.execute("INSERT INTO workspace VALUES (?, 'acc1', '一区', 1, '', '', '')", (pid,))
+            conn.execute("INSERT INTO role VALUES ('acc1', '一区', '识别名')")
+            conn.execute("INSERT INTO role_preferences VALUES ('acc1', '一区', '手动名')")
+            with isolated_modules({
+                "filelock": _stub_mod("filelock", FileLock=_DummyLock, Timeout=TimeoutError),
+                "module.config": _stub_mod("module.config", __path__=[]),
+                "module.config.config": _stub_mod("module.config.config", Config=object),
+                "module.config.anti_ban": _stub_mod("module.config.anti_ban", AntiBanGuard=object),
+                "module.config.utils": _stub_mod(
+                    "module.config.utils",
+                    read_file=lambda p: {},
+                    write_file=lambda p, d: None,
+                    convert_to_underscore=lambda s: s.lower(),
+                ),
+                "module.logger": _stub_mod("module.logger", logger=_logger_stub(), set_file_logger=lambda *a: None),
+                "module.role_store": _stub_mod("module.role_store", D=Path("/tmp"), database=lambda: None, device_lock=lambda **k: _DummyLock(), Issue=RuntimeError),
+                "module.role_profiles": _stub_mod("module.role_profiles", D=Path("/tmp")),
+                "module.role_board": _stub_mod("module.role_board"),
+            }):
+                rd = load_module_from_path("module.role_dispatcher", REPO_ROOT / "module" / "role_dispatcher.py")
+                self.assertEqual(rd._role_display_label(conn, pid), "一区 · 手动名")
+                conn.execute("DELETE FROM role_preferences")
+                self.assertEqual(rd._role_display_label(conn, pid), "一区 · 识别名")
+                self.assertEqual(rd._role_display_label(conn, "r" + "f" * 24), "rfffff")
+        finally:
+            conn.close()
+
 
 if __name__ == "__main__":
     unittest.main()

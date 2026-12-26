@@ -40,10 +40,12 @@ try:
         RESOURCE_PRESETS,
         choose_foster_candidate as _choose_foster_candidate,
         decide_optimal_resource,
+        dedupe_card_rows,
         is_taiko_first_rule,
         order_targets as _order_targets_list,
         parse_card_num_text,
         should_early_stop,
+        should_inspect_card_template,
     )
 except ImportError:
     _ru_spec = importlib.util.spec_from_file_location(
@@ -57,10 +59,12 @@ except ImportError:
     RESOURCE_PRESETS = _ru_mod.RESOURCE_PRESETS
     _choose_foster_candidate = _ru_mod.choose_foster_candidate
     decide_optimal_resource = _ru_mod.decide_optimal_resource
+    dedupe_card_rows = _ru_mod.dedupe_card_rows
     is_taiko_first_rule = _ru_mod.is_taiko_first_rule
     _order_targets_list = _ru_mod.order_targets
     parse_card_num_text = _ru_mod.parse_card_num_text
     should_early_stop = _ru_mod.should_early_stop
+    should_inspect_card_template = _ru_mod.should_inspect_card_template
 
 from tasks.GameUi.game_ui import GameUi
 from tasks.Utils.config_enum import ShikigamiClass
@@ -737,7 +741,8 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
                 words = get_ocr_model().detect_and_ocr(bgr) or []
                 return parse_mail_panel_state(words)
 
-            # 1. Wait up to 8s for Mailbox panel to open
+            # 1. Wait up to 8s for Mailbox panel to open, then allow up to 2.5s
+            #    for the bottom-left 「一键领取」 paper-doll sign & mail list to finish animating in.
             mail_state = None
             open_deadline = time.monotonic() + 8.0
             while time.monotonic() < open_deadline:
@@ -749,6 +754,15 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
             if mail_state is None:
                 logger.info('每日领邮箱：未检测到邮箱界面，跳过本轮')
                 return None
+
+            if mail_state.claim_point is None and not mail_state.empty_hint:
+                for _ in range(2):
+                    time.sleep(1.1)
+                    st2 = _scan_mail()
+                    if st2.is_open:
+                        mail_state = st2
+                    if mail_state.claim_point is not None or mail_state.empty_hint:
+                        break
 
             claimed = False
             aborting = False
@@ -1936,6 +1950,19 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
         rule = self._current_utilize_rule()
         timer = Timer(TIMEOUT).start()
         miss_count = 0  # 连续无卡计数器
+        seen_in_pass: set[bytes] = set()
+        prev_page_avatars: frozenset[bytes] | None = None
+
+        def _row_avatar_hash(frame_img, area) -> bytes | None:
+            import cv2
+            import numpy as np
+            y = int(area[1] + area[3] / 2)
+            av_box = clamp_roi(getattr(frame_img, 'shape', None), 244, y - 16, 274, y + 16)
+            if av_box is None:
+                return None
+            avatar = frame_img[av_box[1]:av_box[3], av_box[0]:av_box[2]]
+            grey = cv2.resize(cv2.cvtColor(avatar, cv2.COLOR_RGB2GRAY), (8, 8))
+            return np.packbits(grey > grey.mean()).tobytes()
 
         # ============== 主滑动循环 ==============#
         for swipe_count in range(MAX_SWIPES + 1):
@@ -1946,7 +1973,8 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
 
             # ------ 步骤1: 截图识别结界卡 ------#
             self.screenshot()
-            cards = self.order_targets.find_everyone(self.device.image)
+            list_image = self.device.image
+            cards = dedupe_card_rows(self.order_targets.find_everyone(list_image))
 
             # 处理无卡情况
             if not cards:
@@ -1962,33 +1990,50 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
 
             miss_count = 0  # 重置无卡计数器
 
+            # 计算当前屏全部检测行的头像指纹，用于检测列表滑到底部（避免反复重扫末页直到超时）
+            row_hashes = [_row_avatar_hash(list_image, area) for _, _, area in cards]
+            page_avatars = frozenset(h for h in row_hashes if h is not None)
+            if swipe_count > 0 and page_avatars and page_avatars == prev_page_avatars:
+                logger.info(f'第{swipe_count}次滑动 | 好友列表已到底部（画面未变化），结束扫描')
+                return None
+            if page_avatars:
+                prev_page_avatars = page_avatars
+
             # ------ 步骤2: 处理识别到的结界卡 ------
             cards_list = [target for target, _, _ in cards]
             logger.info((f'第{swipe_count}次滑动' if swipe_count > 0 else '初始界面') + f' | 检测到结界卡：{cards_list}')
 
             # 遍历所有结界卡（已按位置排序）
-            for _, _, area in cards:
-                # 用列表头像的中心像素指纹去重，不保存账号或好友标识。
-                import cv2
-                import numpy as np
-                self.screenshot()
-                y = int(area[1] + area[3] / 2)
-                av_box = clamp_roi(getattr(self.device.image, 'shape', None), 244, y - 16, 274, y + 16)
-                if av_box is not None:
-                    avatar = self.device.image[av_box[1]:av_box[3], av_box[0]:av_box[2]]
-                    grey = cv2.resize(cv2.cvtColor(avatar, cv2.COLOR_RGB2GRAY), (8, 8))
-                    self.candidate_friend = np.packbits(grey > grey.mean()).tobytes()
-                    if self.candidate_friend in self.excluded_friends:
+            for (target_name, _, area), avatar_hash in zip(cards, row_hashes):
+                if timer.reached():
+                    logger.warning('⏰ 操作超时，终止流程')
+                    return None
+                if not should_inspect_card_template(
+                    target_name,
+                    rule=rule,
+                    selected_card=selected_card,
+                    best_card_type=best_card_type,
+                    ap_max=self.ap_max_num,
+                    jade_max=self.jade_max_num,
+                ):
+                    continue
+                if avatar_hash is not None:
+                    if avatar_hash in self.excluded_friends or avatar_hash in seen_in_pass:
                         continue
+                    seen_in_pass.add(avatar_hash)
+                    self.candidate_friend = avatar_hash
                 else:
                     self.candidate_friend = None
-                # 设置点击区域并获取结界卡详情
+                # 设置点击区域并获取结界卡详情（复用 list_image 省去每卡一次冗余截图）
                 self.C_SELECT_CARD.roi_front = area
                 self.click(self.C_SELECT_CARD)
-                time.sleep(2)  # 等待结界卡详情加载
+                time.sleep(1.0)  # 等待结界卡详情加载
 
-                # 解析结界卡类型和数值
+                # 解析结界卡类型和数值；若首帧未刷新则补等 0.6s 重读一次
                 card_type, card_value = self.check_card_num()
+                if card_type == 'unknown' or card_value <= 0:
+                    time.sleep(0.6)
+                    card_type, card_value = self.check_card_num()
 
                 # 跳过无效结界卡（类型未知或数值异常）
                 if card_type == 'unknown' or card_value <= 0 or card_type not in RESOURCE_CONFIG:
@@ -2029,7 +2074,7 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
 
     def perform_swipe_action(self):
         """统一滑动操作"""
-        duration = 2
+        duration = 1.2
         safe_pos_x = random.randint(340, 600)
         safe_pos_y = random.randint(500, 565)
         p1 = (safe_pos_x, safe_pos_y)
@@ -2039,7 +2084,7 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
 
         # self.swipe(self.S_U_UP, duration=1, wait_up_time=1)
         self.device.click_record_clear()
-        time.sleep(2)
+        time.sleep(1.0)
 
     def check_card_num(self) -> tuple[str, int]:
         """优化版数值提取方法，返回结界卡类型及对应数值"""

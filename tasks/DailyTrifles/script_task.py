@@ -219,6 +219,7 @@ class ScriptTask(GameUi, Summon, DailyTriflesAssets):
                     if not self.appear(self.I_UI_REWARD, threshold=0.6):
                         break
                     self.ui_reward_appear_click()
+                sleep(0.8)
                 logger.info('礼包屋免费「每日礼包」领取成功')
                 self._mark_gift_room_free_done_today()
                 return '礼包屋每日礼包已领取'

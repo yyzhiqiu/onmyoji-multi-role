@@ -421,10 +421,10 @@ def _event_enabled(cfg: dict[str, Any], event_kind: str) -> bool:
     return bool(events.get(event_kind, True))
 
 
-def _consume_cooldown(dedup_key: str, cooldown_seconds: int, *, now_ts: float | None = None) -> bool:
-    """Return True if alert is allowed now (and records timestamp), False if still cooling."""
+def _is_in_cooldown(dedup_key: str, cooldown_seconds: int, *, now_ts: float | None = None) -> bool:
+    """Return True if an alert for ``dedup_key`` was sent within ``cooldown_seconds``."""
     if cooldown_seconds <= 0:
-        return True
+        return False
     now = float(time.time() if now_ts is None else now_ts)
     meta_key = f'notify_sent:{dedup_key}'
     try:
@@ -434,14 +434,31 @@ def _consume_cooldown(dedup_key: str, cooldown_seconds: int, *, now_ts: float | 
                 try:
                     last_ts = float(row[0])
                     if now - last_ts < cooldown_seconds:
-                        return False
+                        return True
                 except (TypeError, ValueError):
                     pass
+    except Exception:
+        return False
+    return False
+
+
+def _record_cooldown(dedup_key: str, *, now_ts: float | None = None) -> None:
+    now = float(time.time() if now_ts is None else now_ts)
+    meta_key = f'notify_sent:{dedup_key}'
+    try:
+        with database() as db:
             db.execute('INSERT OR REPLACE INTO meta(k,v) VALUES(?,?)', (meta_key, str(int(now))))
     except Exception:
-        # Never drop a critical alert merely due to a transient SQLite lookup issue
-        return True
-    return True
+        pass
+
+
+def _clear_cooldown(dedup_key: str) -> None:
+    meta_key = f'notify_sent:{dedup_key}'
+    try:
+        with database() as db:
+            db.execute('DELETE FROM meta WHERE k=?', (meta_key,))
+    except Exception:
+        pass
 
 
 def _resolve_attachment(pid: str, task: str) -> tuple[bytes, str, str] | None:
@@ -591,6 +608,7 @@ def send_alert(
     sync: bool = False,
     bypass_cooldown: bool = False,
     now_ts: float | None = None,
+    timeout: float = 12.0,
 ) -> bool:
     """Dispatch an email alert for a critical OAS event.
 
@@ -606,7 +624,8 @@ def send_alert(
         return False
 
     dedup_key = f'{event_kind}:{pid or role_label or "global"}:{task or "-"}'
-    if not bypass_cooldown and not _consume_cooldown(dedup_key, cfg['cooldown_seconds'], now_ts=now_ts):
+    cooldown_sec = cfg['cooldown_seconds']
+    if not bypass_cooldown and _is_in_cooldown(dedup_key, cooldown_sec, now_ts=now_ts):
         return False
 
     attachment = _resolve_attachment(pid, task) if attach_diagnostic else None
@@ -621,11 +640,15 @@ def send_alert(
         recipients=targets,
     )
 
-    def _run() -> bool:
+    def _run(*, pre_recorded: bool = False) -> bool:
         try:
-            _deliver_smtp(cfg, msg, recipients=targets)
+            _deliver_smtp(cfg, msg, recipients=targets, timeout=timeout)
+            if not pre_recorded and not bypass_cooldown and cooldown_sec > 0:
+                _record_cooldown(dedup_key, now_ts=now_ts)
             return True
         except Exception as exc:
+            if pre_recorded:
+                _clear_cooldown(dedup_key)
             try:
                 from module.logger import logger
                 logger.warning(f'邮件告警发送失败 ({event_kind}): {type(exc).__name__}')
@@ -634,8 +657,10 @@ def send_alert(
             return False
 
     if sync:
-        return _run()
+        return _run(pre_recorded=False)
 
-    t = threading.Thread(target=_run, name=f'oas-notify-{event_kind}', daemon=True)
+    if not bypass_cooldown and cooldown_sec > 0:
+        _record_cooldown(dedup_key, now_ts=now_ts)
+    t = threading.Thread(target=_run, kwargs={'pre_recorded': True}, name=f'oas-notify-{event_kind}', daemon=True)
     t.start()
     return True

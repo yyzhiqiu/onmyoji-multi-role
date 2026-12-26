@@ -122,3 +122,57 @@ def should_early_stop(rule: object, card_type: str, card_value: int, current_max
     if is_taiko_first_rule(rule):
         return card_type == "太鼓"
     return True
+
+
+def template_card_type(target_name: object) -> str | None:
+    """Infer card resource type ('太鼓' / '斗鱼') from a matched template name."""
+    s = str(getattr(target_name, "name", target_name) or "").upper()
+    if "TAIKO" in s:
+        return "太鼓"
+    if "FISH" in s:
+        return "斗鱼"
+    return None
+
+
+def should_inspect_card_template(
+    target_name: object,
+    *,
+    rule: object,
+    selected_card: bool = False,
+    best_card_type: str | None = None,
+    ap_max: int = 0,
+    jade_max: int = 0,
+) -> bool:
+    """Prune templates that cannot improve or match the current selection target."""
+    ctype = template_card_type(target_name)
+    if ctype is None:
+        return True
+    if selected_card and best_card_type:
+        return ctype == best_card_type
+    rval = str(getattr(rule, "value", rule))
+    if rval == "kaiko":
+        return ctype == "太鼓"
+    if rval == "fish":
+        return ctype == "斗鱼"
+    if ctype == "斗鱼" and int(ap_max or 0) >= 151:
+        return False
+    if ctype == "太鼓" and int(jade_max or 0) >= 76:
+        return False
+    return True
+
+
+def dedupe_card_rows(cards: list, *, min_y_gap: float = 32.0) -> list:
+    """Drop overlapping multi-template matches pointing at the same friend row."""
+    kept = []
+    kept_ys: list[float] = []
+    for item in cards or ():
+        if not isinstance(item, (tuple, list)) or len(item) < 3:
+            kept.append(item)
+            continue
+        area = item[2]
+        cy = float(area[1]) + float(area[3]) / 2.0
+        if any(abs(cy - ky) <= min_y_gap for ky in kept_ys):
+            continue
+        kept.append(item)
+        kept_ys.append(cy)
+    return kept

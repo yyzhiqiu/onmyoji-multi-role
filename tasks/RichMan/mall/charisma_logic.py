@@ -209,7 +209,37 @@ def is_community_list_ready(texts: Sequence[str]) -> bool:
 
 def is_lineup_helper_page(texts: Sequence[str]) -> bool:
     joined = _join_texts(texts)
-    return "阵容助手" in joined or ("斗技社区" in joined and "社区" in joined)
+    if "斗技社区" in joined or ("阵容助手" in joined and not any(k in joined for k in ("觉醒", "传记", "式神录", "返魂"))):
+        return True
+    return ("推荐阵容" in joined or "我的阵容" in joined) and "社区" in joined
+
+
+def find_lineup_helper_entry(words: Iterable[object] | None, *, min_score: float = 0.60) -> tuple[int, int] | None:
+    """Locate the top-bar 阵容助手 entry on 式神录 via OCR when template matching misses."""
+    from module.ocr.vision_ocr import box_bounds, normalize_ocr_text
+
+    fallback_pt: tuple[int, int] | None = None
+    for word in words or ():
+        try:
+            score = float(getattr(word, "score", 0.0))
+        except (TypeError, ValueError):
+            continue
+        if score < min_score:
+            continue
+        text = normalize_ocr_text(getattr(word, "ocr_text", ""))
+        if not text:
+            continue
+        bounds = box_bounds(getattr(word, "box", None))
+        if bounds is None:
+            continue
+        _, _, _, _, cx, cy = bounds
+        if not (110 <= cx <= 960 and 0 <= cy <= 95):
+            continue
+        if "阵容助手" in text:
+            return (int(round(cx)), int(round(cy)))
+        if text in ("阵容", "预设") and fallback_pt is None:
+            fallback_pt = (int(round(cx)), int(round(cy)))
+    return fallback_pt
 
 
 def has_insufficient_gold_hint(texts: Sequence[str]) -> bool:

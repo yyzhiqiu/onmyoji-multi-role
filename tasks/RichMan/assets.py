@@ -79,7 +79,7 @@ class RichManAssets:
 	# 蓝票购买确认 
 	I_CH_CHECK_BLUE = RuleImage(roi_front=(587,243,100,100), roi_back=(540,200,195,195), threshold=0.8, method="Template matching", file="./tasks/RichMan/mall/charisma/charisma_ch_check_blue.png")
 	# 式神录顶部阵容助手入口 
-	I_CH_LINEUP_HELPER = RuleImage(roi_front=(333,12,32,32), roi_back=(285,0,130,66), threshold=0.78, method="Template matching", file="./tasks/RichMan/mall/charisma/charisma_lineup_helper_btn.png")
+	I_CH_LINEUP_HELPER = RuleImage(roi_front=(333,12,32,32), roi_back=(120,0,820,72), threshold=0.72, method="Template matching", file="./tasks/RichMan/mall/charisma/charisma_lineup_helper_btn.png")
 	# 阵容助手社区赠礼图标 
 	I_CH_GIFT_BOX = RuleImage(roi_front=(1116,154,23,17), roi_back=(1085,135,85,390), threshold=0.8, method="Template matching", file="./tasks/RichMan/mall/charisma/charisma_gift_box_icon.png")
 	# 赠礼弹窗金币晴明扇 

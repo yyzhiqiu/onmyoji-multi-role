@@ -326,6 +326,7 @@ def observe(im, bgr=False):
                 pid=(target.get('id', '') if isinstance(target, dict) else ''),
                 role_label=f'{t_zone} · {t_name}'.strip(' ·'),
                 detail=f'游戏提示其他设备登录，同账号角色冷却至 {until_str}',
+                sync=True,
             )
         except Exception:
             pass
