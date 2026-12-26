@@ -61,22 +61,22 @@ export function fmtElapsed(sec) {
 export function fmtCountdown(dueSec, nowSec) {
   const diff = Math.floor(dueSec - nowSec);
   if (!Number.isFinite(diff) || diff < 0 || diff > 86400) return "";
-  if (diff < 60) return "<1m";
+  if (diff < 60) return "<1分钟";
   const mins = Math.ceil(diff / 60);
-  if (mins < 60) return mins + "m后";
+  if (mins < 60) return mins + "分钟后";
   const h = Math.floor(mins / 60);
   const m = mins % 60;
-  return h + "h" + (m ? m + "m" : "") + "后";
+  return h + "小时" + (m ? m + "分" : "") + "后";
 }
 
 export function fmtOverdue(dueSec, nowSec) {
   const diff = Math.floor(nowSec - dueSec);
   if (!Number.isFinite(diff) || diff < 60) return "";
   const mins = Math.floor(diff / 60);
-  if (mins < 60) return "逾期 " + mins + "m";
+  if (mins < 60) return "逾期 " + mins + "分钟";
   const h = Math.floor(mins / 60);
   const m = mins % 60;
-  return "逾期 " + h + "h" + (m ? m + "m" : "");
+  return "逾期 " + h + "小时" + (m ? m + "分" : "");
 }
 
 const hmFmt = new Intl.DateTimeFormat("zh-CN", {

@@ -17,9 +17,10 @@
 }
 
 .screen-bar .sb-t {
-  font-size: 11.5px;
+  font-size: 12px;
+  font-weight: 500;
   color: var(--ink2);
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
   flex: 1;
   min-width: 0;
   overflow: hidden;
@@ -2711,6 +2712,47 @@ html[data-theme="dark"]:not(.in-portal) .crest {
   min-width: 0;
 }
 
+.role-subline {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.role-sub-sep {
+  flex: none;
+  font-size: 12px;
+  color: var(--ink3);
+  opacity: .55;
+}
+
+.role-quiet-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: 0 1 auto;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--ink3);
+  opacity: .88;
+}
+
+.role-quiet-inline svg {
+  flex: none;
+  opacity: .8;
+}
+
+.role-quiet-inline span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+body.managing .role-sub-sep,
+body.managing .role-quiet-inline {
+  display: none;
+}
+
 .nm-txt,
 .meta,
 .plan-name,
@@ -3227,13 +3269,13 @@ body.managing .role .row {
   }
   /* Compact embedded toolbar when hosted inside the ops-portal Android App shell */
   html.in-portal .toolbar {
-    height: 46px;
+    height: 40px;
   }
   html.in-portal .toolbar .brand-mark {
     display: none;
   }
   html.in-portal .toolbar .ttl {
-    font-size: 14.5px;
+    font-size: 14px;
     font-weight: 600;
     color: var(--ink2);
   }
@@ -3299,7 +3341,7 @@ body.managing .role .row {
   }
   .picker-grid {
     margin-top: 0;
-    gap: var(--gap);
+    gap: 0;
   }
   .ctrl-card,
   .progress-panel,
@@ -3320,11 +3362,12 @@ body.managing .role .row {
   }
   #ctrlMid,
   #ctrlMidIn {
-    min-height: 128px;
+    min-height: 108px;
   }
   #ctrlMid::before {
     background-size: auto 100%;
     background-position: right -13px bottom;
+    opacity: .86;
     mask-image: linear-gradient(to bottom, transparent, #000 28%, #000 70%, transparent);
     -webkit-mask-image: linear-gradient(to bottom, transparent, #000 28%, #000 70%, transparent);
   }
@@ -3333,9 +3376,9 @@ body.managing .role .row {
   }
   .hero,
   .hero.track-run {
-    min-height: 128px;
-    gap: 8px;
-    padding: 18px var(--pad);
+    min-height: 108px;
+    gap: 6px;
+    padding: 12px var(--pad) 14px;
     align-items: flex-start;
   }
   .hero {
@@ -3439,14 +3482,19 @@ body.managing .role .row {
   .daily-progress {
     display: flex;
     width: 100%;
-    min-height: 46px;
+    min-height: 40px;
     align-items: center;
-    gap: 14px;
+    gap: 12px;
     text-align: left;
     padding: 0;
     color: var(--ink2);
     font-size: 12px;
     white-space: nowrap;
+    border-top: 1px solid var(--line);
+    border-bottom: 1px solid var(--line);
+  }
+  .daily-progress[aria-expanded="true"] {
+    border-bottom-color: transparent;
   }
   .daily-progress progress {
     flex: 1;
@@ -3512,15 +3560,19 @@ body.managing .role .row {
     max-height: 0;
     opacity: 0;
     overflow: hidden;
-    margin-top: calc(-1 * var(--gap));
+    margin-top: 0;
     pointer-events: none;
     transition: max-height .24s var(--ease-out), opacity .18s ease, margin-top .24s var(--ease-out);
   }
   .picker-grid.mobile-summary-open > .progress-panel {
     max-height: 120px;
     opacity: 1;
+    margin-top: 8px;
     pointer-events: auto;
     transition: max-height .24s var(--ease-out), opacity .18s ease, margin-top .24s var(--ease-out);
+  }
+  .picker-grid > .digest-acc.open {
+    margin-top: 8px;
   }
 
   .ctrl-stats {
@@ -3674,7 +3726,7 @@ body.managing .role .row {
   }
 
   .work-head {
-    height: 49px;
+    height: 44px;
     gap: 5px;
     padding: 0;
   }
@@ -3688,7 +3740,7 @@ body.managing .role .row {
   }
   .tabs button,
   .tabs button.on {
-    min-height: 49px;
+    min-height: 44px;
     min-width: 40px;
     font-size: 14px;
     gap: 5px;
@@ -3742,20 +3794,20 @@ body.managing .role .row {
     display: none;
   }
   .role .row {
-    min-height: 71px;
+    min-height: 64px;
     padding: 0;
   }
   .role + .role::before {
-    left: 46px;
+    left: 44px;
     right: 0;
   }
   .role-body {
-    padding: 6px 12px 6px 0;
+    padding: 8px 10px 8px 0;
   }
   .role-main {
     grid-template-columns: minmax(0, 1fr) minmax(70px, 32%);
     gap: 8px;
-    min-height: 56px;
+    min-height: 48px;
   }
   .role-body.with-action {
     grid-template-columns: minmax(0, 1fr) minmax(82px, 35%);
@@ -3806,6 +3858,7 @@ body.managing .role .row {
   }
   body:not(.managing) .role-zone {
     display: block;
+    min-width: 0;
     font-size: 12px;
     color: var(--ink3);
     overflow: hidden;
@@ -3816,8 +3869,8 @@ body.managing .role .row {
     font-size: 12px;
   }
   .crest {
-    width: 34px;
-    height: 34px;
+    width: 32px;
+    height: 32px;
   }
   .plan {
     grid-template-columns: 1fr;
@@ -4235,14 +4288,14 @@ body.managing .role .row {
   }
   .hero,
   .hero.track-run {
-    padding-block: 16px;
-    gap: 7px;
+    padding-block: 12px;
+    gap: 6px;
   }
   #ctrlMid,
   #ctrlMidIn,
   .hero,
   .hero.track-run {
-    min-height: 112px;
+    min-height: 102px;
   }
   .role-main .nm-txt,
   .plan-time {

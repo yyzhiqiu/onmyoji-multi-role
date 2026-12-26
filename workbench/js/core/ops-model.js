@@ -24,10 +24,10 @@ export function formatShortNextRun(nextRun) {
 export function formatDurationCompact(seconds) {
   const n = Math.max(0, Math.round(Number(seconds) || 0));
   if (n === 0) return "-";
-  if (n < 60) return `${n}s`;
+  if (n < 60) return `${n}秒`;
   const m = Math.floor(n / 60);
   const s = n % 60;
-  return s ? `${m}m${String(s).padStart(2, "0")}s` : `${m}m`;
+  return s ? `${m}分${String(s).padStart(2, "0")}秒` : `${m}分`;
 }
 
 export function buildMatrixView(matrix, roles, live) {
@@ -161,7 +161,7 @@ export function buildHealthView(health7d) {
     successRate: rate,
     rateTone,
     avgSwitchSec: avgSwitch,
-    avgSwitchLabel: avgSwitch > 0 ? `${avgSwitch}s` : "-",
+    avgSwitchLabel: avgSwitch > 0 ? formatDurationCompact(avgSwitch) : "-",
     diagCount,
     diagKb,
     diagLabel,

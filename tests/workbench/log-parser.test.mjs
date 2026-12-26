@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 import {
   classifyLogLine,
   filterLogLines,
+  formatDisplayLogLine,
   parseRecentLogPayload,
 } from "../../workbench/js/core/log-parser.js";
 
@@ -87,5 +88,21 @@ describe("core/log-parser", () => {
     const both = filterLogLines(raw, { query: "screenshot", onlyProblems: true });
     assert.equal(both.length, 1);
     assert.equal(both[0].tone, "err");
+  });
+
+  it("formats raw terminal log lines into compact human-readable Chinese lines", () => {
+    assert.equal(
+      formatDisplayLogLine("2026-12-26 09:50:38.215   信息       打开角色设置，第 1 次点击"),
+      "09:50:38 · 打开角色设置，第 1 次点击",
+    );
+    assert.equal(
+      formatDisplayLogLine("2026-12-26 09:51:00.100 | WARNING | 结界卡不足，顺延处理"),
+      "09:51:00 · [警告] 结界卡不足，顺延处理",
+    );
+    assert.equal(
+      formatDisplayLogLine("2026-12-26 09:52:10.000   ERROR     识别失败"),
+      "09:52:10 · [异常] 识别失败",
+    );
+    assert.equal(formatDisplayLogLine("   "), "");
   });
 });

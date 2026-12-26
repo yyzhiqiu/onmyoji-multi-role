@@ -137,13 +137,7 @@ export function renderRvHeader() {
     $("rvBackText").textContent = "任务列表";
     $("rvTitle").textContent = rvTr(rvState.task, rvState.task);
     const subEl = $("rvSub");
-    subEl.textContent = r ? `${r.zone} · ${r.name}` : rvState.task;
-    if (r) {
-      const cmdSpan = document.createElement("span");
-      cmdSpan.className = "rv-command";
-      cmdSpan.textContent = " · " + rvState.task;
-      subEl.appendChild(cmdSpan);
-    }
+    subEl.textContent = r ? `${r.zone} · ${r.name}` : rvTr(rvState.task, rvState.task);
     $("rvRoleSwWrap").hidden = true;
     $("rvTaskRefresh").hidden = false;
     if (r) document.title = `${rvTr(rvState.task, rvState.task)} · ${r.name}`;
@@ -280,9 +274,8 @@ export function renderRvHero() {
   }
 }
 
-function rvTaskRowHtml(t, info, q, opts = {}) {
+function rvTaskRowHtml(t, info) {
   const zh = rvTr(t, t);
-  const showCmd = zh !== t && (q.length > 0 || !!opts.showCmd);
   const { due, isQuietDeferred, subText, stateCls } = rvEffectiveDue(info, rvServerNowSec());
   const subAttr =
     info.has_scheduler && info.enable && !isQuietDeferred && due.sec !== null
@@ -305,7 +298,7 @@ function rvTaskRowHtml(t, info, q, opts = {}) {
     `<div class="rv-task-row ${stateCls}" data-rv-row="${esc(t)}">` +
     '<span class="rv-t-bar" aria-hidden="true"></span>' +
     `<button type="button" class="rv-task-main" data-rv-task="${esc(t)}">` +
-    `<span class="rv-t-top"><span class="rv-t-name">${esc(zh)}</span>${showCmd ? `<span class="rv-t-cmd">${esc(t)}</span>` : ""}</span>` +
+    `<span class="rv-t-top"><span class="rv-t-name">${esc(zh)}</span></span>` +
     subHtml +
     ruleHtml +
     "</button>" +

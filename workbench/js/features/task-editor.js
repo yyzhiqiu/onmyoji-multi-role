@@ -151,12 +151,12 @@ function rvFieldHtml(group, f) {
   let fmtHint = "";
   let extraBtn = "";
   if (tp === "date_time") {
-    fmtHint = "格式：YYYY-MM-DD HH:MM:SS（北京时间）";
+    fmtHint = "示例：2026-12-26 09:00:00（北京时间）";
     extraBtn = '<button type="button" class="rv-mini-btn rv-dt-now">设为现在</button>';
   } else if (tp === "time") {
-    fmtHint = "格式：HH:MM:SS（如 09:00:00）";
+    fmtHint = "示例：09:00:00（24 小时制）";
   } else if (tp === "time_delta") {
-    fmtHint = "格式：DD HH:MM:SS（00~09 天，如 00 06:00:00）";
+    fmtHint = "格式：天 时:分:秒（如 00 06:00:00 表示 6 小时）";
   }
 
   return (
@@ -250,9 +250,9 @@ export function renderRvTask(anim) {
           "</div>" +
           '<div class="rv-quick-defer" role="group" aria-label="快捷调整下次运行时间">' +
           '<span class="rv-quick-lbl">快捷延后</span>' +
-          '<button type="button" class="rv-defer-chip" data-rv-defer="15">+15m</button>' +
-          '<button type="button" class="rv-defer-chip" data-rv-defer="30">+30m</button>' +
-          '<button type="button" class="rv-defer-chip" data-rv-defer="60">+1h</button>' +
+          '<button type="button" class="rv-defer-chip" data-rv-defer="15">+15分</button>' +
+          '<button type="button" class="rv-defer-chip" data-rv-defer="30">+30分</button>' +
+          '<button type="button" class="rv-defer-chip" data-rv-defer="60">+1小时</button>' +
           '<button type="button" class="rv-defer-chip" data-rv-defer="tom09">明日 09:00</button>' +
           "</div>"
         : "") +
@@ -350,7 +350,7 @@ export function renderRvTask(anim) {
     } else {
       html +=
         '<div class="card rv-group">' +
-        `<div class="rv-group-hd"><span>${esc(gTitle)}</span>${gZh ? "" : `<span class="gk">${esc(g.group)}</span>`}</div>` +
+        `<div class="rv-group-hd"><span>${esc(gTitle)}</span></div>` +
         primaryHtml +
         foldedHtml +
         "</div>";

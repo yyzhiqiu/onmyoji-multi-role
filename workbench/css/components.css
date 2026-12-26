@@ -836,7 +836,7 @@
   border: 1px solid var(--line);
   border-radius: 10px;
   background: var(--card);
-  max-height: 23dvh;
+  max-height: 36dvh;
   overflow-y: auto;
   overscroll-behavior: contain;
 }
@@ -914,12 +914,31 @@
   color: var(--red);
 }
 
-.log-sec-hd {
-  margin: 8px 0 0;
-  font-size: 11px;
-  font-weight: 700;
+.log-sec-tog {
+  margin-top: 10px;
+  width: 100%;
+  min-height: 40px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--subrail);
+  color: var(--ink2);
+  font-size: 12.5px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.log-sec-tog:active {
+  transform: scale(.98);
+}
+
+.log-tog-ico {
+  display: inline-flex;
+  align-items: center;
   color: var(--ink3);
-  padding: 0 2px;
 }
 
 .log-pre {
@@ -928,24 +947,30 @@
   border: 1px solid var(--line);
   border-radius: 10px;
   padding: 10px 12px;
-  font-family: var(--font-mono);
-  font-size: 11.5px;
-  line-height: 1.5;
-  color: var(--ink);
+  font-family: var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--ink2);
   white-space: pre-wrap;
-  word-break: break-all;
+  word-break: break-word;
   max-height: 50dvh;
   overflow-y: auto;
   overscroll-behavior: contain;
 }
 
 .log-pre.with-hist {
-  margin-top: 4px;
-  max-height: 32dvh;
+  margin-top: 6px;
+  max-height: 30dvh;
 }
 
 .log-line {
   display: block;
+  padding: 2px 0;
+}
+
+.log-line + .log-line {
+  border-top: .5px solid var(--line);
 }
 
 .log-line-err {

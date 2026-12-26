@@ -89,7 +89,7 @@ export function renderQueue() {
         running: true,
         pid: d.live.pid,
         task: d.live.task,
-        time: "RUN",
+        time: "运行中",
         timeCls: "run",
         title: `${boardRoleName(d, d.live.pid, true)} · ${d.live.task_name}`,
         subHtml:
@@ -107,7 +107,7 @@ export function renderQueue() {
         "running",
         "调度状态",
         0,
-        `<div class="q-row hold-row"><span class="q-time warn num">HOLD</span><div class="q-body"><div class="q-sub warn q-sub-flush">${msg}</div></div></div>`,
+        `<div class="q-row hold-row"><span class="q-time warn num">等待中</span><div class="q-body"><div class="q-sub warn q-sub-flush">${msg}</div></div></div>`,
       );
     }
   }

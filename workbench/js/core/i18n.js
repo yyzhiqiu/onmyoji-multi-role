@@ -118,6 +118,7 @@ export const RV_ENUM_I18N = {
 };
 
 export const LOG_TASK_ZH = {
+  // Core & daily / weekly / guild / soul / event tasks (unified fallback across all views)
   KekkaiUtilize: "结界蹭卡",
   KekkaiActivation: "结界挂卡",
   AreaBoss: "地域鬼王",
@@ -125,22 +126,74 @@ export const LOG_TASK_ZH = {
   DemonEncounter: "逢魔之时",
   DailyTrifles: "每日琐事",
   Hunt: "狩猎战",
-  RealmRaid: "结界突破",
-  RyouToppa: "寮突",
+  RealmRaid: "个人突破",
+  RyouToppa: "寮突破",
+  Dokan: "道馆突破",
+  CollectiveMissions: "集体任务",
+  AbyssShadows: "狭间暗域",
+  GuildBanquet: "寮宴会",
+  DemonRetreat: "首领退治",
   Orochi: "八岐大蛇",
+  OrochiMoans: "神罚",
+  TrueOrochi: "真·八岐大蛇",
   Sougenbi: "业原火",
   FallenSun: "日轮之陨",
   EternitySea: "永生之海",
+  SixRealms: "六道之门",
+  OtherWorldTwilight: "彼世逢魔",
   Exploration: "探索",
-  GuildBanquet: "寮宴会",
   Secret: "秘闻副本",
   EvoZone: "觉醒副本",
+  GoryouRealm: "御灵之境",
+  BondlingFairyland: "契灵之境",
   GoldYoukai: "金币妖怪",
+  ExperienceYoukai: "经验妖怪",
   ExpYoukai: "经验妖怪",
   Nian: "年兽",
+  Tako: "石距",
+  SoulsTidy: "御魂整理",
+  WantedQuests: "悬赏封印",
+  Duel: "斗技",
+  Hyakkiyakou: "百鬼夜行",
+  HeroTest: "英杰试炼",
+  FindJade: "找勾协",
+  MemoryScrolls: "绘卷",
   RichMan: "每周商店",
   WeeklyTrifles: "每周白嫖与摸鱼",
   ActivityShikigami: "活动爬塔",
+  Restart: "重启游戏",
+  GlobalGame: "全局游戏设置",
+  Script: "脚本设置",
+  // Menu categories
+  Overview: "总览",
+  "Soul Zones": "御魂副本",
+  "Daily Task": "日常任务",
+  "Liver Emperor Exclusive": "肝帝专属",
+  Guild: "阴阳寮",
+  "Weekly Task": "每周任务",
+  "Activity Task": "活动任务",
+  General: "通用",
+  Tools: "工具",
+  // Common task config groups
+  scheduler: "调度计划",
+  activation_config: "挂卡设置",
+  utilize_config: "蹭卡设置",
+  boss: "地域鬼王设置",
+  delegation_config: "委派设置",
+  hunt_time: "狩猎时间",
+  best_demon_boss_config: "极逢魔设置",
+  box_buy_config: "逢魔宝箱购买",
+  demon_soul_config: "逢魔御魂切换",
+  guild_store: "功勋商店",
+  charisma: "魅力商店",
+  shrine: "神龛",
+  medal_room: "勋章商店",
+  honor_room: "荣誉商店",
+  special_room: "杂货铺",
+  friendship_points: "友情点",
+  scales: "御魂礼盒",
+  bondlings: "契灵商店",
+  consignment: "寄售屋",
 };
 
 export function tr(dict, key, fallback) {
@@ -148,6 +201,9 @@ export function tr(dict, key, fallback) {
   if (dict && typeof dict[key] === "string" && dict[key]) return dict[key];
   if (typeof RV_FALLBACK_I18N[key] === "string" && RV_FALLBACK_I18N[key]) {
     return RV_FALLBACK_I18N[key];
+  }
+  if (typeof LOG_TASK_ZH[key] === "string" && LOG_TASK_ZH[key]) {
+    return LOG_TASK_ZH[key];
   }
   return fallback !== undefined ? fallback : key;
 }

@@ -454,7 +454,7 @@ body.managing #manageShortcut {
   height: 16px;
 }
 
-.refresh-btn {
+.toolbar .refresh-btn {
   display: none;
 }
 
@@ -463,7 +463,7 @@ body.managing #manageShortcut {
 }
 
 @media (min-width: 820px) {
-  .refresh-btn {
+  .toolbar .refresh-btn {
     display: inline-flex;
   }
 }

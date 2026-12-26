@@ -3,6 +3,7 @@ import { filterLogLines, parseRecentLogPayload } from "../core/log-parser.js";
 import { getRoleDiagnostics } from "../core/ops-model.js";
 import { api, data, roleById, rvState, rvTr } from "../state/store.js";
 import { $ } from "../ui/dom.js";
+import { chevDownSvg, chevUpSvg } from "../ui/icons.js";
 import { closeOverlay, openOverlay, registerOverlay } from "../ui/overlay.js";
 import { toast } from "../ui/toast.js";
 
@@ -14,14 +15,37 @@ const logCtx = {
   fullText: "",
   query: "",
   onlyProblems: false,
+  hasHist: false,
+  detailOpen: false,
 };
+
+function syncLogDetailVisibility() {
+  const toggleBtn = $("logSheetRawHd");
+  const toolbar = $("logToolbar");
+  const pre = $("logSheetPre");
+  const showDetail = !logCtx.hasHist || logCtx.detailOpen;
+
+  if (toggleBtn) {
+    if (logCtx.hasHist) {
+      toggleBtn.hidden = false;
+      toggleBtn.setAttribute("aria-expanded", showDetail ? "true" : "false");
+      toggleBtn.innerHTML =
+        `<span>${showDetail ? "收起详细过程日志" : "查看详细过程日志"}</span>` +
+        `<span class="log-tog-ico" aria-hidden="true">${showDetail ? chevUpSvg(13) : chevDownSvg(13)}</span>`;
+    } else {
+      toggleBtn.hidden = true;
+    }
+  }
+  if (toolbar) toolbar.hidden = !showDetail;
+  if (pre) pre.hidden = !showDetail;
+}
 
 function renderFilteredLogPre() {
   const pre = $("logSheetPre");
   if (!pre) return;
   const raw = logCtx.rawText;
   if (!raw) {
-    pre.textContent = "暂无终端输出。";
+    pre.textContent = "暂无详细过程日志。";
     return;
   }
   const lines = filterLogLines(raw, {
@@ -31,8 +55,8 @@ function renderFilteredLogPre() {
   if (!lines.length) {
     pre.textContent =
       logCtx.query || logCtx.onlyProblems
-        ? "当前筛选条件下没有匹配的日志行。"
-        : "暂无终端输出。";
+        ? "当前筛选条件下没有匹配的记录。"
+        : "暂无详细过程日志。";
     return;
   }
   const frag = document.createDocumentFragment();
@@ -45,7 +69,7 @@ function renderFilteredLogPre() {
         : item.tone === "warn"
           ? "log-line log-line-warn"
           : "log-line";
-    span.textContent = item.text;
+    span.textContent = item.displayText || item.text;
     frag.appendChild(span);
   }
   pre.replaceChildren(frag);
@@ -74,7 +98,7 @@ function renderLogDiagBar(pid) {
         const url = api.diagShotUrl(pid, s.task, s.at);
         const label = rvTr(s.task, s.task);
         const stamp = s.at ? mdHm(s.at) : "";
-        return `<button type="button" class="ld-chip" data-open-shot-url="${esc(url)}" title="${esc(`${label} · ${stamp} · ${s.kb}KB`)}">${esc(label)}${stamp ? ` <span class="num">${esc(stamp)}</span>` : ""}</button>`;
+        return `<button type="button" class="ld-chip" data-open-shot-url="${esc(url)}" title="${esc(`${label}${stamp ? " · " + stamp : ""}`)}">${esc(label)}${stamp ? ` <span class="num">${esc(stamp)}</span>` : ""}</button>`;
       })
       .join("") +
     `</div>`;
@@ -88,6 +112,8 @@ export async function openLogSheet(pid) {
   logCtx.onlyProblems = false;
   logCtx.rawText = "";
   logCtx.fullText = "";
+  logCtx.hasHist = false;
+  logCtx.detailOpen = false;
 
   const r = roleById(pid);
   $("logSheetWho").textContent = r
@@ -97,9 +123,9 @@ export async function openLogSheet(pid) {
   $("logSheetRaw").href = api.roleLogUrl(pid);
   $("logSheetHist").hidden = true;
   $("logSheetHist").replaceChildren();
-  $("logSheetRawHd").hidden = true;
   $("logSheetPre").classList.remove("with-hist");
   $("logSheetPre").textContent = "正在读取最近日志…";
+  syncLogDetailVisibility();
 
   const searchEl = $("logSearch");
   if (searchEl) searchEl.value = "";
@@ -120,7 +146,6 @@ export async function refreshLogSheet(pid) {
 
   const pre = $("logSheetPre");
   const histEl = $("logSheetHist");
-  const rawHd = $("logSheetRawHd");
 
   try {
     const txt = await api.fetchText(
@@ -144,23 +169,25 @@ export async function refreshLogSheet(pid) {
           )
           .join("");
       histEl.hidden = false;
-      rawHd.hidden = false;
+      logCtx.hasHist = true;
       pre.classList.add("with-hist");
       logCtx.rawText = parsed.raw || "";
     } else {
       histEl.hidden = true;
       histEl.replaceChildren();
-      rawHd.hidden = true;
+      logCtx.hasHist = false;
       pre.classList.remove("with-hist");
       logCtx.rawText = parsed.raw || txt || "";
     }
+    syncLogDetailVisibility();
     renderFilteredLogPre();
   } catch (e) {
     if (ac.signal.aborted || seq !== logCtx.reqSeq) return;
     histEl.hidden = true;
-    rawHd.hidden = true;
+    logCtx.hasHist = false;
     pre.classList.remove("with-hist");
     logCtx.rawText = "";
+    syncLogDetailVisibility();
     pre.textContent = e.message || "读取日志失败";
   } finally {
     if (logCtx.controller === ac) logCtx.controller = null;
@@ -193,10 +220,23 @@ export function initLogSheet() {
     if (pid) refreshLogSheet(pid);
   });
 
+  const toggleBtn = $("logSheetRawHd");
+  if (toggleBtn) {
+    toggleBtn.addEventListener("click", () => {
+      logCtx.detailOpen = !logCtx.detailOpen;
+      syncLogDetailVisibility();
+      if (logCtx.detailOpen) renderFilteredLogPre();
+    });
+  }
+
   const searchEl = $("logSearch");
   if (searchEl) {
     searchEl.addEventListener("input", (e) => {
       logCtx.query = e.target.value || "";
+      if (logCtx.query && !logCtx.detailOpen) {
+        logCtx.detailOpen = true;
+        syncLogDetailVisibility();
+      }
       renderFilteredLogPre();
     });
   }
@@ -206,6 +246,10 @@ export function initLogSheet() {
     lvlBtn.addEventListener("click", () => {
       logCtx.onlyProblems = !logCtx.onlyProblems;
       lvlBtn.setAttribute("aria-pressed", logCtx.onlyProblems ? "true" : "false");
+      if (logCtx.onlyProblems && !logCtx.detailOpen) {
+        logCtx.detailOpen = true;
+        syncLogDetailVisibility();
+      }
       renderFilteredLogPre();
     });
   }

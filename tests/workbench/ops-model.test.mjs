@@ -13,9 +13,9 @@ import {
 describe("core/ops-model", () => {
   it("formats compact durations and next-run labels", () => {
     assert.equal(formatDurationCompact(0), "-");
-    assert.equal(formatDurationCompact(45), "45s");
-    assert.equal(formatDurationCompact(120), "2m");
-    assert.equal(formatDurationCompact(455), "7m35s");
+    assert.equal(formatDurationCompact(45), "45秒");
+    assert.equal(formatDurationCompact(120), "2分");
+    assert.equal(formatDurationCompact(455), "7分35秒");
     assert.equal(formatShortNextRun("2026-12-25 17:00:00"), "12-25 17:00");
     assert.equal(formatShortNextRun(""), "");
   });
@@ -81,7 +81,7 @@ describe("core/ops-model", () => {
       hotspots: [{ task: "RichMan", task_name: "每周商店", count: 2, detail: "超时" }],
     });
     assert.equal(hv.rateTone, "ok");
-    assert.equal(hv.avgSwitchLabel, "103s");
+    assert.equal(hv.avgSwitchLabel, "1分43秒");
     assert.equal(hv.diagLabel, "5 张 · 2.0MB");
     assert.equal(hv.tasks[0].pct, 100);
     assert.equal(hv.tasks[1].pct, 30);

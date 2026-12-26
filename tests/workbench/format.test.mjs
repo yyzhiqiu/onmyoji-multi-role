@@ -40,17 +40,17 @@ describe("core/format", () => {
   });
 
   it("formats countdown and overdue labels cleanly", () => {
-    assert.equal(fmtCountdown(1030, 1000), "<1m");
-    assert.equal(fmtCountdown(1120, 1000), "2m后");
-    assert.equal(fmtCountdown(4600, 1000), "1h后");
-    assert.equal(fmtCountdown(6400, 1000), "1h30m后");
+    assert.equal(fmtCountdown(1030, 1000), "<1分钟");
+    assert.equal(fmtCountdown(1120, 1000), "2分钟后");
+    assert.equal(fmtCountdown(4600, 1000), "1小时后");
+    assert.equal(fmtCountdown(6400, 1000), "1小时30分后");
     assert.equal(fmtCountdown(900, 1000), "");
     assert.equal(fmtCountdown(1000 + 90000, 1000), "");
 
     assert.equal(fmtOverdue(1000, 1030), "");
-    assert.equal(fmtOverdue(1000, 1300), "逾期 5m");
-    assert.equal(fmtOverdue(1000, 1000 + 3600), "逾期 1h");
-    assert.equal(fmtOverdue(1000, 1000 + 5400), "逾期 1h30m");
+    assert.equal(fmtOverdue(1000, 1300), "逾期 5分钟");
+    assert.equal(fmtOverdue(1000, 1000 + 3600), "逾期 1小时");
+    assert.equal(fmtOverdue(1000, 1000 + 5400), "逾期 1小时30分");
   });
 
   it("parses and formats Asia/Shanghai timestamps accurately", () => {

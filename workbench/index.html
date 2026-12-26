@@ -45,7 +45,7 @@
       <div class="acc-wrap" id="previewAcc"><div class="acc-in">
         <div class="card preview-panel" id="previewPanel">
           <div class="screen-bar">
-            <span class="sb-t">模拟器预览 · Android 15 · 1280×720</span>
+            <span class="sb-t">云手机实时画面</span>
             <span class="csum" id="previewState"><span class="st-dot" aria-hidden="true"></span><span id="previewStateText">空闲</span></span>
           </div>
           <div class="screen" id="previewSlot"></div>
@@ -192,16 +192,16 @@
   <div class="who-line" id="logSheetWho"></div>
   <div class="log-diag-bar" id="logDiagBar" hidden></div>
   <div class="log-hist" id="logSheetHist" hidden></div>
-  <div class="log-toolbar" id="logToolbar">
-    <input type="search" class="log-search" id="logSearch" placeholder="搜索日志关键字…" autocomplete="off" aria-label="搜索日志" />
+  <button type="button" class="log-sec-tog" id="logSheetRawHd" aria-expanded="false" hidden>查看详细过程日志</button>
+  <div class="log-toolbar" id="logToolbar" hidden>
+    <input type="search" class="log-search" id="logSearch" placeholder="搜索过程日志…" autocomplete="off" aria-label="搜索过程日志" />
     <button type="button" class="log-filter-btn" id="logLevelBtn" aria-pressed="false">仅看异常/警告</button>
-    <button type="button" class="log-copy-btn" id="logCopyBtn" title="复制日志内容">复制</button>
+    <button type="button" class="log-copy-btn" id="logCopyBtn" title="复制完整原始日志">复制</button>
   </div>
-  <div class="log-sec-hd" id="logSheetRawHd" hidden>终端实时输出</div>
   <pre class="log-pre" id="logSheetPre">正在读取最近日志…</pre>
   <div class="sheet-links">
     <button type="button" id="logSheetRefresh">刷新日志</button>
-    <a id="logSheetRaw" target="_blank" rel="noopener">新窗口打开<span class="ico-inline" aria-hidden="true"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg></span></a>
+    <a id="logSheetRaw" target="_blank" rel="noopener">完整原始日志<span class="ico-inline" aria-hidden="true"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg></span></a>
     <span class="sp"></span>
     <button type="button" id="logSheetClose">关闭</button>
   </div>

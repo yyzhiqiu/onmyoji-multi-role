@@ -289,18 +289,14 @@ export function renderRoles() {
 
             // WCAG 2.1 AA: interactive pills are sibling <button> elements (never nested inside <button class="role-main">)
             const pills = [];
+            let passiveQuiet = null;
             if (!r.running && !r.cooldown) {
               if (r.enabled && r.quiet_until_hm) {
                 pills.push(
                   `<button type="button" class="role-pill-btn quiet num" data-quiet-open="${esc(r.id)}" title="当前处于免打扰时段，点击管理">${moonSvg(11)}<span>免打扰<span class="status-line">至 ${esc(r.quiet_until_hm)}</span></span></button>`,
                 );
               } else {
-                const qHint = roleQuietHomeHint(r, rvTr);
-                if (qHint) {
-                  pills.push(
-                    `<button type="button" class="role-pill-btn quiet-cfg num" data-quiet-open="${esc(r.id)}" title="${esc(qHint.title)}（点击管理）">${moonSvg(11)}<span>${esc(qHint.text)}</span></button>`,
-                  );
-                }
+                passiveQuiet = roleQuietHomeHint(r, rvTr);
               }
             }
             if (r.auth_expired) {
@@ -321,12 +317,19 @@ export function renderRoles() {
             }
 
             const metaStr = roleMetaText(r);
+            const quietSep = r.zone ? '<span class="role-sub-sep" aria-hidden="true">·</span>' : "";
+            const quietInlineHtml = passiveQuiet
+              ? `${quietSep}<span class="role-quiet-inline num" title="${esc(passiveQuiet.title)}">${moonSvg(10)}<span>${esc(passiveQuiet.text)}</span></span>`
+              : "";
             const crestIdx = data.lastRoles.indexOf(r);
             const identityHtml =
               `<span class="identity">${roleCrestSvg(crestIdx >= 0 ? crestIdx : idx)}` +
               `<span class="identity-copy"><strong class="nm-txt">${esc(r.name)}</strong>` +
+              `<span class="role-subline">` +
               `<span class="meta" title="${esc(metaStr)}">${esc(metaStr)}</span>` +
-              `<span class="role-zone">${esc(r.zone || "")}</span></span></span>`;
+              `<span class="role-zone">${esc(r.zone || "")}</span>` +
+              quietInlineHtml +
+              `</span></span></span>`;
 
             const swPending = !!pendingSwitches[r.id];
             // Place a single primary status action (auth expired, hard stop, L1 skip notice, or active quiet window)
