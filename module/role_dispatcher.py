@@ -1856,6 +1856,60 @@ def serve():
                 time.sleep(4)
 
 
+def _count_consecutive_handoff_stalls(db, *, window_seconds: int = 1800) -> int:
+    """Count consecutive recent '等待模拟器' events within ``window_seconds`` (ignoring normal resource updates)."""
+    cutoff = int(time.time()) - int(window_seconds)
+    rows = db.execute(
+        "SELECT phase, detail FROM schedule_events WHERE at>=? ORDER BY id DESC LIMIT 30",
+        (cutoff,),
+    ).fetchall()
+    count = 0
+    for row in rows:
+        phase = row[0] if isinstance(row, (tuple, list)) else row['phase']
+        detail = str((row[1] if isinstance(row, (tuple, list)) else row['detail']) or '')
+        if phase == '等待模拟器':
+            if '正在更新资源' in detail:
+                continue
+            count += 1
+        elif phase in ('准备', '切号', '交接'):
+            # 同一轮交接失败前产生的过渡阶段，不算恢复成功
+            continue
+        else:
+            break
+    return count
+
+
+def _maybe_notify_handoff_stall(pid: str, command: str, exc: Exception) -> bool:
+    """Alert via email with current emulator frame when handoff stalls repeatedly (>= 5 times, non-update)."""
+    reason_text = str(exc or '')
+    if '正在更新资源' in reason_text:
+        return False
+    try:
+        with database() as db:
+            stall_count = _count_consecutive_handoff_stalls(db)
+            if stall_count < 5:
+                return False
+            label = _role_display_label(db, pid)
+    except Exception:
+        return False
+    try:
+        from module.role_vision import frame
+        im = frame()
+        if im is not None:
+            save_task_frame(im[:, :, ::-1], pid, command)
+    except Exception:
+        pass
+    return _safe_notify_alert(
+        'task_skipped',
+        pid=pid,
+        role_label=label,
+        task=command,
+        detail=f'模拟器交接已连续卡住 {stall_count} 次，队列积压中：{reason_text}',
+        attach_diagnostic=True,
+        sync=True,
+    )
+
+
 if __name__ == '__main__':
     if len(sys.argv) == 1:
         serve()
@@ -1883,6 +1937,8 @@ if __name__ == '__main__':
             phase = '等待模拟器' if isinstance(e, HandoffUnavailable) else '等待游戏服务'
             board.record(pid, command, phase, '提醒', msg)
             logger.warning(msg)
+            if isinstance(e, HandoffUnavailable):
+                _maybe_notify_handoff_stall(pid, command, e)
             # 全局已经有开服复查时间，不再给这个角色追加单独的 30 秒等待。
             sys.exit(77)
         except GameOffline as e:

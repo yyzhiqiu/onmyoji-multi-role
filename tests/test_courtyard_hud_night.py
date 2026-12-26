@@ -124,6 +124,19 @@ class TestCourtyardHudNight(unittest.TestCase):
                 tpl_path = os.path.join(tpl_dir, f"{name}{suffix}.png")
                 self.assertTrue(os.path.isfile(tpl_path), f"missing template {tpl_path}")
 
+    def test_courtyard_actions_dismiss_uses_safe_click_not_scroll_icon(self):
+        dp_path = os.path.join(os.path.dirname(self.path), "default_pages.py")
+        with open(dp_path, encoding="utf-8") as fh:
+            dp_src = fh.read()
+        self.assertIn("def dismiss_courtyard_actions(task)", dp_src)
+        self.assertIn("page_courtyard_actions.connect(page_main, dismiss_courtyard_actions", dp_src)
+        self.assertNotIn("page_courtyard_actions.connect(page_main, GameUiAssets.I_MAIN_SCROLL_CLOSE", dp_src)
+        ln_path = os.path.join(os.path.dirname(self.path), "..", "..", "module", "login_notices.py")
+        with open(ln_path, encoding="utf-8") as fh:
+            ln_src = fh.read()
+        self.assertIn("def _courtyard_actions_menu(im)", ln_src)
+        self.assertIn("_courtyard_actions_menu(im)", ln_src)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

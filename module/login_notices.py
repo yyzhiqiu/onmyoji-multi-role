@@ -76,6 +76,11 @@ def _notice(im):
     assist = _assist_invite(im)
     if assist is not None:
         return assist
+    # 误点庭院人物弹出的“闲庭模式/切换角色”菱形操作菜单：压暗背景且不在下面颜色门内，
+    # 点击左上空白天空区可一次安全收起，避免交接卡死在 page_courtyard_actions。
+    actions_menu = _courtyard_actions_menu(im)
+    if actions_menu is not None:
+        return actions_menu
     left = im[580:638, 369:577]
     right = im[580:638, 704:912]
     # 先核对左右按钮的颜色，再识别标题和关闭推荐的文字，不能误点右侧「确认」。
@@ -104,6 +109,20 @@ def _assist_invite(im):
     if not reject.match(rgb):
         return None
     return '协助悬赏封印', (ax + aw // 2, ay + ah // 2)
+
+
+def _courtyard_actions_menu(im):
+    """庭院误点人物弹出的“闲庭模式/观察/切换角色/姿度配饰”菱形菜单：点左上空白天空区收起。"""
+    try:
+        from types import SimpleNamespace
+        from tasks.GameUi.courtyard_hud import courtyard_actions
+        rgb = np.ascontiguousarray(im[:, :, ::-1])
+        view = SimpleNamespace(device=SimpleNamespace(image=rgb))
+        if courtyard_actions(view):
+            return '庭院人物操作菜单（点空白处收起）', (250, 200)
+    except Exception:
+        return None
+    return None
 
 
 def _login_close(image):

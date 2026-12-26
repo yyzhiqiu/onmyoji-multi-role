@@ -258,9 +258,19 @@ page_main.add_enter_success_hooks(
     conditional_action(RestartAssets.I_LOGIN_COURTYARD, RestartAssets.C_LOGIN_SCROLL_CLOSE_AREA),
 )
 
-# 误点庭院人物会出现“切换角色”等选项。点菜单外的卷轴可以安全收起浮层。
+def dismiss_courtyard_actions(task) -> bool:
+    """收起误点庭院人物弹出的菱形菜单（闲庭模式/观察/切换角色/姿度配饰）。
+    浮层出现时庭院背景会被压暗且底部卷轴可能已处于展开态，不能依赖 I_MAIN_SCROLL_CLOSE
+    模板匹配；点击左上空白天空区 (250, 200)（远离头像/加成/人物/菜单/底部栏）可一次安全收起。"""
+    if not courtyard_actions(task):
+        return False
+    task.device.click(x=250, y=200, control_name='收起庭院人物操作菜单')
+    return True
+
+
+# 误点庭院人物会出现“切换角色/闲庭模式”菱形浮层。点击左上空白天空区安全收起。
 page_courtyard_actions = Page(courtyard_actions, category="global", priority=85)
-page_courtyard_actions.connect(page_main, GameUiAssets.I_MAIN_SCROLL_CLOSE,
+page_courtyard_actions.connect(page_main, dismiss_courtyard_actions,
                                key="page_courtyard_actions->page_main", arrival_timeout=35.0)
 
 # 首次进入町中会提示如何修改画面设置。只处理已核对的说明正文和继续提示。

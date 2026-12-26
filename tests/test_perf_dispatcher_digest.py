@@ -2155,6 +2155,55 @@ class TestDailyMailMatrixDiagnosticsAndTailSlimming(unittest.TestCase):
         # Ensure empty card frame is captured BEFORE home() navigates away from the card page
         self.assertLess(rd_src.index("if card_depleted:"), rd_src.index("if force_quit_handoff:"))
 
+    def test_handoff_stall_counter_and_alert_threshold(self):
+        """Consecutive handoff waits (>=5, non-update) count across prep/switch/handoff phases and stop on recovery."""
+        with tempfile.TemporaryDirectory() as td:
+            db = sqlite3.connect(":memory:")
+            db.execute("CREATE TABLE schedule_events (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER, pid TEXT, task TEXT, phase TEXT, level TEXT, detail TEXT)")
+            now_ts = int(time.time())
+            # Older completed run should stop the streak
+            db.execute("INSERT INTO schedule_events(at,pid,task,phase,level,detail) VALUES(?,?,?,?,?,?)",
+                       (now_ts - 900, "r" + "1" * 24, "Nian", "结束", "信息", "完成"))
+            for i in range(5):
+                t = now_ts - 600 + i * 120
+                db.execute("INSERT INTO schedule_events(at,pid,task,phase,level,detail) VALUES(?,?,?,?,?,?)",
+                           (t, "r" + "1" * 24, "KekkaiUtilize", "准备", "信息", "已领取任务"))
+                db.execute("INSERT INTO schedule_events(at,pid,task,phase,level,detail) VALUES(?,?,?,?,?,?)",
+                           (t + 2, "r" + "1" * 24, "KekkaiUtilize", "切号", "信息", "检查登录状态"))
+                db.execute("INSERT INTO schedule_events(at,pid,task,phase,level,detail) VALUES(?,?,?,?,?,?)",
+                           (t + 60, "r" + "1" * 24, "KekkaiUtilize", "交接", "提醒", "退出上一游戏页面未完成"))
+                db.execute("INSERT INTO schedule_events(at,pid,task,phase,level,detail) VALUES(?,?,?,?,?,?)",
+                           (t + 68, "r" + "1" * 24, "KekkaiUtilize", "等待模拟器", "提醒", "模拟器交接等待：上一游戏画面未恢复"))
+            db.commit()
+            with isolated_modules({
+                "filelock": _stub_mod("filelock", FileLock=_DummyLock, Timeout=TimeoutError),
+                "module.config": _stub_mod("module.config", __path__=[]),
+                "module.config.config": _stub_mod("module.config.config", Config=object),
+                "module.config.anti_ban": _stub_mod("module.config.anti_ban", AntiBanGuard=object),
+                "module.config.utils": _stub_mod(
+                    "module.config.utils",
+                    read_file=lambda p: {},
+                    write_file=lambda p, d: None,
+                    convert_to_underscore=lambda s: s.lower(),
+                ),
+                "module.logger": _stub_mod("module.logger", logger=_logger_stub(), set_file_logger=lambda *a: None),
+                "module.role_store": _stub_mod("module.role_store", D=Path(td), database=lambda: None, device_lock=lambda **k: _DummyLock(), Issue=RuntimeError),
+                "module.role_profiles": _stub_mod("module.role_profiles", D=Path(td), CONFIG=Path(td)),
+            }):
+                rd = load_module_from_path("module.role_dispatcher", REPO_ROOT / "module" / "role_dispatcher.py")
+                self.assertEqual(rd._count_consecutive_handoff_stalls(db), 5)
+                # Resource-updating waits are ignored
+                db.execute("INSERT INTO schedule_events(at,pid,task,phase,level,detail) VALUES(?,?,?,?,?,?)",
+                           (now_ts, "r" + "1" * 24, "KekkaiUtilize", "等待模拟器", "提醒", "模拟器交接等待：游戏正在更新资源"))
+                db.commit()
+                self.assertEqual(rd._count_consecutive_handoff_stalls(db), 5)
+                # Recovery event resets streak to 0
+                db.execute("INSERT INTO schedule_events(at,pid,task,phase,level,detail) VALUES(?,?,?,?,?,?)",
+                           (now_ts + 10, "r" + "1" * 24, "KekkaiUtilize", "执行任务", "信息", "身份已核对，开始执行"))
+                db.commit()
+                self.assertEqual(rd._count_consecutive_handoff_stalls(db), 0)
+            db.close()
+
 
 if __name__ == "__main__":
     unittest.main()
