@@ -15,7 +15,12 @@ import {
   state,
 } from "../state/store.js";
 import { $, setHtml } from "../ui/dom.js";
-import { chevRightSvg } from "../ui/icons.js";
+import { chevRightSvg, uiIconSvg } from "../ui/icons.js";
+import {
+  buildIdleHeroHtml,
+  renderProgressPanel,
+  renderSideFeed,
+} from "./overview-widgets.js";
 
 let fitMidTimer = 0;
 let alertActionHandler = null;
@@ -46,6 +51,24 @@ export function renderHeartbeat() {
   }
   hb.className = cls;
   hb.title = tip;
+  const syncLabel = $("syncLabel");
+  if (syncLabel) {
+    const boardAt = data.lastBoard && data.lastBoard.at;
+    syncLabel.textContent = hb.classList.contains("live")
+      ? "已同步 " + hm(boardAt)
+      : data.boardErrText
+        ? "连接中断"
+        : data.lastBoard
+          ? "待同步"
+          : "连接中";
+    if (syncLabel.parentElement) {
+      syncLabel.parentElement.title = tip;
+      syncLabel.parentElement.classList.toggle(
+        "stale",
+        !!data.boardErrText || hb.classList.contains("stale"),
+      );
+    }
+  }
 }
 
 export function renderTabIndicators() {
@@ -82,7 +105,7 @@ export function renderMini() {
   }
   const nx = nextItem(d);
   if (nx) {
-    m.innerHTML = `<span class="dot gray"></span><span class="ms-txt">空闲 · 下一单 <span class="num">${hm(nx.due)}</span> ${esc(boardRoleName(d, nx.pid, false))}</span>`;
+    m.innerHTML = `<span class="dot gray"></span><span class="ms-txt">空闲 · 下一项 <span class="num">${hm(nx.due)}</span> ${esc(boardRoleName(d, nx.pid, false))}</span>`;
   } else {
     m.innerHTML = `<span class="dot gray"></span><span class="ms-txt">${d ? "空闲 · 暂无待执行计划" : "加载中…"}</span>`;
   }
@@ -124,17 +147,18 @@ export function renderStats() {
   const totalCnt = data.lastRoles.length;
   const cells = [
     { k: "run", v: d ? String(running) : "–", l: "运行中", cls: running ? "run-on" : "" },
-    { k: "due", v: dueCnt == null ? "–" : String(dueCnt), l: "已到点", cls: dueCnt && dueCnt > 0 ? "due-on" : "" },
+    { k: "due", v: dueCnt == null ? "–" : String(dueCnt), l: "待执行", cls: dueCnt && dueCnt > 0 ? "due-on" : "" },
     { k: "res", v: String(resCnt), l: "受限", cls: resCnt > 0 ? "warn" : "" },
-    { k: "role", v: data.catalogLoaded ? `${onCnt}<small>/${totalCnt}</small>` : "–", l: "角色", cls: "" },
+    { k: "role", v: data.catalogLoaded ? `${onCnt}<small>/${totalCnt}</small>` : "–", l: "已开启", cls: "" },
   ];
+  const statIcons = { run: "run", due: "clock", res: "alert", role: "roles" };
   const sHtml = cells
     .map((c) => {
       const cls =
         "stat" +
         (c.cls ? " " + c.cls : "") +
         (state.statActive === c.k || (c.k === "res" && state.filterRestricted) ? " active" : "");
-      return `<button type="button" class="${cls}" data-stat="${c.k}"><span class="v num">${c.v}</span><span class="l">${c.l}</span></button>`;
+      return `<button type="button" class="${cls}" data-stat="${c.k}"><span class="v num">${c.v}</span><span class="l">${uiIconSvg(statIcons[c.k], 16)}${c.l}</span></button>`;
     })
     .join("");
   setHtml("ctrlStats", $("ctrlStats"), sHtml);
@@ -164,7 +188,9 @@ function phaseStepperHtml(phase) {
 
 export function renderCtrlCard() {
   renderHeartbeat();
+  renderProgressPanel();
   renderTabIndicators();
+  renderSideFeed();
 
   const bad = alertRoles(data.lastRoles);
   const alertEl = $("ctrlAlert");
@@ -176,7 +202,10 @@ export function renderCtrlCard() {
     alertEl.className = "ctrl-alert" + (hard ? "" : " warn");
     const firstTask = (first.notices && first.notices[0] && first.notices[0].task_name) || "";
     if (isAuth) {
-      $("ctrlAlertText").textContent = `${bad.length} 个角色待处理 · ${first.name} · 授权已过期`;
+      $("ctrlAlertText").textContent =
+        bad.length === 1
+          ? `${first.name} 的授权已过期`
+          : `${bad.length} 个角色待处理 · ${first.name} 授权过期`;
       $("ctrlAlertGo").innerHTML = "去授权" + chevRightSvg(13);
       alertActionHandler = () => callbacks.openReauthSheet(first, true);
     } else {
@@ -213,37 +242,20 @@ export function renderCtrlCard() {
     const cd = nx && urg !== "due" ? fmtCountdown(nx.due, nowSec) : "";
     const cdHtml = cd ? `<span class="rel-cd num" data-cd-due="${nx.due}">${cd}</span>` : "";
     const nextHtml = nx
-      ? `<button type="button" class="next-bar" id="nextBar" data-next-due="${urg === "due" ? "1" : "0"}">${urgMark}<span class="lbl">下一单</span><span class="tm num">${hm(nx.due)}</span><span>·</span><span class="who">${esc(boardRoleName(d, nx.pid, false))}</span><span>·</span><span class="task">${esc(nx.task_name)}</span>${cdHtml}<span class="bar-chev">${chevRightSvg(13)}</span></button>`
+      ? `<button type="button" class="live-next" id="nextBar" data-next-due="${urg === "due" ? "1" : "0"}">${urgMark}<span>下一项</span><span class="num">${esc(fmtPlanTime(nx.due, nowSec))}</span><span class="live-title">${esc(boardRoleName(d, nx.pid, false))} · ${esc(nx.task_name)}</span>${cdHtml}${uiIconSvg("next", 14)}</button>`
       : "";
-    const zoneHtml = info.zone ? `<span class="r2-zone">${esc(info.zone)}</span>` : "";
-    const sepHtml = info.zone && d.live.detail ? '<span class="r2-sep" aria-hidden="true">·</span>' : "";
-    const detailHtml = d.live.detail ? `<span class="r2-detail">${esc(d.live.detail)}</span>` : "";
+    const subParts = [info.zone, d.live.detail].filter(Boolean).join(" · ");
     mHtml =
-      `<button type="button" class="track-run" id="trackRun"><span class="r1"><span class="pdot"></span><span class="who">${esc(info.name)}</span><span class="r1-task">· ${esc(d.live.task_name)}</span><span class="elapsed num">${fmtElapsed(liveElapsedSec())}</span></span>` +
+      `<button type="button" class="hero track-run" id="trackRun">` +
+      `<span class="hero-kicker"><span class="hero-state">正在执行</span><span class="kicker-divider"></span>已用 <span class="elapsed num">${fmtElapsed(liveElapsedSec())}</span></span>` +
+      `<span class="hero-title"><strong>${esc(d.live.task_name)}</strong><span class="hero-who">${esc(info.name)}</span></span>` +
       phaseStepperHtml(d.live.phase) +
-      `<span class="r2">${zoneHtml}${sepHtml}${detailHtml}</span></button>${nextHtml}`;
-  } else if (d.service) {
-    const hold = d.service;
-    const holdCd = hold.until ? fmtCountdown(hold.until, nowSec) : "";
-    mHtml =
-      `<button type="button" class="track-idle" id="trackIdle"><div class="idle-top"><span class="idle-tag hold"><span class="it-dot"></span>全局等待</span>` +
-      (holdCd ? `<span class="rel-cd num" data-cd-due="${hold.until}">${holdCd}</span>` : "") +
-      `<span class="bar-chev">${chevRightSvg(14)}</span></div><div class="idle-sub"><span class="idle-next">${esc(hold.reason || "暂停调度")} · 至 <span class="tm num">${hm(hold.until)}</span></span></div></button>`;
+      (subParts
+        ? `<span class="hero-sub" title="${esc(subParts)}">${uiIconSvg("run", 15)}<span>${esc(subParts)}</span>${uiIconSvg("next", 14)}</span>`
+        : "") +
+      `</button>${nextHtml}`;
   } else {
-    const nx2 = nextItem(d);
-    const urg2 = nextUrgency(d, nx2, nowSec);
-    const cd2 = nx2 && urg2 !== "due" ? fmtCountdown(nx2.due, nowSec) : "";
-    const topBadge =
-      urg2 === "due"
-        ? '<span class="due-badge">已到点</span>'
-        : cd2
-          ? `<span class="rel-cd num" data-cd-due="${nx2.due}">${cd2}</span>`
-          : "";
-    const soonDot = urg2 === "soon" ? '<span class="amber-dot" aria-hidden="true"></span>' : "";
-    const nextPart = nx2
-      ? `<span class="idle-next">下一单 <span class="tm num">${esc(fmtPlanTime(nx2.due, nowSec))}</span> · <span class="who">${esc(boardRoleName(d, nx2.pid, false))}</span> · ${esc(nx2.task_name)}</span>`
-      : '<span class="idle-next idle-none">暂无待执行计划</span>';
-    mHtml = `<button type="button" class="track-idle" id="trackIdle" data-next-due="${urg2 === "due" ? "1" : "0"}"><div class="idle-top"><span class="idle-tag"><span class="it-dot"></span>空闲中</span>${soonDot}${topBadge}<span class="bar-chev">${chevRightSvg(14)}</span></div><div class="idle-sub">${nextPart}</div></button>`;
+    mHtml = buildIdleHeroHtml(d, nowSec);
   }
 
   if (setHtml("ctrlMid", midIn, mHtml)) fitMid();

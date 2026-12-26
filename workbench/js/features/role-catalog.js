@@ -136,7 +136,14 @@ export function renderRvHeader() {
   if (rvState.task) {
     $("rvBackText").textContent = "任务列表";
     $("rvTitle").textContent = rvTr(rvState.task, rvState.task);
-    $("rvSub").textContent = (r ? `${r.zone} · ${r.name} · ` : "") + rvState.task;
+    const subEl = $("rvSub");
+    subEl.textContent = r ? `${r.zone} · ${r.name}` : rvState.task;
+    if (r) {
+      const cmdSpan = document.createElement("span");
+      cmdSpan.className = "rv-command";
+      cmdSpan.textContent = " · " + rvState.task;
+      subEl.appendChild(cmdSpan);
+    }
     $("rvRoleSwWrap").hidden = true;
     $("rvTaskRefresh").hidden = false;
     if (r) document.title = `${rvTr(rvState.task, rvState.task)} · ${r.name}`;

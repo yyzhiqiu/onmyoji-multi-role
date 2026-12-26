@@ -2,7 +2,7 @@ import { buildDigestView } from "../core/digest-model.js";
 import { buildHealthView } from "../core/ops-model.js";
 import { cssEscape, esc, roleMetaText } from "../core/format.js";
 import { roleQuietHomeHint } from "../core/quiet-model.js";
-import { filterRoles, hasNotice, isRoleRestricted, roleDotCls, roleNextHint } from "../core/selectors.js";
+import { filterRoles, hasNotice, isRoleRestricted } from "../core/selectors.js";
 import { saveOrder } from "../services/cache.js";
 import { loadCatalog, refreshAll } from "../services/poller.js";
 import {
@@ -20,15 +20,19 @@ import {
   archiveSvg,
   arrowDownSvg,
   arrowUpSvg,
-  chevDownSvg,
   chevRightSvg,
-  chevUpSvg,
   gripSvg,
   moonSvg,
   pencilSvg,
+  roleCrestSvg,
 } from "../ui/icons.js";
 import { toast } from "../ui/toast.js";
 import { renderCtrlCard, renderStats } from "./ctrl-card.js";
+import {
+  buildRolePlanHtml,
+  renderProgressPanel,
+  renderSideFeed,
+} from "./overview-widgets.js";
 
 const switchSeq = Object.create(null);
 
@@ -57,6 +61,122 @@ export function highlightExceptions() {
   if (first) first.scrollIntoView({ behavior: "smooth", block: "center" });
 }
 
+export function renderDigest() {
+  const digestBox = $("digestCard");
+  const digestAcc = $("digestAcc");
+  if (!digestBox) return;
+
+  const view =
+    !state.managing
+      ? buildDigestView(
+          data.lastBoard && data.lastBoard.digest,
+          data.lastRoles,
+          data.lastBoard && data.lastBoard.live,
+        )
+      : null;
+
+  const isOpen = !!(state.digestOpen && view && view.rows.length);
+  if (digestAcc) digestAcc.classList.toggle("open", isOpen);
+
+  if (!view || !view.rows.length) {
+    setHtml("digest", digestBox, "");
+    digestBox.hidden = true;
+    return;
+  }
+
+  if (!isOpen) {
+    // Keep last rendered DOM inside closed accordion for smooth collapse animation
+    digestBox.hidden = !digestBox.innerHTML;
+    return;
+  }
+
+  const renderCell = (pid, c) => {
+    const cls = c.running ? "dg-pill st-run" : `dg-pill st-${esc(c.state)}`;
+    const sym = c.running
+      ? '<span class="dg-run-dot" aria-hidden="true"></span>'
+      : `<span class="dg-sym" aria-hidden="true">${esc(c.symbol)}</span>`;
+    return `<button type="button" class="${cls}" data-q-open-pid="${esc(pid)}" data-q-open-task="${esc(c.task)}" title="${esc(c.title)}">${sym}<span>${esc(c.label)}</span></button>`;
+  };
+
+  const topWarn = view.warns && view.warns.length ? view.warns[0] : null;
+  const warnStripHtml = topWarn
+    ? `<button type="button" class="dg-warn-strip" data-q-open-pid="${esc(topWarn.pid)}" data-q-open-task="${esc(topWarn.task)}">` +
+      `<span class="dg-w-tag">提醒</span>` +
+      `<span class="dg-w-txt">${esc(topWarn.roleName)} · ${esc(topWarn.label)}：${esc(topWarn.detail)}</span>` +
+      (view.warns.length > 1 ? `<span class="dg-w-more num">+${view.warns.length - 1}</span>` : "") +
+      `${chevRightSvg(12)}</button>`
+    : "";
+
+  const healthView = buildHealthView(data.lastBoard && data.lastBoard.health_7d);
+  const activeTab = state.digestTab === "health" && healthView ? "health" : "digest";
+
+  const segHtml = healthView
+    ? `<div class="dg-seg" role="tablist" aria-label="总览视图">` +
+      `<button type="button" role="tab" class="dg-seg-btn${activeTab === "digest" ? " on" : ""}" data-digest-tab="digest" aria-selected="${activeTab === "digest" ? "true" : "false"}">任务进度</button>` +
+      `<button type="button" role="tab" class="dg-seg-btn${activeTab === "health" ? " on" : ""}" data-digest-tab="health" aria-selected="${activeTab === "health" ? "true" : "false"}">近 7 天统计</button>` +
+      `</div>`
+    : "";
+
+  const renderHealthBody = () => {
+    if (!healthView) return '<div class="hl-empty">暂无近 7 天运行统计</div>';
+    const kpis =
+      `<div class="hl-kpis">` +
+      `<div class="hl-kpi tone-${esc(healthView.rateTone)}"><span class="hl-k">7 天成功率</span><strong class="hl-v num">${healthView.totalRuns ? esc(String(healthView.successRate)) + "%" : "—"}</strong><span class="hl-s num">${healthView.okRuns}/${healthView.totalRuns} 次</span></div>` +
+      `<div class="hl-kpi"><span class="hl-k">平均切号</span><strong class="hl-v num">${esc(healthView.avgSwitchLabel)}</strong><span class="hl-s">含登录核验</span></div>` +
+      `<div class="hl-kpi"><span class="hl-k">现场截图</span><strong class="hl-v num">${esc(healthView.diagLabel)}</strong><span class="hl-s">可在日志中查看</span></div>` +
+      `</div>`;
+    const bars = healthView.tasks.length
+      ? `<div class="hl-sec-t">耗时分布（近 7 天）</div><div class="hl-bars">` +
+        healthView.tasks
+          .map(
+            (t) =>
+              `<div class="hl-bar-row">` +
+              `<span class="hl-bar-name">${esc(t.label)}</span>` +
+              `<progress class="hl-prog" value="${t.pct}" max="100"></progress>` +
+              `<span class="hl-bar-val num">均 ${esc(t.avgLabel)} · ${t.runs}次</span>` +
+              `</div>`,
+          )
+          .join("") +
+        `</div>`
+      : "";
+    const spots = healthView.hotspots.length
+      ? `<div class="hl-sec-t">异常热点</div><div class="hl-spots">` +
+        healthView.hotspots
+          .map(
+            (h) =>
+              `<div class="hl-spot"><span class="hl-sp-cnt num">${h.count}×</span><span class="hl-sp-t">${esc(h.label)}</span><span class="hl-sp-d">${esc(h.detail)}</span></div>`,
+          )
+          .join("") +
+        `</div>`
+      : '<div class="hl-clean">近 7 天无重复异常热点 ✓</div>';
+    return `<div class="hl-wrap">${kpis}${bars}${spots}</div>`;
+  };
+
+  const dgHtml =
+    '<div class="dg-body">' +
+    segHtml +
+    (activeTab === "health"
+      ? renderHealthBody()
+      : '<div class="dg-legend"><span class="dg-leg-role">角色</span><span class="dg-leg-grp"><span>今日</span><span class="dg-leg-dot" aria-hidden="true">·</span><span>本周</span></span></div>' +
+        view.rows
+          .map(
+            (row) =>
+              `<div class="dg-row${row.enabled ? "" : " paused"}">` +
+              `<button type="button" class="dg-role" data-open="${esc(row.pid)}" title="打开 ${esc(row.name)} 配置">${esc(row.name)}</button>` +
+              '<div class="dg-pills">' +
+              row.dayCells.map((c) => renderCell(row.pid, c)).join("") +
+              (row.weekCells.length ? '<span class="dg-sep" aria-hidden="true"></span>' : "") +
+              row.weekCells.map((c) => renderCell(row.pid, c)).join("") +
+              "</div></div>",
+          )
+          .join("") +
+        warnStripHtml) +
+    "</div>";
+
+  setHtml("digest", digestBox, dgHtml);
+  digestBox.hidden = false;
+}
+
 export function renderRoles() {
   $("manageAcc").classList.toggle("open", state.managing);
   $("filterAcc").classList.toggle("open", state.filterRestricted && !state.managing);
@@ -80,132 +200,7 @@ export function renderRoles() {
     setHtml("bin", $("binList"), bHtml);
   }
 
-  const digestBox = $("digestCard");
-  if (digestBox) {
-    const view = !state.managing
-      ? buildDigestView(
-          data.lastBoard && data.lastBoard.digest,
-          data.lastRoles,
-          data.lastBoard && data.lastBoard.live,
-        )
-      : null;
-    if (view && view.rows.length) {
-      const sm = view.summary;
-      const open = !!state.digestOpen;
-      const sumParts = [];
-      if (sm.dayTotal > 0) {
-        sumParts.push(
-          `<span class="dg-stat num${sm.allDayDone ? " all-done" : ""}">今日 ${sm.dayDone}/${sm.dayTotal}</span>`,
-        );
-      }
-      if (sm.weekTotal > 0) {
-        sumParts.push(
-          `<span class="dg-stat num${sm.allWeekDone ? " all-done" : ""}">本周 ${sm.weekDone}/${sm.weekTotal}</span>`,
-        );
-      }
-      if (sm.warnCount > 0) {
-        sumParts.push(`<span class="dg-stat warn num">${sm.warnCount} 项提醒</span>`);
-      }
-
-      const renderCell = (pid, c) => {
-        const cls = c.running ? "dg-pill st-run" : `dg-pill st-${esc(c.state)}`;
-        const sym = c.running
-          ? '<span class="dg-run-dot" aria-hidden="true"></span>'
-          : `<span class="dg-sym" aria-hidden="true">${esc(c.symbol)}</span>`;
-        return `<button type="button" class="${cls}" data-q-open-pid="${esc(pid)}" data-q-open-task="${esc(c.task)}" title="${esc(c.title)}">${sym}<span>${esc(c.label)}</span></button>`;
-      };
-
-      const topWarn = view.warns && view.warns.length ? view.warns[0] : null;
-      const warnStripHtml = topWarn
-        ? `<button type="button" class="dg-warn-strip" data-q-open-pid="${esc(topWarn.pid)}" data-q-open-task="${esc(topWarn.task)}">` +
-          `<span class="dg-w-tag">提醒</span>` +
-          `<span class="dg-w-txt">${esc(topWarn.roleName)} · ${esc(topWarn.label)}：${esc(topWarn.detail)}</span>` +
-          (view.warns.length > 1 ? `<span class="dg-w-more num">+${view.warns.length - 1}</span>` : "") +
-          `${chevRightSvg(12)}</button>`
-        : "";
-
-      const healthView = buildHealthView(data.lastBoard && data.lastBoard.health_7d);
-      const activeTab = state.digestTab === "health" && healthView ? "health" : "digest";
-
-      const segHtml = healthView
-        ? `<div class="dg-seg" role="tablist" aria-label="总览视图">` +
-          `<button type="button" role="tab" class="dg-seg-btn${activeTab === "digest" ? " on" : ""}" data-digest-tab="digest" aria-selected="${activeTab === "digest" ? "true" : "false"}">收菜进度</button>` +
-          `<button type="button" role="tab" class="dg-seg-btn${activeTab === "health" ? " on" : ""}" data-digest-tab="health" aria-selected="${activeTab === "health" ? "true" : "false"}">7天体检 <span class="num">${esc(String(healthView.successRate))}%</span></button>` +
-          `</div>`
-        : "";
-
-      const renderHealthBody = () => {
-        if (!healthView) return '<div class="hl-empty">暂无近 7 天运行统计</div>';
-        const kpis =
-          `<div class="hl-kpis">` +
-          `<div class="hl-kpi tone-${esc(healthView.rateTone)}"><span class="hl-k">7天成功率</span><strong class="hl-v num">${esc(String(healthView.successRate))}%</strong><span class="hl-s num">${healthView.okRuns}/${healthView.totalRuns} 次</span></div>` +
-          `<div class="hl-kpi"><span class="hl-k">平均切号</span><strong class="hl-v num">${esc(healthView.avgSwitchLabel)}</strong><span class="hl-s">含登录核验</span></div>` +
-          `<div class="hl-kpi"><span class="hl-k">现场截图</span><strong class="hl-v num">${esc(healthView.diagLabel)}</strong><span class="hl-s">可于日志直看</span></div>` +
-          `</div>`;
-        const bars = healthView.tasks.length
-          ? `<div class="hl-sec-t">耗时分布（近 7 天）</div><div class="hl-bars">` +
-            healthView.tasks
-              .map(
-                (t) =>
-                  `<div class="hl-bar-row">` +
-                  `<span class="hl-bar-name">${esc(t.label)}</span>` +
-                  `<progress class="hl-prog" value="${t.pct}" max="100"></progress>` +
-                  `<span class="hl-bar-val num">均 ${esc(t.avgLabel)} · ${t.runs}次</span>` +
-                  `</div>`,
-              )
-              .join("") +
-            `</div>`
-          : "";
-        const spots = healthView.hotspots.length
-          ? `<div class="hl-sec-t">异常热点</div><div class="hl-spots">` +
-            healthView.hotspots
-              .map(
-                (h) =>
-                  `<div class="hl-spot"><span class="hl-sp-cnt num">${h.count}×</span><span class="hl-sp-t">${esc(h.label)}</span><span class="hl-sp-d">${esc(h.detail)}</span></div>`,
-              )
-              .join("") +
-            `</div>`
-          : '<div class="hl-clean">近 7 天无重复异常热点 ✓</div>';
-        return `<div class="hl-wrap">${kpis}${bars}${spots}</div>`;
-      };
-
-      const bodyHtml = open
-        ? '<div class="dg-body">' +
-          segHtml +
-          (activeTab === "health"
-            ? renderHealthBody()
-            : '<div class="dg-legend"><span class="dg-leg-role">角色</span><span class="dg-leg-grp"><span>今日</span><span class="dg-leg-dot" aria-hidden="true">·</span><span>本周</span></span></div>' +
-              view.rows
-                .map(
-                  (row) =>
-                    `<div class="dg-row${row.enabled ? "" : " paused"}">` +
-                    `<button type="button" class="dg-role" data-open="${esc(row.pid)}" title="打开 ${esc(row.name)} 配置">${esc(row.name)}</button>` +
-                    '<div class="dg-pills">' +
-                    row.dayCells.map((c) => renderCell(row.pid, c)).join("") +
-                    (row.weekCells.length ? '<span class="dg-sep" aria-hidden="true"></span>' : "") +
-                    row.weekCells.map((c) => renderCell(row.pid, c)).join("") +
-                    "</div></div>",
-                )
-                .join("") +
-              warnStripHtml) +
-          "</div>"
-        : "";
-
-      const dgHtml =
-        `<button type="button" class="dg-hd" data-digest-toggle aria-expanded="${open ? "true" : "false"}">` +
-        `<span class="dg-ttl">收菜总览</span>` +
-        (view.shortDate ? `<span class="dg-date num">${esc(view.shortDate)}</span>` : "") +
-        `<span class="dg-stats">${sumParts.join('<span class="dg-dot" aria-hidden="true">·</span>')}</span>` +
-        `<span class="dg-chev" aria-hidden="true">${open ? chevUpSvg(14) : chevDownSvg(14)}</span>` +
-        `</button>` +
-        bodyHtml;
-      setHtml("digest", digestBox, dgHtml);
-      digestBox.hidden = false;
-    } else {
-      setHtml("digest", digestBox, "");
-      digestBox.hidden = true;
-    }
-  }
+  renderDigest();
 
   const filterBar = $("rolesFilterBar");
   if (filterBar) {
@@ -285,89 +280,87 @@ export function renderRoles() {
       rHtml = '<div class="roles-none">没有符合筛选的角色</div>';
     } else {
       const totalVisible = visible.length;
-      rHtml = visible
-        .map((r, idx) => {
-          const paused = !r.enabled && !r.running;
-          const ncount = r.notice_count || (r.notices ? r.notices.length : 0);
+      rHtml =
+        '<div class="role-labels" aria-hidden="true"><span>角色</span><span>任务计划</span><span>调度</span></div>' +
+        visible
+          .map((r, idx) => {
+            const paused = !r.enabled && !r.running;
+            const ncount = r.notice_count || (r.notices ? r.notices.length : 0);
 
-          let statusInline = "";
-          if (r.running) {
-            const liveTask =
-              data.lastBoard && data.lastBoard.live && data.lastBoard.live.pid === r.id
-                ? data.lastBoard.live.task_name
-                : "";
-            statusInline = `<span class="role-inline run">${liveTask ? "执行中 · " + esc(liveTask) : "执行中"}</span>`;
-          } else if (r.cooldown) {
-            statusInline = `<span class="role-inline warn">冷却至 ${esc(r.cooldown)}</span>`;
-          }
-
-          // WCAG 2.1 AA: interactive pills are sibling <button> elements (never nested inside <button class="role-main">)
-          const pills = [];
-          if (!r.running && !r.cooldown) {
-            if (r.enabled && r.quiet_until_hm) {
-              pills.push(
-                `<button type="button" class="role-pill-btn quiet num" data-quiet-open="${esc(r.id)}" title="当前处于免打扰时段，点击管理">${moonSvg(11)}<span>免打扰至 ${esc(r.quiet_until_hm)}</span></button>`,
-              );
-            } else {
-              const qHint = roleQuietHomeHint(r, rvTr);
-              if (qHint) {
+            // WCAG 2.1 AA: interactive pills are sibling <button> elements (never nested inside <button class="role-main">)
+            const pills = [];
+            if (!r.running && !r.cooldown) {
+              if (r.enabled && r.quiet_until_hm) {
                 pills.push(
-                  `<button type="button" class="role-pill-btn quiet-cfg num" data-quiet-open="${esc(r.id)}" title="${esc(qHint.title)}（点击管理）">${moonSvg(11)}<span>${esc(qHint.text)}</span></button>`,
+                  `<button type="button" class="role-pill-btn quiet num" data-quiet-open="${esc(r.id)}" title="当前处于免打扰时段，点击管理">${moonSvg(11)}<span>免打扰<span class="status-line">至 ${esc(r.quiet_until_hm)}</span></span></button>`,
                 );
+              } else {
+                const qHint = roleQuietHomeHint(r, rvTr);
+                if (qHint) {
+                  pills.push(
+                    `<button type="button" class="role-pill-btn quiet-cfg num" data-quiet-open="${esc(r.id)}" title="${esc(qHint.title)}（点击管理）">${moonSvg(11)}<span>${esc(qHint.text)}</span></button>`,
+                  );
+                }
               }
             }
-          }
-          if (r.auth_expired) {
-            pills.push(
-              `<button type="button" class="role-pill-btn err" data-reauth="${esc(r.id)}">授权已过期 · 重新授权${chevRightSvg(12)}</button>`,
+            if (r.auth_expired) {
+              pills.push(
+                `<button type="button" class="role-pill-btn err" data-reauth="${esc(r.id)}"><span>授权过期<span class="status-line">重新授权</span></span>${chevRightSvg(12)}</button>`,
+              );
+            } else if (r.problem || ncount > 0) {
+              const firstNotice = (r.notices && r.notices[0]) || null;
+              const taskLabel =
+                (firstNotice && (firstNotice.task_name || firstNotice.task)) || "";
+              const isHard = !!r.problem;
+              const headText = taskLabel || (isHard ? "已暂停" : "已跳过");
+              const subText =
+                (isHard ? "待核对" : "已跳过 · 核对") + (ncount > 1 ? ` (+${ncount - 1})` : "");
+              pills.push(
+                `<button type="button" class="role-pill-btn ${isHard ? "err" : "warn"}" data-check="${esc(r.id)}"><span>${esc(headText)}<span class="status-line">${esc(subText)}</span></span>${chevRightSvg(12)}</button>`,
+              );
+            }
+
+            const metaStr = roleMetaText(r);
+            const crestIdx = data.lastRoles.indexOf(r);
+            const identityHtml =
+              `<span class="identity">${roleCrestSvg(crestIdx >= 0 ? crestIdx : idx)}` +
+              `<span class="identity-copy"><strong class="nm-txt">${esc(r.name)}</strong>` +
+              `<span class="meta" title="${esc(metaStr)}">${esc(metaStr)}</span>` +
+              `<span class="role-zone">${esc(r.zone || "")}</span></span></span>`;
+
+            const swPending = !!pendingSwitches[r.id];
+            // Place a single primary status action (auth expired, hard stop, L1 skip notice, or active quiet window)
+            // directly in the right plan column so every role row stays uniform and aligned.
+            const inlineAction =
+              !state.managing &&
+              pills.length === 1 &&
+              (r.auth_expired || r.problem || ncount > 0 || (r.enabled && r.quiet_until_hm))
+                ? pills.pop()
+                : "";
+            const pillsHtml = pills.length
+              ? `<div class="role-meta-pills">${pills.join("")}</div>`
+              : "";
+
+            return (
+              `<article class="role${paused ? " paused" : ""}" data-id="${esc(r.id)}"><div class="row">` +
+              `<button type="button" class="handle" data-drag="${esc(r.id)}" aria-label="拖动排序 ${esc(r.name)}">${gripSvg()}</button>` +
+              `<div class="role-body${inlineAction ? " with-action" : ""}">` +
+              `<button type="button" class="role-main" data-open="${esc(r.id)}"${state.managing ? " disabled" : ""}>${identityHtml}${inlineAction ? "" : buildRolePlanHtml(r)}</button>` +
+              inlineAction +
+              pillsHtml +
+              "</div>" +
+              `<span class="role-chev" aria-hidden="true">${chevRightSvg(15)}</span>` +
+              '<span class="manage-actions">' +
+              `<button type="button" class="move-btn" data-move-up="${esc(r.id)}" aria-label="上移 ${esc(r.name)}" title="上移"${idx === 0 ? " disabled" : ""}>${arrowUpSvg(14)}</button>` +
+              `<button type="button" class="move-btn" data-move-down="${esc(r.id)}" aria-label="下移 ${esc(r.name)}" title="下移"${idx === totalVisible - 1 ? " disabled" : ""}>${arrowDownSvg(14)}</button>` +
+              `<button type="button" data-rename="${esc(r.id)}" title="改名" aria-label="改名 ${esc(r.name)}">${pencilSvg()}<span>改名</span></button>` +
+              `<button type="button" class="arc" data-archive="${esc(r.id)}" aria-label="归档 ${esc(r.name)}"${r.running ? ' disabled title="请等本轮任务结束后再移入回收站"' : ' title="归档"'}>${archiveSvg()}<span>归档</span></button>` +
+              "</span>" +
+              `<span class="switch-zone"><button type="button" class="switch${swPending ? " pending" : ""}" role="switch" aria-checked="${r.enabled ? "true" : "false"}" aria-label="${esc(r.name)}调度开关" data-switch="${esc(r.id)}"${swPending ? " disabled" : ""}><span class="pill"></span></button></span>` +
+              "</div></article>"
             );
-          } else if (r.problem || ncount > 0) {
-            const firstNotice = (r.notices && r.notices[0]) || null;
-            const taskLabel = firstNotice ? firstNotice.task_name || firstNotice.task || "" : "";
-            const isHard = !!r.problem;
-            const bText =
-              (isHard ? "已熔断" : "已跳过") +
-              (taskLabel ? " · " + taskLabel : "") +
-              (ncount > 1 ? ` (+${ncount - 1})` : "");
-            pills.push(
-              `<button type="button" class="role-pill-btn ${isHard ? "err" : "warn"}" data-check="${esc(r.id)}">${esc(bText)} · 核对${chevRightSvg(12)}</button>`,
-            );
-          }
-
-          const nextHint =
-            r.enabled && !r.running && !r.problem && !r.auth_expired
-              ? roleNextHint(r.id, data.lastBoard)
-              : null;
-
-          const sbHtml =
-            `<span class="sb-id">${esc(roleMetaText(r))}</span>` +
-            (nextHint
-              ? `<span class="sb-sep">·</span><span class="sb-next num${nextHint.due ? " warn" : ""}">${esc(nextHint.text)}</span>`
-              : "");
-          const swPending = !!pendingSwitches[r.id];
-          const pillsHtml = pills.length
-            ? `<div class="role-meta-pills">${pills.join("")}</div>`
-            : "";
-
-          return (
-            `<article class="role${paused ? " paused" : ""}" data-id="${esc(r.id)}"><div class="row">` +
-            `<button type="button" class="handle" data-drag="${esc(r.id)}" aria-label="拖动排序 ${esc(r.name)}">${gripSvg()}</button>` +
-            '<div class="role-body">' +
-            `<button type="button" class="role-main" data-open="${esc(r.id)}"><span class="nm"><span class="${roleDotCls(r)}" aria-hidden="true"></span><span class="nm-txt">${esc(r.name)}</span>${statusInline}</span><span class="sb">${sbHtml}</span></button>` +
-            pillsHtml +
-            "</div>" +
-            `<span class="role-chev" aria-hidden="true">${chevRightSvg(15)}</span>` +
-            '<span class="manage-actions">' +
-            `<button type="button" class="move-btn" data-move-up="${esc(r.id)}" aria-label="上移 ${esc(r.name)}" title="上移"${idx === 0 ? " disabled" : ""}>${arrowUpSvg(14)}</button>` +
-            `<button type="button" class="move-btn" data-move-down="${esc(r.id)}" aria-label="下移 ${esc(r.name)}" title="下移"${idx === totalVisible - 1 ? " disabled" : ""}>${arrowDownSvg(14)}</button>` +
-            `<button type="button" data-rename="${esc(r.id)}">${pencilSvg()}改名</button>` +
-            `<button type="button" class="arc" data-archive="${esc(r.id)}"${r.running ? ' disabled title="请等本轮任务结束后再移入回收站"' : ""}>${archiveSvg()}归档</button>` +
-            "</span>" +
-            `<span class="switch-zone"><button type="button" class="switch${swPending ? " pending" : ""}" role="switch" aria-checked="${r.enabled ? "true" : "false"}" aria-label="${esc(r.name)}调度开关" data-switch="${esc(r.id)}"${swPending ? " disabled" : ""}><span class="pill"></span></button></span>` +
-            "</div></article>"
-          );
-        })
-        .join("");
+          })
+          .join("");
     }
   }
   setHtml("roles", cardBox, rHtml);
@@ -533,8 +526,13 @@ export function setManaging(on) {
   if (state.managing) {
     state.binOpen = true;
     callbacks.setTab("roles");
+    renderProgressPanel();
+    renderSideFeed();
+    renderRoles();
     loadCatalog(true).catch(() => {});
   } else {
+    renderProgressPanel();
+    renderSideFeed();
     renderRoles();
   }
 }

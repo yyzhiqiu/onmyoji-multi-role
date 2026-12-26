@@ -71,9 +71,9 @@ export function renderQueue() {
   if (state.queueRole !== "all" && !qPids[state.queueRole]) state.queueRole = "all";
 
   if (qOrder.length > 1) {
-    let chips = `<button type="button" class="q-chip${state.queueRole === "all" ? " on" : ""}" data-q-role="all">全部角色</button>`;
+    let chips = `<button type="button" class="q-chip${state.queueRole === "all" ? " on" : ""}" data-q-role="all" aria-label="全部角色"><span>全部<span class="q-extra">角色</span></span></button>`;
     qOrder.forEach((pid) => {
-      chips += `<button type="button" class="q-chip${state.queueRole === pid ? " on" : ""}" data-q-role="${esc(pid)}">${esc(boardRoleName(d, pid, false))}</button>`;
+      chips += `<button type="button" class="q-chip${state.queueRole === pid ? " on" : ""}" data-q-role="${esc(pid)}"><span>${esc(boardRoleName(d, pid, false))}</span></button>`;
     });
     out += `<div class="q-roles-bar" role="group" aria-label="按角色筛选队列">${chips}</div>`;
   }

@@ -6,6 +6,7 @@ import { $, $all } from "../ui/dom.js";
 import { hasOpenSheet } from "../ui/overlay.js";
 import { toast } from "../ui/toast.js";
 import { fitMid } from "./ctrl-card.js";
+import { renderSideFeed } from "./overview-widgets.js";
 
 export function tabIndex(t) {
   const i = TABS.indexOf(t);
@@ -14,6 +15,21 @@ export function tabIndex(t) {
 
 export function paneByTab(t) {
   return t === "queue" ? $("paneQueue") : t === "act" ? $("paneAct") : $("paneRoles");
+}
+
+function measureTabInkTarget(btn, bar) {
+  const isPhone = (window.innerWidth || document.documentElement.clientWidth || 1024) <= 640;
+  if (isPhone) {
+    const lbl = btn.querySelector(".tab-lbl");
+    if (lbl && lbl.offsetWidth > 0) {
+      const w = Math.min(28, lbl.offsetWidth);
+      const barRect = bar.getBoundingClientRect();
+      const lblRect = lbl.getBoundingClientRect();
+      const left = lblRect.left - barRect.left + (lblRect.width - w) / 2;
+      return { left, width: w };
+    }
+  }
+  return { left: btn.offsetLeft, width: btn.offsetWidth };
 }
 
 export function syncTabInk(progress) {
@@ -31,8 +47,10 @@ export function syncTabInk(progress) {
     const lo = Math.floor(p);
     const hi = Math.min(btns.length - 1, Math.ceil(p));
     const t = p - lo;
-    const left = btns[lo].offsetLeft + (btns[hi].offsetLeft - btns[lo].offsetLeft) * t;
-    const w = btns[lo].offsetWidth + (btns[hi].offsetWidth - btns[lo].offsetWidth) * t;
+    const mLo = measureTabInkTarget(btns[lo], bar);
+    const mHi = measureTabInkTarget(btns[hi], bar);
+    const left = mLo.left + (mHi.left - mLo.left) * t;
+    const w = mLo.width + (mHi.width - mLo.width) * t;
     ink.style.width = w + "px";
     ink.style.transform = `translateX(${left}px)`;
     ink.style.opacity = "1";
@@ -43,8 +61,9 @@ export function syncTabInk(progress) {
     ink.style.opacity = "0";
     return;
   }
-  ink.style.width = active.offsetWidth + "px";
-  ink.style.transform = `translateX(${active.offsetLeft}px)`;
+  const m = measureTabInkTarget(active, bar);
+  ink.style.width = m.width + "px";
+  ink.style.transform = `translateX(${m.left}px)`;
   ink.style.opacity = "1";
 }
 
@@ -70,6 +89,9 @@ export function setTab(t, opts = {}) {
   const idx = tabIndex(t);
   const nextTab = TABS[idx];
   state.tab = nextTab;
+  renderSideFeed();
+  const manageShortcut = $("manageShortcut");
+  if (manageShortcut) manageShortcut.hidden = nextTab !== "roles";
 
   renderPaneIfDirty(nextTab);
 

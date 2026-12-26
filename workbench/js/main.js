@@ -2,6 +2,7 @@ import { resolveWorkbenchBackAction } from "./core/back-nav.js";
 import { hasNotice } from "./core/selectors.js";
 import { closeFilterMenu, initActivityPane, renderActivity } from "./features/activity-pane.js";
 import { configureCtrlCard, initCtrlCard, renderCtrlCard, renderHeartbeat } from "./features/ctrl-card.js";
+import { initOverviewChrome, renderProgressPanel } from "./features/overview-widgets.js";
 import { initPreview, openPreviewAndScroll, setPreviewOpen } from "./features/preview.js";
 import { renderQueue } from "./features/queue-pane.js";
 import {
@@ -22,6 +23,7 @@ import {
   highlightExceptions,
   initRolesPane,
   moveRoleByDelta,
+  renderDigest,
   renderRoles,
   restoreRole,
   setManaging,
@@ -339,18 +341,19 @@ function bindGlobalClicks() {
       const nextTab = dgTab.getAttribute("data-digest-tab");
       if (nextTab === "digest" || nextTab === "health") {
         state.digestTab = nextTab;
-        renderRoles();
-        syncPaneHeight(false);
+        renderProgressPanel();
+        renderDigest();
       }
       return;
     }
 
-    const dgTog = e.target.closest("[data-digest-toggle]");
+    const dgTog = e.target.closest("[data-digest-toggle], #dailyProgress");
     if (dgTog) {
       state.digestOpen = !state.digestOpen;
+      if (state.digestOpen) state.digestTab = "digest";
       saveDigestOpen(state.digestOpen);
-      renderRoles();
-      syncPaneHeight(false);
+      renderProgressPanel();
+      renderDigest();
       return;
     }
 
@@ -660,7 +663,7 @@ function bindGlobalKeyboardAndToolbar() {
       const m = document.querySelector('meta[name="color-scheme"]');
       if (m) m.setAttribute("content", next);
       const tc = document.querySelector('meta[name="theme-color"]');
-      if (tc) tc.setAttribute("content", next === "dark" ? "#0d0e11" : "#f2f2f7");
+      if (tc) tc.setAttribute("content", next === "dark" ? "#101a1d" : "#f5f8f8");
       try {
         localStorage.setItem("oas-theme-v1", next);
       } catch (_) {}
@@ -714,6 +717,7 @@ async function boot() {
   initPreview();
   initScan();
   initCtrlCard();
+  initOverviewChrome({ setTab, renderRoles, saveDigestOpen });
   initRolesPane();
   initActivityPane();
   initTabsAndGestures();

@@ -823,3 +823,623 @@
   .rv-nx-edit:hover { border-color: var(--accent); color: var(--accent-ink); }
   .rv-row-now:hover { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
 }
+
+/* =========================================================================
+ * Celadon-green roleview polish & responsive rhythm
+ * ========================================================================= */
+.rv-app {
+  max-width: 924px;
+  padding: 0 30px 60px;
+}
+
+.rv-header {
+  margin: 0;
+  padding: 0;
+  height: 72px;
+  gap: 15px;
+  isolation: isolate;
+  border: 0;
+  background: none;
+  backdrop-filter: none;
+}
+
+.rv-header::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 0 calc(50% - 50vw);
+  border-bottom: 1px solid var(--line);
+  background: var(--toolbar-glass);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+
+.rv-title {
+  font-size: 19px;
+}
+
+.rv-sub {
+  font-size: 13px;
+}
+
+.rv-back,
+.rv-icon-btn,
+.rv-only-btn,
+.rv-cat-chip,
+.rv-reauth-btn,
+.rv-more-btn,
+.rv-search-box input,
+.rv-row-now,
+.rv-run-now,
+.rv-quick-defer button {
+  min-height: 40px;
+  min-width: 40px;
+  font-size: 13px;
+}
+
+.rv-icon-btn,
+.rv-back,
+.rv-reauth-btn,
+.rv-more-btn {
+  background: var(--card);
+  box-shadow: inset 0 0 0 1px var(--line-strong);
+  border: 0;
+  color: var(--ink2);
+}
+
+/* Optical alignment for back button (chevron left, text right) */
+.rv-back {
+  padding: 0 12px 0 8px;
+}
+
+.rv-hero,
+.rv-sched-card {
+  margin-top: 24px;
+}
+
+.rv-hero-top {
+  padding: 18px 24px;
+}
+
+.rv-hero-foot {
+  min-height: 59px;
+  padding: 6px 24px;
+}
+
+.rv-hero-zone,
+.rv-hero-st,
+.rv-sum-stat {
+  font-size: 14px;
+}
+
+.rv-hero-st {
+  gap: 8px;
+}
+
+.rv-tools {
+  margin-top: 20px;
+  gap: 12px;
+}
+
+.rv-cats {
+  padding: 14px 0 5px;
+  gap: 6px;
+}
+
+.rv-cat-chip {
+  font-size: 14px;
+}
+
+.rv-cat-chip.on {
+  color: var(--accent-ink);
+}
+
+.rv-sec-hd {
+  font-size: 15px;
+  padding: 8px 3px 10px;
+}
+
+.rv-sec-hd .cnt {
+  font-size: 13px;
+}
+
+.rv-task-row {
+  min-height: 78px;
+  padding-inline: 8px;
+}
+
+.rv-task-main {
+  padding-block: 14px;
+  gap: 5px;
+}
+
+.rv-task-row .rv-t-bar {
+  width: 3px;
+  top: 24px;
+  bottom: 24px;
+  border-radius: 6px;
+}
+
+.rv-t-name {
+  font-size: 15px;
+}
+
+.rv-t-sub,
+.rv-t-rule {
+  font-size: 13px;
+}
+
+.rv-t-sub.on {
+  color: var(--accent-ink);
+}
+
+#roleview .card {
+  border: 0;
+  border-radius: 16px;
+}
+
+#roleview .rv-sched-card.is-on::before {
+  display: none;
+}
+
+.rv-sched-top,
+.rv-sched-next,
+.rv-quick-defer,
+.rv-sched-quiet {
+  padding-inline: 20px;
+}
+
+@media (max-width: 920px) {
+  .rv-header {
+    height: 62px;
+  }
+  .rv-app {
+    padding: 0 23px 40px;
+  }
+}
+
+@media (max-width: 640px) {
+  #roleview {
+    background: var(--card);
+  }
+  .rv-app {
+    padding: 0 clamp(14px, 4.6vw, 22px) max(40px, env(safe-area-inset-bottom));
+  }
+  .rv-header {
+    gap: 9px;
+    height: 56px;
+  }
+  .rv-head-acts {
+    gap: 1px;
+  }
+  .rv-role-sw .switch,
+  .rv-task-row .switch,
+  .rv-arg-sw.switch {
+    width: 44px;
+    height: 44px;
+    min-height: 44px;
+  }
+  .rv-title {
+    font-size: 15px;
+    font-weight: 600;
+  }
+  .rv-sub {
+    font-size: 11.5px;
+    color: var(--ink3);
+    margin-top: 2px;
+  }
+  .rv-icon-btn,
+  .rv-back,
+  .rv-reauth-btn,
+  .rv-more-btn,
+  .rv-next-pill,
+  .rv-row-now,
+  .rv-copy-btn,
+  .rv-sched-quiet .sq-btn {
+    border: 0;
+    box-shadow: none;
+    background: none;
+    min-height: 40px;
+    min-width: 40px;
+    padding: 0 5px;
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--accent-ink);
+  }
+  .rv-icon-btn svg {
+    width: 16px;
+    height: 16px;
+  }
+  .rv-back {
+    padding-left: 0;
+  }
+  .rv-more-btn {
+    color: var(--ink2);
+  }
+  #roleview .card {
+    border-radius: 12px;
+    box-shadow: none;
+    border: 1px solid var(--line);
+  }
+  #rvCatalog .card {
+    border: 0;
+    border-radius: 0;
+  }
+  .rv-hero {
+    margin-top: 4px;
+  }
+  .rv-hero-zone,
+  .rv-hero.is-live::before {
+    display: none;
+  }
+  .rv-hero-top,
+  .rv-hero-foot {
+    padding: 2px 0;
+    gap: 6px;
+  }
+  .rv-hero-top {
+    flex-wrap: wrap;
+  }
+  .rv-hero-id {
+    flex-basis: 96px;
+  }
+  .rv-hero-acts {
+    gap: 2px;
+  }
+  .rv-hero .rv-hero-st {
+    border: 0;
+    background: none;
+    padding: 0;
+    font-weight: 500;
+    margin: 0;
+    font-size: 13px;
+  }
+  .rv-hero-foot {
+    min-height: 44px;
+    flex-wrap: nowrap;
+    border-top: 0;
+    border-bottom: 1px solid var(--line);
+    border-radius: 0;
+    background: none;
+    padding-bottom: 6px;
+  }
+  .rv-sum-stat,
+  .rv-sum-stat strong,
+  .rv-next-pill,
+  .rv-next-pill .nx-t {
+    font-size: 12px;
+    font-weight: 500;
+  }
+  .rv-hero-foot .sp {
+    flex: 1;
+  }
+  .rv-hero-foot .q-ref-btn {
+    flex: none;
+  }
+  .rv-sum-sep {
+    margin: 0 3px;
+  }
+  .rv-tools {
+    margin-top: 15px;
+    gap: 12px;
+  }
+  .rv-only-btn,
+  .rv-only-btn[aria-pressed="true"] {
+    background: none;
+    box-shadow: none;
+    border: 0;
+    padding: 0 3px;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--ink2);
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .rv-only-btn[aria-pressed="true"] {
+    color: var(--accent-ink);
+  }
+  .rv-only-btn::before {
+    content: "";
+    display: grid;
+    place-items: center;
+    width: 12px;
+    height: 12px;
+    border-radius: 4px;
+    border: 1px solid var(--ink3);
+    color: var(--accent-fg);
+    font-size: 11px;
+    line-height: 1;
+  }
+  .rv-only-btn[aria-pressed="true"]::before {
+    content: "✓";
+    border-color: var(--accent);
+    background: var(--accent);
+  }
+  .rv-search-box input {
+    border-color: transparent;
+    box-shadow: none;
+    background: var(--subrail);
+    border-radius: 9px;
+    font-size: 13px;
+  }
+  .rv-search-box input:focus {
+    border-color: var(--accent-ring);
+  }
+  .rv-search-clr {
+    width: 40px;
+    height: 40px;
+    right: 0;
+  }
+  .rv-cats {
+    padding: 8px 0 0;
+    gap: 3px;
+  }
+  .rv-cat-chip {
+    min-width: 40px;
+    min-height: 40px;
+    font-size: 12px;
+    font-weight: 400;
+    justify-content: center;
+    padding: 0 8px;
+    position: relative;
+    isolation: isolate;
+  }
+  .rv-cat-chip.on {
+    background: none;
+    font-weight: 500;
+  }
+  .rv-cat-chip.on::before {
+    content: "";
+    position: absolute;
+    inset: 5px 0;
+    background: var(--accent-soft);
+    border-radius: 7px;
+    z-index: -1;
+  }
+  .rv-sec {
+    margin-top: 15px;
+  }
+  .rv-sec-hd {
+    font-size: 12.5px;
+    color: var(--ink2);
+    padding: 4px 0 8px;
+    font-weight: 600;
+    border-bottom: 1px solid var(--line);
+  }
+  .rv-sec-hd .cnt {
+    font-weight: 400;
+    font-size: 12px;
+  }
+  .rv-task-row {
+    padding: 0;
+    min-height: 66px;
+  }
+  .rv-t-bar,
+  .rv-t-chev,
+  .rv-command,
+  .rv-task-row.off .rv-t-sub:has(+ .rv-t-rule) {
+    display: none;
+  }
+  .rv-task-main {
+    flex-flow: row wrap;
+    align-items: baseline;
+    gap: 4px 12px;
+    padding: 11px 5px 11px 0;
+  }
+  .rv-t-top {
+    max-width: 100%;
+  }
+  .rv-t-name,
+  .rv-task-row.off .rv-t-name {
+    font-weight: 500;
+    font-size: 14px;
+  }
+  .rv-t-sub,
+  .rv-t-rule {
+    font-size: 12px;
+  }
+  .rv-task-row .rv-t-sub.on {
+    color: var(--ink2);
+  }
+  .rv-t-rule {
+    flex-basis: 100%;
+    margin-top: 0;
+    line-height: 1.5;
+  }
+  .rv-row-now {
+    font-size: 12px;
+    padding: 0 6px;
+    margin-right: 6px;
+  }
+  .rv-row-now:active,
+  .rv-reauth-btn:active {
+    background: var(--accent-soft);
+  }
+  .rv-task-row .switch-zone {
+    padding: 0;
+  }
+  .rv-sched-card {
+    margin-top: 14px;
+  }
+  .rv-sched-top,
+  .rv-sched-next,
+  .rv-quick-defer,
+  .rv-sched-quiet,
+  .rv-copy-card,
+  .rv-field {
+    padding: 9px 13px;
+    gap: 9px;
+  }
+  .rv-sched-info .st-lbl,
+  .rv-field-lbl,
+  .rv-copy-title {
+    font-size: 13.5px;
+    font-weight: 500;
+  }
+  .rv-sched-info .st-sub {
+    color: var(--ink3);
+    margin-top: 4px;
+  }
+  .rv-sched-next {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-rows: auto auto;
+    align-items: center;
+    gap: 0 10px;
+    background: none;
+    padding-top: 13px;
+    padding-bottom: 5px;
+    border-top: 0;
+  }
+  .rv-sched-next .nx-k {
+    grid-row: 1;
+    grid-column: 1;
+  }
+  .rv-sched-next .nx-rel,
+  .rv-sched-next .nx-rel.due {
+    grid-column: 2;
+    grid-row: 1;
+    justify-self: start;
+    min-width: 0;
+    border: 0;
+    padding: 0;
+    font-size: 12px;
+    line-height: 1.5;
+    font-weight: 400;
+    background: none;
+  }
+  .rv-sched-next .sp {
+    display: none;
+  }
+  .rv-nx-edit {
+    grid-column: 1 / 3;
+    grid-row: 2;
+    justify-self: start;
+    padding: 0;
+    min-height: 40px;
+    font-size: 14px;
+    font-weight: 500;
+    border: 0;
+    color: var(--ink);
+  }
+  .rv-nx-edit::after {
+    content: "";
+    width: 6px;
+    height: 6px;
+    border-right: 1.5px solid var(--ink3);
+    border-bottom: 1.5px solid var(--ink3);
+    transform: rotate(45deg);
+    margin: -4px 0 0 5px;
+  }
+  .rv-run-now {
+    grid-column: 3;
+    grid-row: 1 / 3;
+    min-height: 40px;
+    padding: 0 13px;
+    border-radius: 9px;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--accent-ink);
+    background: var(--accent-soft);
+  }
+  .rv-quick-defer,
+  .rv-sched-quiet {
+    padding-block: 4px;
+    gap: 6px;
+  }
+  .rv-quick-defer {
+    background: none;
+    justify-content: space-between;
+  }
+  .rv-defer-chip {
+    font-weight: 500;
+    padding: 0 6px;
+    font-size: 12px;
+    justify-content: center;
+    background: none;
+    color: var(--accent-ink);
+  }
+  .rv-quick-lbl {
+    font-size: 12px;
+  }
+  .rv-sched-tog {
+    font-weight: 400;
+    min-height: 44px;
+  }
+  .rv-group-hd,
+  .rv-group-title {
+    font-size: 13px;
+    font-weight: 500;
+  }
+  .rv-group-hd {
+    padding: 10px 13px;
+  }
+  .rv-copy-sub {
+    font-size: 12px;
+    line-height: 1.55;
+  }
+  .rv-copy-btn {
+    font-size: 12px;
+  }
+  .rv-quiet-strip,
+  .rv-role-btn,
+  .rv-sched-quiet .sq-btn,
+  .rv-input,
+  .rv-select,
+  .rv-step-btn {
+    min-height: 40px;
+  }
+  .rv-input,
+  .rv-select,
+  .rv-textarea {
+    font-size: 13px;
+  }
+  .rv-hero-foot .q-ref-btn,
+  .rv-hero-acts .rv-more-btn {
+    justify-content: flex-end;
+    padding-right: 5px;
+  }
+}
+
+@media (max-width: 374px) {
+  .rv-header {
+    gap: 5px;
+  }
+  .rv-sched-next .nx-rel {
+    font-size: 11.5px;
+  }
+  .rv-sched-next {
+    gap: 0 6px;
+  }
+  .rv-run-now {
+    padding-inline: 8px;
+  }
+  .rv-sum-sep {
+    margin: 0;
+  }
+  .rv-hero-foot {
+    gap: 4px;
+  }
+  .rv-hero-foot .q-ref-btn span {
+    display: none;
+  }
+  .rv-hero-foot .q-ref-btn {
+    min-width: 40px;
+  }
+  .rv-cat-chip {
+    padding-inline: 5px;
+  }
+  .rv-task-row .switch-zone {
+    padding-inline: 0;
+  }
+  .rv-quick-defer {
+    gap: 3px;
+  }
+  .rv-quick-defer button {
+    padding-inline: 4px;
+  }
+  .rv-sched-quiet {
+    gap: 4px;
+  }
+}
