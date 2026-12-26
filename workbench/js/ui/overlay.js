@@ -1,7 +1,7 @@
 import { $, $all } from "./dom.js";
 
-const SHEET_IDS = ["checkSheet", "reauthSheet", "copySheet", "quietSheet", "renameModal", "logSheet"];
-const ALL_IDS = [...SHEET_IDS, "shotFull"];
+const FULLSCREEN_IDS = new Set(["shotFull"]);
+const registeredIds = new Set(["shotFull"]);
 
 const closeTimers = new Map();
 const openSet = new Set();
@@ -30,16 +30,21 @@ function setBackgroundInert(inert) {
   document.body.classList.toggle("scroll-locked", !!inert);
 }
 
-export function hasOpenSheet(includeShot = false) {
-  for (const id of SHEET_IDS) {
-    if (openSet.has(id)) return true;
+function isFullscreenOverlay(id) {
+  const h = handlers.get(id);
+  if (h && typeof h.isFullscreen === "boolean") return h.isFullscreen;
+  return FULLSCREEN_IDS.has(id);
+}
+
+export function hasOpenSheet(includeFullscreen = false) {
+  for (const id of openSet) {
+    if (!includeFullscreen && isFullscreenOverlay(id)) continue;
+    return true;
+  }
+  for (const id of registeredIds) {
+    if (!includeFullscreen && isFullscreenOverlay(id)) continue;
     const el = $(id);
     if (el && el.classList.contains("show")) return true;
-  }
-  if (includeShot) {
-    if (openSet.has("shotFull")) return true;
-    const sf = $("shotFull");
-    if (sf && sf.classList.contains("show")) return true;
   }
   return false;
 }
@@ -56,12 +61,16 @@ export function updateOverlay() {
 }
 
 export function registerOverlay(id, opts = {}) {
+  if (!id) return;
+  registeredIds.add(id);
+  if (opts.isFullscreen) FULLSCREEN_IDS.add(id);
   handlers.set(id, opts);
 }
 
 export function openOverlay(id, opts = {}) {
   const el = $(id);
   if (!el) return;
+  registeredIds.add(id);
 
   const pendingTimer = closeTimers.get(id);
   if (pendingTimer) {
@@ -178,10 +187,11 @@ export function closeTopOverlay() {
     closeOverlay(topId);
     return true;
   }
-  for (let i = ALL_IDS.length - 1; i >= 0; i--) {
-    const el = $(ALL_IDS[i]);
+  const all = Array.from(registeredIds);
+  for (let i = all.length - 1; i >= 0; i--) {
+    const el = $(all[i]);
     if (el && el.classList.contains("show")) {
-      closeOverlay(ALL_IDS[i]);
+      closeOverlay(all[i]);
       return true;
     }
   }
@@ -189,7 +199,7 @@ export function closeTopOverlay() {
 }
 
 export function closeAllOverlays() {
-  const ids = Array.from(new Set([...openStack, ...ALL_IDS]));
+  const ids = Array.from(new Set([...openStack, ...registeredIds]));
   for (let i = ids.length - 1; i >= 0; i--) {
     const id = ids[i];
     const el = $(id);

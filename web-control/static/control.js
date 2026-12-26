@@ -444,6 +444,19 @@ function closeTextSheet() {
 
 $('#cancelText').addEventListener('click', closeTextSheet);
 $('#textBackdrop').addEventListener('click', closeTextSheet);
+
+window.__opsHandleBack = function () {
+  const wrap = $('#textWrap');
+  if (wrap && wrap.classList.contains('open')) {
+    closeTextSheet();
+    return true;
+  }
+  if (document.fullscreenElement) {
+    document.exitFullscreen().catch(() => {});
+    return true;
+  }
+  return false;
+};
 $('#showText').addEventListener('change', (e) => {
   $('#inputText').type = e.target.checked ? 'text' : 'password';
 });

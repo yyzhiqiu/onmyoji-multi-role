@@ -1,7 +1,8 @@
+import { resolveWorkbenchBackAction } from "./core/back-nav.js";
 import { hasNotice } from "./core/selectors.js";
 import { closeFilterMenu, initActivityPane, renderActivity } from "./features/activity-pane.js";
 import { configureCtrlCard, initCtrlCard, renderCtrlCard, renderHeartbeat } from "./features/ctrl-card.js";
-import { initPreview, openPreviewAndScroll } from "./features/preview.js";
+import { initPreview, openPreviewAndScroll, setPreviewOpen } from "./features/preview.js";
 import { renderQueue } from "./features/queue-pane.js";
 import {
   closeRoleView,
@@ -23,6 +24,7 @@ import {
   moveRoleByDelta,
   renderRoles,
   restoreRole,
+  setManaging,
   toggleSchedule,
 } from "./features/roles-pane.js";
 import { initScan, stopScanUi, syncScanFromText } from "./features/scan.js";
@@ -460,7 +462,92 @@ function closeToolsMenu(restoreFocus = false) {
   if (wasOpen && restoreFocus) b.focus();
 }
 
+function hasOpenMenu() {
+  return !!(
+    ($("toolsMenu") && $("toolsMenu").classList.contains("show")) ||
+    ($("rvMoreMenu") && $("rvMoreMenu").classList.contains("show")) ||
+    ($("rvRoleMenu") && $("rvRoleMenu").classList.contains("show")) ||
+    ($("filterMenu") && $("filterMenu").classList.contains("show"))
+  );
+}
+
+function closeOpenMenu(restoreFocus = false) {
+  if ($("toolsMenu") && $("toolsMenu").classList.contains("show")) {
+    closeToolsMenu(restoreFocus);
+    return true;
+  }
+  if ($("rvMoreMenu") && $("rvMoreMenu").classList.contains("show")) {
+    closeRvMoreMenu(restoreFocus);
+    return true;
+  }
+  if ($("rvRoleMenu") && $("rvRoleMenu").classList.contains("show")) {
+    closeRvRoleMenu(restoreFocus);
+    return true;
+  }
+  if ($("filterMenu") && $("filterMenu").classList.contains("show")) {
+    closeFilterMenu(restoreFocus);
+    return true;
+  }
+  return false;
+}
+
+function handleWorkbenchBack(trigger = "back") {
+  const rv = $("roleview");
+  const inRoleView = !!(rv && !rv.hidden);
+  const catalog = $("rvCatalog");
+  const action = resolveWorkbenchBackAction({
+    hasOverlay: hasOpenSheet(true),
+    hasOpenMenu: hasOpenMenu(),
+    inRoleView,
+    hasTask: Boolean(rvState.task),
+    hasCatalogSearch: Boolean(catalog && !catalog.hidden && rvState.search),
+    isManaging: Boolean(state.managing),
+    isPreviewOpen: Boolean(state.previewOpen),
+    trigger,
+  });
+  switch (action) {
+    case "close_overlay":
+      return closeTopOverlay();
+    case "close_menu":
+      return closeOpenMenu(trigger === "escape");
+    case "clear_search":
+      rvState.search = "";
+      if ($("rvSearch")) {
+        $("rvSearch").value = "";
+        $("rvSearch").blur();
+      }
+      renderRvCatalog();
+      return true;
+    case "close_task":
+      closeTaskDetail();
+      return true;
+    case "close_role":
+      closeRoleView();
+      return true;
+    case "exit_managing":
+      setManaging(false);
+      return true;
+    case "close_preview": {
+      const slot = $("previewSlot");
+      const frame = slot && slot.querySelector("iframe");
+      if (frame && frame.contentWindow) {
+        try {
+          if (typeof frame.contentWindow.__opsHandleBack === "function" && frame.contentWindow.__opsHandleBack()) {
+            return true;
+          }
+        } catch (_) {}
+      }
+      setPreviewOpen(false);
+      return true;
+    }
+    default:
+      return false;
+  }
+}
+
 function bindGlobalKeyboardAndToolbar() {
+  window.__opsHandleBack = () => handleWorkbenchBack("back");
+
   document.addEventListener("keydown", (e) => {
     const tag = (e.target && e.target.tagName) || "";
     const inEdit =
@@ -471,24 +558,7 @@ function bindGlobalKeyboardAndToolbar() {
     const modalOpen = hasOpenSheet(true);
 
     if (e.key === "Escape") {
-      if (closeTopOverlay()) return;
-      if ($("toolsMenu") && $("toolsMenu").classList.contains("show")) {
-        closeToolsMenu(true);
-      } else if ($("rvMoreMenu") && $("rvMoreMenu").classList.contains("show")) {
-        closeRvMoreMenu(true);
-      } else if ($("rvRoleMenu").classList.contains("show")) {
-        closeRvRoleMenu(true);
-      } else if ($("filterMenu").classList.contains("show")) {
-        closeFilterMenu(true);
-      } else if (!$("roleview").hidden && !$("rvCatalog").hidden && rvState.search) {
-        rvState.search = "";
-        $("rvSearch").value = "";
-        renderRvCatalog();
-        $("rvSearch").blur();
-      } else if (!$("roleview").hidden) {
-        if (rvState.task) closeTaskDetail();
-        else closeRoleView();
-      }
+      handleWorkbenchBack("escape");
       return;
     }
 
@@ -598,7 +668,9 @@ function bindGlobalKeyboardAndToolbar() {
     });
   }
 
-  window.addEventListener("popstate", () => {
+  window.addEventListener("popstate", (ev) => {
+    rvState.historyDepth =
+      ev && ev.state && typeof ev.state.depth === "number" ? Math.max(0, ev.state.depth) : 0;
     // Bug #7 fix: close ALL overlays including quietSheet & shotFull on popstate!
     closeAllOverlays();
     closeToolsMenu();

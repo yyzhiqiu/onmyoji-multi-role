@@ -330,6 +330,7 @@ export function initCheckSheet() {
       sheetCtx.busy = false;
     },
   });
+  registerOverlay("shotFull", { isFullscreen: true });
 
   $("checkSheet").addEventListener("click", (e) => {
     const si = e.target.closest("[data-sheet-idx]");

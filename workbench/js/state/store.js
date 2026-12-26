@@ -68,7 +68,16 @@ export const rvState = {
   taskSeq: 0,
   taskDirtySeq: 0,
   matchedTasks: [],
+  historyDepth: 0,
 };
+
+export function isInPortal() {
+  try {
+    return window.self !== window.top;
+  } catch (_) {
+    return true;
+  }
+}
 
 export const pendingSwitches = Object.create(null);
 export const dirtyPanes = { roles: false, queue: false, act: false };

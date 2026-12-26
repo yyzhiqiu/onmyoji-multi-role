@@ -1,3 +1,4 @@
+import { isEdgeBackGestureStart } from "../core/back-nav.js";
 import { hm } from "../core/format.js";
 import { loadBoard, refreshAll, renderPaneIfDirty } from "../services/poller.js";
 import { TABS, data, runtime, state } from "../state/store.js";
@@ -184,7 +185,13 @@ function initSwipeCarousel() {
         mode = "";
         return;
       }
-      sx = e.touches[0].clientX;
+      const touchX = e.touches[0].clientX;
+      const viewW = window.innerWidth || document.documentElement.clientWidth || 0;
+      if (isEdgeBackGestureStart(touchX, viewW)) {
+        mode = "";
+        return;
+      }
+      sx = touchX;
       sy = e.touches[0].clientY;
       dx = 0;
       dy = 0;

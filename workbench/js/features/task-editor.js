@@ -1,3 +1,4 @@
+import { planHistoryStep } from "../core/back-nav.js";
 import { esc, shanghaiDeferTarget, shanghaiNow } from "../core/format.js";
 import {
   FISH_ARGS,
@@ -12,6 +13,7 @@ import { validateRvInput } from "../core/validators.js";
 import {
   api,
   bumpTaskDirtySeq,
+  isInPortal,
   rvEnumLabel,
   rvFieldCache,
   rvHelpText,
@@ -389,11 +391,19 @@ export async function openTaskDetail(task, opts = {}) {
     rvState.foldOpen = Object.create(null);
   }
   if (!opts.skipPush) {
-    history.pushState(
-      { pid: rvState.pid, task },
-      "",
-      `?role=${encodeURIComponent(rvState.pid)}&task=${encodeURIComponent(task)}`,
-    );
+    const step = planHistoryStep({
+      inPortal: isInPortal(),
+      historyDepth: rvState.historyDepth,
+      action: "push",
+    });
+    rvState.historyDepth = step.nextDepth;
+    if (step.op === "push") {
+      history.pushState(
+        { pid: rvState.pid, task, depth: step.nextDepth },
+        "",
+        `?role=${encodeURIComponent(rvState.pid)}&task=${encodeURIComponent(task)}`,
+      );
+    }
   }
   if (!opts.silent) {
     window.scrollTo(0, 0);
@@ -434,22 +444,35 @@ export async function openTaskDetail(task, opts = {}) {
 }
 
 export function closeTaskDetail(opts = {}) {
-  if (!opts.force && !confirmLeaveDirtyTask()) return;
+  if (!opts.force && !confirmLeaveDirtyTask()) return false;
+  if (!opts.skipPush && rvState.pid) {
+    const step = planHistoryStep({
+      inPortal: isInPortal(),
+      historyDepth: rvState.historyDepth,
+      action: "back",
+    });
+    if (step.op === "back") {
+      history.back();
+      return true;
+    }
+    rvState.historyDepth = step.nextDepth;
+    if (step.op === "replace") {
+      history.replaceState(
+        { pid: rvState.pid, task: null, depth: 0 },
+        "",
+        `?role=${encodeURIComponent(rvState.pid)}`,
+      );
+    }
+  }
   rvState.task = null;
   rvState.taskArgs = null;
   rvState.loadingTask = false;
   rvState.groupOrder = null;
   rvState.groupOpen = Object.create(null);
   rvState.foldOpen = Object.create(null);
-  if (!opts.skipPush && rvState.pid) {
-    history.pushState(
-      { pid: rvState.pid, task: null },
-      "",
-      `?role=${encodeURIComponent(rvState.pid)}`,
-    );
-  }
   renderRvCatalog("back");
   requestAnimationFrame(() => window.scrollTo(0, rvState.catalogScrollY || 0));
+  return true;
 }
 
 export function commitRvInput(fieldEl, ctrl) {

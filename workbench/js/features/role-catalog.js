@@ -1,3 +1,4 @@
+import { planHistoryStep } from "../core/back-nav.js";
 import {
   cssEscape,
   esc,
@@ -20,6 +21,7 @@ import { refreshAll, stopBoardPolling } from "../services/poller.js";
 import {
   api,
   data,
+  isInPortal,
   pendingSwitches,
   roleById,
   rvFieldCache,
@@ -533,10 +535,18 @@ export async function openRoleView(pid, opts = {}) {
     rvState.moreCatsOpen = false;
   }
   if (opts.push) {
-    const url =
-      `?role=${encodeURIComponent(pid)}` +
-      (rvState.task ? `&task=${encodeURIComponent(rvState.task)}` : "");
-    history.pushState({ pid, task: rvState.task }, "", url);
+    const step = planHistoryStep({
+      inPortal: isInPortal(),
+      historyDepth: rvState.historyDepth,
+      action: "push",
+    });
+    rvState.historyDepth = step.nextDepth;
+    if (step.op === "push") {
+      const url =
+        `?role=${encodeURIComponent(pid)}` +
+        (rvState.task ? `&task=${encodeURIComponent(rvState.task)}` : "");
+      history.pushState({ pid, task: rvState.task, depth: step.nextDepth }, "", url);
+    }
   }
 
   if (rvState.task) {
@@ -587,7 +597,22 @@ export async function openRoleView(pid, opts = {}) {
 }
 
 export async function closeRoleView(opts = {}) {
-  if (!opts.force && rvState.task && !callbacks.confirmLeaveDirtyTask()) return;
+  if (!opts.force && rvState.task && !callbacks.confirmLeaveDirtyTask()) return false;
+  if (!opts.skipPush) {
+    const step = planHistoryStep({
+      inPortal: isInPortal(),
+      historyDepth: rvState.historyDepth,
+      action: "back",
+    });
+    if (step.op === "back") {
+      history.back();
+      return true;
+    }
+    rvState.historyDepth = step.nextDepth;
+    if (step.op === "replace") {
+      history.replaceState({ pid: null, task: null, depth: 0 }, "", location.pathname);
+    }
+  }
   closeRvRoleMenu();
   // Bug #4 fix: always clear rvState.role when closing roleview!
   rvState.pid = null;
@@ -602,9 +627,6 @@ export async function closeRoleView(opts = {}) {
     const ch = c.querySelector(".role-chev");
     if (ch) ch.innerHTML = chevRightSvg(15);
   });
-  if (!opts.skipPush) {
-    history.pushState({ pid: null, task: null }, "", location.pathname);
-  }
   window.scrollTo(0, 0);
   if (!rvState.pickerBooted) {
     await callbacks.initPicker();
@@ -615,6 +637,7 @@ export async function closeRoleView(opts = {}) {
     });
     refreshAll(false).catch(() => {});
   }
+  return true;
 }
 
 export function closeRvMoreMenu(restoreFocus = false) {
