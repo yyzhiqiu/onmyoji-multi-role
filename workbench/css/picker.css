@@ -3269,15 +3269,15 @@ body.managing .role .row {
   }
   /* Compact embedded toolbar when hosted inside the ops-portal Android App shell */
   html.in-portal .toolbar {
-    height: 40px;
+    height: 48px;
   }
   html.in-portal .toolbar .brand-mark {
     display: none;
   }
   html.in-portal .toolbar .ttl {
-    font-size: 14px;
+    font-size: 15px;
     font-weight: 600;
-    color: var(--ink2);
+    color: var(--ink);
   }
   .aux-panels .ctrl-alert {
     border-radius: 10px;
@@ -3362,12 +3362,11 @@ body.managing .role .row {
   }
   #ctrlMid,
   #ctrlMidIn {
-    min-height: 108px;
+    min-height: 132px;
   }
   #ctrlMid::before {
     background-size: auto 100%;
     background-position: right -13px bottom;
-    opacity: .86;
     mask-image: linear-gradient(to bottom, transparent, #000 28%, #000 70%, transparent);
     -webkit-mask-image: linear-gradient(to bottom, transparent, #000 28%, #000 70%, transparent);
   }
@@ -3376,9 +3375,9 @@ body.managing .role .row {
   }
   .hero,
   .hero.track-run {
-    min-height: 108px;
-    gap: 6px;
-    padding: 12px var(--pad) 14px;
+    min-height: 132px;
+    gap: 8px;
+    padding: 18px var(--pad) 16px;
     align-items: flex-start;
   }
   .hero {
@@ -3482,33 +3481,35 @@ body.managing .role .row {
   .daily-progress {
     display: flex;
     width: 100%;
-    min-height: 40px;
+    min-height: 42px;
     align-items: center;
     gap: 12px;
     text-align: left;
-    padding: 0;
+    padding: 0 14px;
+    margin: 2px 0 12px;
+    border-radius: 10px;
+    background: var(--subrail);
     color: var(--ink2);
-    font-size: 12px;
+    font-size: 12.5px;
     white-space: nowrap;
-    border-top: 1px solid var(--line);
-    border-bottom: 1px solid var(--line);
+    border: 0;
   }
   .daily-progress[aria-expanded="true"] {
-    border-bottom-color: transparent;
+    margin-bottom: 6px;
   }
   .daily-progress progress {
     flex: 1;
     min-width: 24px;
     width: 0;
-    height: 3px;
+    height: 4px;
     appearance: none;
     border: 0;
-    background: var(--track-idle);
+    background: var(--line-strong);
     border-radius: 6px;
     overflow: hidden;
   }
   .daily-progress progress::-webkit-progress-bar {
-    background: var(--track-idle);
+    background: var(--line-strong);
   }
   .daily-progress progress::-webkit-progress-value {
     background: var(--meter);
@@ -3536,7 +3537,7 @@ body.managing .role .row {
     transform: rotate(-90deg);
   }
   .daily-progress:active {
-    background: var(--subrail);
+    background: var(--accent-soft);
   }
 
   .ctrl-stats-wrap {
@@ -3726,7 +3727,7 @@ body.managing .role .row {
   }
 
   .work-head {
-    height: 44px;
+    height: 48px;
     gap: 5px;
     padding: 0;
   }
@@ -3735,14 +3736,14 @@ body.managing .role .row {
     overflow: visible;
   }
   .picker-main .tabs {
-    gap: 21px;
+    gap: 22px;
     scroll-margin-top: 55px;
   }
   .tabs button,
   .tabs button.on {
-    min-height: 44px;
+    min-height: 48px;
     min-width: 40px;
-    font-size: 14px;
+    font-size: 14.5px;
     gap: 5px;
     justify-content: flex-start;
   }
@@ -3794,20 +3795,20 @@ body.managing .role .row {
     display: none;
   }
   .role .row {
-    min-height: 64px;
+    min-height: 76px;
     padding: 0;
   }
   .role + .role::before {
-    left: 44px;
+    left: 49px;
     right: 0;
   }
   .role-body {
-    padding: 8px 10px 8px 0;
+    padding: 12px 12px 12px 0;
   }
   .role-main {
-    grid-template-columns: minmax(0, 1fr) minmax(70px, 32%);
-    gap: 8px;
-    min-height: 48px;
+    grid-template-columns: minmax(0, 1fr) minmax(74px, 32%);
+    gap: 10px;
+    min-height: 52px;
   }
   .role-body.with-action {
     grid-template-columns: minmax(0, 1fr) minmax(82px, 35%);
@@ -3843,15 +3844,15 @@ body.managing .role .row {
     padding-right: 6px;
   }
   .role-main .nm-txt {
-    font-size: 14px;
+    font-size: 15px;
     font-weight: 500;
     color: var(--ink);
   }
   .identity {
-    gap: 12px;
+    gap: 13px;
   }
   .identity-copy {
-    gap: 3px;
+    gap: 5px;
   }
   body:not(.managing) .role-main .meta {
     display: none;
@@ -3859,34 +3860,38 @@ body.managing .role .row {
   body:not(.managing) .role-zone {
     display: block;
     min-width: 0;
-    font-size: 12px;
+    font-size: 12.5px;
     color: var(--ink3);
     overflow: hidden;
     white-space: nowrap;
     text-overflow: ellipsis;
   }
-  .meta {
+  .role-quiet-inline {
     font-size: 12px;
+    opacity: .76;
+  }
+  .meta {
+    font-size: 12.5px;
   }
   .crest {
-    width: 32px;
-    height: 32px;
+    width: 36px;
+    height: 36px;
   }
   .plan {
     grid-template-columns: 1fr;
-    gap: 3px;
+    gap: 5px;
     justify-items: end;
     margin-right: 6px;
   }
   .plan-name {
-    font-size: 12px;
+    font-size: 12.5px;
     font-weight: 400;
     color: var(--ink3);
     max-width: 100%;
   }
   .plan-time {
     grid-row: 1;
-    font-size: 14px;
+    font-size: 15px;
     font-weight: 500;
     gap: 4px;
     white-space: normal;
@@ -3896,22 +3901,22 @@ body.managing .role .row {
   .plan-time svg {
     display: none;
   }
-  /* Visual compact switch with preserved 44x44 touch target */
+  /* Balanced switch with preserved 44x44 touch target */
   .role .switch {
     width: 44px;
     height: 44px;
     min-height: 44px;
   }
   .switch .pill {
-    width: 31px;
-    height: 18px;
+    width: 34px;
+    height: 20px;
   }
   .switch .pill::after {
-    width: 14px;
-    height: 14px;
+    width: 16px;
+    height: 16px;
   }
   .switch[aria-checked="true"] .pill::after {
-    transform: translateX(13px);
+    transform: translateX(14px);
   }
   .role-meta-pills {
     padding-left: 0;
@@ -4288,14 +4293,14 @@ body.managing .role .row {
   }
   .hero,
   .hero.track-run {
-    padding-block: 12px;
-    gap: 6px;
+    padding-block: 16px;
+    gap: 7px;
   }
   #ctrlMid,
   #ctrlMidIn,
   .hero,
   .hero.track-run {
-    min-height: 102px;
+    min-height: 118px;
   }
   .role-main .nm-txt,
   .plan-time {
