@@ -64,7 +64,8 @@ class ScriptTask(GameUi, GeneralBattle, SwitchSoul, SecretAssets):
         # 开始
         logger.info('Start secret zone')
         first_battle = True
-        while 1:
+        run_deadline = time.monotonic() + 1800
+        while time.monotonic() < run_deadline:
             self.screenshot()
             if not success:
                 logger.warning('Secret zone failed to enter, skip')
@@ -96,7 +97,7 @@ class ScriptTask(GameUi, GeneralBattle, SwitchSoul, SecretAssets):
                     buff.append(BuffClass.GOLD_50)
                 if con.secret_gold_100:
                     buff.append(BuffClass.GOLD_100)
-                if buff is []:
+                if not buff:
                     buff = None
                 self.click_battle()
                 success = self.run_general_battle(self.battle_config, buff=buff)
@@ -108,16 +109,22 @@ class ScriptTask(GameUi, GeneralBattle, SwitchSoul, SecretAssets):
                     buff.append(BuffClass.GOLD_50_CLOSE)
                 if con.secret_gold_100:
                     buff.append(BuffClass.GOLD_100_CLOSE)
-                if buff is []:
+                if not buff:
                     buff = None
                 self.click_battle()
                 success = self.run_general_battle(self.battle_config, buff=buff)
                 continue
-            elif not first_battle and layer == 9 and con.layer_9:
+            elif not first_battle and layer == 9:
+                if not con.layer_9:
+                    logger.info('Secret zone layer 9 disabled, stop')
+                    break
                 self.click_battle()
                 success = self.run_general_battle(self.battle_config)
                 continue
-            elif not first_battle and layer == 10 and con.layer_10:
+            elif not first_battle and layer == 10:
+                if not con.layer_10:
+                    logger.info('Secret zone layer 10 disabled, stop')
+                    break
                 self.click_battle()
                 success = self.run_general_battle(self.battle_config)
                 break
@@ -127,8 +134,7 @@ class ScriptTask(GameUi, GeneralBattle, SwitchSoul, SecretAssets):
                 success = self.run_general_battle(self.battle_config)
                 continue
 
-        self.ui_click(self.I_UI_BACK_BLUE, self.I_UI_BACK_YELLOW)
-        self.ui_click(self.I_UI_BACK_YELLOW, self.I_CHECK_MAIN)
+        self.ui_click(self.I_UI_BACK_BLUE, self.I_UI_BACK_YELLOW, timeout=15)
         self.goto_page(page_main)
         if con.secret_gold_50 or con.secret_gold_100:
             self.open_buff()
@@ -246,7 +252,8 @@ class ScriptTask(GameUi, GeneralBattle, SwitchSoul, SecretAssets):
                 time.sleep(2)
 
     def click_battle(self):
-        while 1:
+        deadline = time.monotonic() + 30.0
+        while time.monotonic() < deadline:
             self.screenshot()
             if not self.appear(self.I_SE_FIRE):
                 break
@@ -259,7 +266,8 @@ class ScriptTask(GameUi, GeneralBattle, SwitchSoul, SecretAssets):
         self.device.click_record_clear()
         # 战斗过程 随机点击和滑动 防封
         logger.info("Start battle process")
-        while 1:
+        deadline = time.monotonic() + 900.0
+        while time.monotonic() < deadline:
             self.screenshot()
             if self.appear(self.I_SE_BATTLE_WIN):
                 logger.info('Win battle')
@@ -276,6 +284,8 @@ class ScriptTask(GameUi, GeneralBattle, SwitchSoul, SecretAssets):
                 logger.warning('False battle')
                 self.ui_click_until_disappear(self.I_FALSE)
                 return False
+        logger.warning('Secret battle_wait timeout (15min)')
+        return False
 
     def check_time(self) -> None:
         """

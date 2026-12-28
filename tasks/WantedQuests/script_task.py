@@ -275,10 +275,12 @@ class ScriptTask(WQExplore, SecretScriptTask, WantedQuestsAssets):
             match = re.match(r"^(.*?)[（(]?数量[：:]\s*(\d+)[)）]", info_wq_1)
             if not match:
                 return None
-            wq_destination = match.group(1)
+            wq_destination = match.group(1).strip()
             wq_number = int(match.group(2))
-            # 跳过高层秘闻
-            if wq_destination[-1] in layer_limit:
+            if not wq_destination:
+                return None
+            # 跳过高层秘闻及番外
+            if any(wq_destination.endswith(sfx) for sfx in layer_limit if sfx):
                 logger.warning('This secret layer is too high')
                 return None
             result[1] = wq_destination
@@ -328,7 +330,7 @@ class ScriptTask(WQExplore, SecretScriptTask, WantedQuestsAssets):
         # sort
         info_wq_list.sort(key=lambda x: x[0])
         filtered = list(filter(lambda x: (x[5] == '秘闻' or x[5] == '式神') and x[2] >= 3, info_wq_list))
-        if not filtered and len(filtered) != 0:
+        if filtered:
             info_wq_list = filtered
         best_type, destination, once_number, goto_button, func, _ = info_wq_list[0]
         do_number = 1 if once_number >= num_want else num_want // once_number + (1 if num_want % once_number > 0 else 0)

@@ -59,7 +59,7 @@ stub_mod("tasks.Utils", __path__=[])
 stub_mod("tasks.Utils.config_enum", ShikigamiClass=_ShikigamiClass)
 
 spec = importlib.util.spec_from_file_location(
-    "kekkai_under_test", "/app/OnmyojiAutoScript/tasks/KekkaiUtilize/script_task.py")
+    "kekkai_under_test", f"{OAS}/tasks/KekkaiUtilize/script_task.py")
 mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
 ScriptTask = mod.ScriptTask
@@ -89,8 +89,10 @@ def make_task(image=None):
 
 def load_shot(name):
     # 真机 device.image 是 RGB（adb.py 里 BGR2RGB），测试用图同样转 RGB。
-    return cv2.cvtColor(cv2.imread(f"{OAS}/matchtest/shots/{name}"),
-                        cv2.COLOR_BGR2RGB)
+    path = f"{OAS}/matchtest/shots/{name}"
+    if not os.path.isfile(path):
+        raise unittest.SkipTest(f"fixture shot not present: {path}")
+    return cv2.cvtColor(cv2.imread(path), cv2.COLOR_BGR2RGB)
 
 
 class MatchButtonTests(unittest.TestCase):
@@ -366,13 +368,16 @@ class FortuneSlipTests(unittest.TestCase):
         obj.appear_then_click = appear_then_click
 
     def test_close_retries_until_title(self):
-        # X 点了 2 次面板标题还没回，第 3 次才回：应点 3 次 X，返回 True。
+        # 前 2 次点 X 标题还没回，第 3 次兜底点左侧空白处 (80, 360) 回到标题：返回 True。
         obj = make_task()
         self._scripted_slip(obj, title_calls_true=3)
         self.assertTrue(obj._close_fortune_slip(timeout=15))
         fortune_clicks = [c for c in obj.device.clicks
                           if c[2] == "DC_FORTUNE_CLOSE"]
-        self.assertEqual(len(fortune_clicks), 3)
+        blank_clicks = [c for c in obj.device.clicks
+                        if (c[0], c[1]) == (80, 360)]
+        self.assertEqual(len(fortune_clicks), 2)
+        self.assertEqual(len(blank_clicks), 1)
 
     def test_close_returns_false_when_no_slip(self):
         # 运签面板始终没出现：返回 False，不点任何东西。
@@ -450,7 +455,7 @@ class BlankAreaSlipTests(unittest.TestCase):
                     fake_word("解签", 1.00, 899, 470),
                     fake_word("点击空白处关闭", 1.00, 641, 693)]
 
-        obj = make_task()
+        obj = make_task(_np.zeros((720, 1280, 3), dtype=_np.uint8))
         obj._wait_appear = lambda target, timeout=10: (
             False if target.name == "DC_FORTUNE_CLOSE" else True)
         obj.appear = lambda target: False
@@ -471,10 +476,12 @@ class BlankAreaSlipTests(unittest.TestCase):
 
     def test_close_blank_area_returns_false_when_panel_stays(self):
         # X 不出现，OCR 一直认到“点击空白处关闭”：点 3 次空白处仍在，返回 False。
+        import numpy as _np
+
         def words_fn():
             return [fake_word("点击空白处关闭", 1.00, 641, 693)]
 
-        obj = make_task()
+        obj = make_task(_np.zeros((720, 1280, 3), dtype=_np.uint8))
         obj._wait_appear = lambda target, timeout=10: False
         obj.appear = lambda target: False
         saved = self._install_fake_ocr(words_fn)

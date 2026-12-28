@@ -162,11 +162,13 @@
 }
 
 .sheet .grab {
-  width: 44px;
-  height: 5px;
-  border-radius: 4px;
+  width: 108px;
+  height: 29px;
+  padding: 12px 32px;
+  border-radius: 999px;
   background: var(--line-strong);
-  margin: 4px auto 12px;
+  background-clip: content-box;
+  margin: -6px auto 4px;
   cursor: grab;
   touch-action: none;
 }

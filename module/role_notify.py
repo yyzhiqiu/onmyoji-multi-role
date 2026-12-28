@@ -348,6 +348,8 @@ def save_notify_settings(
                 raise ValueError('SMTP 授权码/密码包含非法字符或过长')
         else:
             password = str(existing.get('password') or '').strip()
+        env_password = os.environ.get('OAS_NOTIFY_SMTP_PASSWORD', '').strip()
+        effective_password = password or ('' if clear_password else env_password)
 
         sender_name = str(payload.get('sender_name') or '').strip()
         if len(sender_name) > 64 or _has_ctl_chars(sender_name):
@@ -370,7 +372,7 @@ def save_notify_settings(
         role_overrides = normalize_role_overrides(payload.get('role_overrides'), strict=True)
 
         if enabled:
-            if not (smtp_host and username and password):
+            if not (smtp_host and username and effective_password):
                 raise ValueError('启用邮件告警前，请完整填写发件 SMTP 服务器、发件邮箱和授权码')
             has_any_recipient = bool(recipients) or any(
                 ov.get('mode') in ('override', 'append') and ov.get('recipients')

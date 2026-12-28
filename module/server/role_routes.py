@@ -35,7 +35,7 @@ _log = logging.getLogger('oas.role_routes')
 MAX_WS_CLIENTS = 16
 MAX_COPY_TARGETS = 64
 _ALLOWED_VALUE_TYPES = frozenset({
-    'integer', 'number', 'boolean', 'string', 'date_time', 'time_delta', 'time', 'enum',
+    'integer', 'number', 'boolean', 'string', 'multi_line', 'date_time', 'time_delta', 'time', 'enum',
 })
 _SENSITIVE_ARG_RE = re.compile(
     r'(notify_config|token|cookie|password|passwd|secret|api_?key|webhook)',

@@ -150,6 +150,24 @@ class ScriptTask(GameUi, GeneralBattle, GeneralInvite, SwitchSoul, HuntAssets):
         logger.info('Start battle')
         self.run_general_battle(self.config.hunt.kirin_battle_config)
         self.result_message = '麒麟挑战已完成'
+        # 打完麒麟会先回到战报或已挑战页，主动点返回退至町中，避免收尾再花 35-70s 兜底退出
+        exit_deadline = _time.monotonic() + 20.0
+        backed_once = False
+        while _time.monotonic() < exit_deadline:
+            self.screenshot()
+            if self.appear(self.I_KIRIN_END):
+                self.ui_click_until_disappear(self.I_UI_BACK_YELLOW)
+                break
+            if self.appear_then_click(self.I_UI_BACK_YELLOW, interval=3.0):
+                backed_once = True
+                continue
+            if backed_once:
+                sleep(1.2)
+                self.screenshot()
+                if not self.appear(self.I_UI_BACK_YELLOW) and not self.appear(self.I_KIRIN_END):
+                    break
+            else:
+                sleep(0.6)
 
     def netherworld(self):
         logger.hr('netherworld', 2)

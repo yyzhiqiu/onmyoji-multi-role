@@ -135,6 +135,7 @@ jobs:
             tests/test_room_and_hunt_fixes.py
             tests/test_server_security_and_logs.py
             tests/test_skip_switch.py
+            tests/test_task_safety_hardening.py
             tests/test_thousand_things.py
             tests/test_title_16plus_crop.py
             tests/test_utilize_rule.py

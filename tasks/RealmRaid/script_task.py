@@ -479,7 +479,8 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, RealmRaidAssets):
         retry_clean = 0
         while not self.appear(self.I_RR_PERSON):
             if retry_clean > 20:
-                logger.warning("Stuck too long, try force quit or random click")
+                logger.warning("RealmRaid fire: stuck clearing popups (>20 attempts), aborting click")
+                return False
             
             logger.info("Title not found! Checking for popups or rewards...")
             
@@ -490,6 +491,7 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, RealmRaidAssets):
                 self.device.click(x=530, y=460) 
                 time.sleep(1.5)
                 self.screenshot()
+                retry_clean += 1
                 continue
 
             # 点击屏幕正上方 (640, 50)，而不是右下角，避免误触"刷新"按钮
@@ -502,7 +504,8 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, RealmRaidAssets):
         click = self.partition[order - 1]
         
         # 进攻循环
-        while 1:
+        attack_deadline = time.monotonic() + 60.0
+        while time.monotonic() < attack_deadline:
             self.screenshot()
             
             # 双重保险：如果在进攻阶段又弹出了窗口，也把它关掉

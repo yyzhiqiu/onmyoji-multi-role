@@ -238,13 +238,20 @@ function initSheetGrabDismiss() {
   let dragState = null;
 
   document.addEventListener("pointerdown", (e) => {
-    const grab = e.target.closest(".sheet .grab");
-    if (!grab) return;
-    const sheet = grab.closest(".sheet");
+    let handle = e.target.closest(".sheet .grab");
+    if (!handle) {
+      const head = e.target.closest(".sheet .sheet-head");
+      if (head && !e.target.closest("button, a, input, select, textarea, label")) {
+        const sheet = head.closest(".sheet");
+        if (sheet && sheet.scrollTop <= 0) handle = head;
+      }
+    }
+    if (!handle) return;
+    const sheet = handle.closest(".sheet");
     if (!sheet || !sheet.id || !openSet.has(sheet.id)) return;
-    e.preventDefault();
+    if (handle.classList.contains("grab")) e.preventDefault();
     try {
-      grab.setPointerCapture(e.pointerId);
+      handle.setPointerCapture(e.pointerId);
     } catch (_) {}
     dragState = {
       id: sheet.id,

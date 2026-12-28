@@ -22,7 +22,9 @@ class Bondlings(Buy, MallNavbar):
         if not con.enable:
             logger.info('Bondlings is disable')
             return
-        self._enter_bondlings()
+        if self._enter_bondlings() is False:
+            logger.warning('Enter bondlings store failed, skip')
+            return
 
         # 购买石头
         self._bondlings_base(buy_button=self.I_BL_BUY_STONE, remain_number=self.O_BL_RES_STONE, check_class=2,

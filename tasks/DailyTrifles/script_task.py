@@ -2,7 +2,7 @@
 # @author runhey
 # github https://github.com/runhey
 import copy
-from time import sleep
+from time import monotonic, sleep
 from datetime import time, datetime, timedelta
 
 from tasks.DailyTrifles.page import page_store_gift_room
@@ -79,7 +79,9 @@ class ScriptTask(GameUi, Summon, DailyTriflesAssets):
 
         logger.info('Summon one RECALL')
         self.wait_until_appear(self.I_RECALL_TICKET)
-        while True:
+        recall_deadline = monotonic() + 90.0
+        while monotonic() < recall_deadline:
+            self.screenshot()
             ticket_info = self.O_RECALL_TICKET_AREA.ocr(self.device.image)
             # 处理 None 和空字符串
             if ticket_info is None or ticket_info == '':
@@ -100,16 +102,21 @@ class ScriptTask(GameUi, Summon, DailyTriflesAssets):
             self.S_RANDOM_SWIPE_2.name = 'S_RANDOM_SWIPE'
             self.S_RANDOM_SWIPE_3.name = 'S_RANDOM_SWIPE'
             self.S_RANDOM_SWIPE_4.name = 'S_RANDOM_SWIPE'
-            while 1:
+            enter_deadline = min(recall_deadline, monotonic() + 30.0)
+            while monotonic() < enter_deadline:
                 self.screenshot()
                 if self.appear(self.I_RECALL_ONE_TICKET):
                     break
                 if self.appear_then_click(self.I_RECALL_TICKET, interval=1):
                     continue
+            else:
+                logger.warning('Recall summon enter timeout')
+                return
 
             # 画一张票
             sleep(1)
-            while 1:
+            draw_deadline = min(recall_deadline, monotonic() + 45.0)
+            while monotonic() < draw_deadline:
                 self.screenshot()
                 if self.appear(self.I_RECALL_SM_CONFIRM, interval=0.6):
                     self.ui_click_until_disappear(self.I_RECALL_SM_CONFIRM)
@@ -123,7 +130,11 @@ class ScriptTask(GameUi, Summon, DailyTriflesAssets):
                         continue
                     self.summon()
                     continue
+            else:
+                logger.warning('Recall summon draw timeout')
+                return
             logger.info('Summon one success')
+            return
 
     def run_store(self):
         notes = []
@@ -258,7 +269,8 @@ class ScriptTask(GameUi, Summon, DailyTriflesAssets):
     def run_buy_sushi(self):
 
         # 进入Special
-        while 1:
+        enter_deadline = monotonic() + 45.0
+        while monotonic() < enter_deadline:
             from tasks.RichMan.assets import RichManAssets
             self.screenshot()
             if self.appear(RichManAssets.I_SIDE_CHECK_SPECIAL):
@@ -267,6 +279,9 @@ class ScriptTask(GameUi, Summon, DailyTriflesAssets):
                 continue
             if self.appear_then_click(RichManAssets.I_SIDE_SURE_SPECIAL, interval=1):
                 continue
+        else:
+            logger.warning('Enter special shop for sushi timeout')
+            return
 
         def detect_buy_count(base_element) -> (int, int):
             # 返回count,price
@@ -292,7 +307,8 @@ class ScriptTask(GameUi, Summon, DailyTriflesAssets):
 
         roi = None
         # 购买体力
-        while 1:
+        buy_deadline = monotonic() + 90.0
+        while monotonic() < buy_deadline:
             self.screenshot()
             # count, price = detect_buy_count(roi)
             # if count >= self.config.model.daily_trifles.trifles_config.buy_sushi_count:

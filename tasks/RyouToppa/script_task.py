@@ -101,7 +101,8 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, RyouToppaAssets):
         ryou_toppa_success_penetration = False
         ryou_toppa_admin_flag = False
         # 点击突破
-        while 1:
+        enter_deadline = time.monotonic() + 60.0
+        while time.monotonic() < enter_deadline:
             self.screenshot()
             if self.appear_then_click(RealmRaidAssets.I_REALM_RAID, interval=1):
                 continue
@@ -126,6 +127,9 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, RyouToppaAssets):
             elif self.appear(self.I_RYOU_REWARD, threshold=0.8) or self.appear(self.I_RYOU_REWARD_90, threshold=0.8):
                 ryou_toppa_start_flag = True
                 break
+        else:
+            logger.warning('RyouToppa enter state check timeout (60s)')
+            ryou_toppa_start_flag = False
 
         logger.attr('ryou_toppa_start_flag', ryou_toppa_start_flag)
         logger.attr('ryou_toppa_success_penetration', ryou_toppa_success_penetration)
@@ -157,6 +161,9 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, RyouToppaAssets):
         area_index = 0
         success = True
         while 1:
+            if datetime.now() >= self.start_time + time_delta:
+                logger.warning("We have attacked the limit time.")
+                break
             self.screenshot()
             if not self.appear(self.I_TOPPA_RECORD, threshold=0.6):
                 continue
@@ -208,21 +215,24 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, RyouToppaAssets):
         :return:
         """
         # 点击寮突
-        while 1:
+        d1 = time.monotonic() + 30.0
+        while time.monotonic() < d1:
             self.screenshot()
             if self.appear_then_click(self.I_SELECT_RYOU_BUTTON, interval=1):
                 break
         logger.info(f'Click {self.I_SELECT_RYOU_BUTTON.name}')
 
         # 选择第一个寮
-        while 1:
+        d2 = time.monotonic() + 30.0
+        while time.monotonic() < d2:
             self.screenshot()
             if self.appear_then_click(self.I_GUILD_ORDERS_REWARDS, action=self.C_SELECT_FIRST_RYOU, interval=1):
                 break
         logger.info(f'Click {self.C_SELECT_FIRST_RYOU.name}')
 
         # 点击开始突入
-        while 1:
+        d3 = time.monotonic() + 30.0
+        while time.monotonic() < d3:
             self.screenshot()
             if self.appear_then_click(self.I_START_TOPPA_BUTTON, interval=1):
                 continue
@@ -236,8 +246,8 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, RyouToppaAssets):
         如果没有票了，那么就返回False
         :return:
         """
-        # 21点后、次日5点前无限进攻机会
-        if datetime.now().hour >= 21 or datetime.now().hour <= 5:
+        # 21点后、次日5点前无限进攻机会（05:00 重置后恢复计数）
+        if datetime.now().hour >= 21 or datetime.now().hour < 5:
             return True
         self.wait_until_appear(self.I_TOPPA_RECORD)
         self.screenshot()

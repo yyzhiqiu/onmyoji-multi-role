@@ -366,40 +366,56 @@ class StreamSessionManager:
         self._active_ws: Any = None
         self._active_cancel: asyncio.Event | None = None
         self._active_done: asyncio.Event | None = None
+        self._active_token_hash: str | None = None
 
     @property
     def is_streaming(self) -> bool:
         return self._active_done is not None and not self._active_done.is_set()
 
-    async def acquire(self, ws) -> tuple[int, asyncio.Event, asyncio.Event]:
+    async def _disconnect_active_locked(self, message: str, *, log_tag: str = 'stream_preempt') -> None:
+        old_ws = self._active_ws
+        old_cancel = self._active_cancel
+        old_done = self._active_done
+        if old_done is None or old_done.is_set():
+            return
+        log.info('%s gen=%d', log_tag, self._gen)
+        if old_cancel is not None:
+            old_cancel.set()
+        if old_ws is not None and not getattr(old_ws, 'closed', True):
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(
+                    old_ws.send_json({'type': 'error', 'message': message}),
+                    timeout=2.0,
+                )
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(old_ws.close(), timeout=2.0)
+        with contextlib.suppress(asyncio.TimeoutError):
+            await asyncio.wait_for(old_done.wait(), timeout=8.0)
+
+    async def acquire(self, ws, *, token_hash: str | None = None) -> tuple[int, asyncio.Event, asyncio.Event]:
         async with self._switch_lock:
             self._gen += 1
             gen = self._gen
-            old_ws = self._active_ws
-            old_cancel = self._active_cancel
-            old_done = self._active_done
-
-            if old_done is not None and not old_done.is_set():
-                log.info('stream_preempt new_gen=%d', gen)
-                if old_cancel is not None:
-                    old_cancel.set()
-                if old_ws is not None and not getattr(old_ws, 'closed', True):
-                    with contextlib.suppress(Exception):
-                        await asyncio.wait_for(
-                            old_ws.send_json({'type': 'error', 'message': '已在其他页面重新连接，本页面已断开'}),
-                            timeout=2.0,
-                        )
-                    with contextlib.suppress(Exception):
-                        await asyncio.wait_for(old_ws.close(), timeout=2.0)
-                with contextlib.suppress(asyncio.TimeoutError):
-                    await asyncio.wait_for(old_done.wait(), timeout=8.0)
+            await self._disconnect_active_locked('已在其他页面重新连接，本页面已断开', log_tag='stream_preempt')
 
             cancel_ev = asyncio.Event()
             done_ev = asyncio.Event()
             self._active_ws = ws
             self._active_cancel = cancel_ev
             self._active_done = done_ev
+            self._active_token_hash = token_hash
             return gen, cancel_ev, done_ev
+
+    async def preempt_all(self, message: str = '登录状态已退出，投屏连接已断开') -> None:
+        async with self._switch_lock:
+            await self._disconnect_active_locked(message, log_tag='stream_revoke_all')
+
+    async def preempt_token(self, token_hash: str | None, message: str = '登录状态已退出，投屏连接已断开') -> None:
+        if not token_hash:
+            return
+        async with self._switch_lock:
+            if self._active_token_hash == token_hash:
+                await self._disconnect_active_locked(message, log_tag='stream_revoke_token')
 
     def release(self, gen: int, done_ev: asyncio.Event) -> None:
         done_ev.set()
@@ -407,6 +423,7 @@ class StreamSessionManager:
             self._active_ws = None
             self._active_cancel = None
             self._active_done = None
+            self._active_token_hash = None
 
 
 # Runtime state (initialized cleanly via init_runtime() or at module import unless skipped for tests).
@@ -625,7 +642,9 @@ async def login_submit(request):
 async def logout(request):
     ip = get_client_ip(request)
     token = request.cookies.get(COOKIE, '')
+    token_hash = SessionStore._hash_token(token) if token else None
     revoked = SESSIONS.revoke(token) if SESSIONS is not None else False
+    await STREAM_MANAGER.preempt_token(token_hash)
     log.info('auth_logout ip=%s revoked=%s', ip, revoked)
     response = web.json_response({'ok': True})
     append_clear_session_cookies(response)
@@ -635,6 +654,7 @@ async def logout(request):
 async def logout_all(request):
     ip = get_client_ip(request)
     count = SESSIONS.revoke_all() if SESSIONS is not None else 0
+    await STREAM_MANAGER.preempt_all()
     log.info('auth_logout_all ip=%s count=%d', ip, count)
     response = web.json_response({'ok': True, 'revoked': count})
     append_clear_session_cookies(response)
@@ -822,7 +842,9 @@ async def _close_writer(writer) -> None:
 async def stream(request):
     ws = web.WebSocketResponse(heartbeat=20, max_msg_size=8192)
     await ws.prepare(request)
-    gen, cancel_ev, done_ev = await STREAM_MANAGER.acquire(ws)
+    raw_token = request.cookies.get(COOKIE, '')
+    token_hash = SessionStore._hash_token(raw_token) if raw_token else None
+    gen, cancel_ev, done_ev = await STREAM_MANAGER.acquire(ws, token_hash=token_hash)
 
     process = None
     writers: list[Any] = []
@@ -890,7 +912,14 @@ async def stream(request):
         await ws.send_json({'type': 'video', 'width': width, 'height': height})
 
         async def forward_video():
+            last_session_check = time.monotonic()
             while not cancel_ev.is_set():
+                now_ts = time.monotonic()
+                if now_ts - last_session_check >= 15.0:
+                    last_session_check = now_ts
+                    if not valid_session(request):
+                        await ws.send_json({'type': 'error', 'message': '登录已过期，请刷新页面重新登录'})
+                        return
                 header = await video.readexactly(12)
                 length = struct.unpack('>I', header[8:])[0]
                 if length > 8 * 1024 * 1024:
@@ -962,7 +991,7 @@ async def stream(request):
                 abnormal_exit = True
                 process.kill()
                 await process.wait()
-        if scid_hex and (abnormal_exit or cancel_ev.is_set()):
+        if scid_hex:
             with contextlib.suppress(Exception):
                 await adb(
                     '-s', SERIAL, 'shell',

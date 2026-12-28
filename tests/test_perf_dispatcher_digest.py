@@ -2322,10 +2322,10 @@ class TestDailyMailMatrixDiagnosticsAndTailSlimming(unittest.TestCase):
                 self.assertTrue(task._dismiss_expansion_download_prompt())
             self.assertTrue(any("wanhua_modal" in w and "获得万华牌" in w for w in warnings), warnings)
 
-        # 2) page_hunt & page_hunt_kirin have priority=65 (> page_guild default 50)
+        # 2) page_hunt & page_hunt_kirin have priority=65 (> page_guild default 50) & recognize post-win screens
         dp_src = (REPO_ROOT / "tasks" / "GameUi" / "default_pages.py").read_text(encoding="utf-8")
-        self.assertIn('page_hunt = Page(GameUiAssets.I_CHECK_HUNT, category="global", priority=65)', dp_src)
-        self.assertIn('page_hunt_kirin = Page(GameUiAssets.I_CHECK_HUNT_KIRIN, category="global", priority=65)', dp_src)
+        self.assertIn('page_hunt = Page(any_of(GameUiAssets.I_CHECK_HUNT, HuntAssets.I_NW_DONE), category="global", priority=65)', dp_src)
+        self.assertIn('any_of(GameUiAssets.I_CHECK_HUNT_KIRIN, HuntAssets.I_KIRIN_END, HuntAssets.I_KIRIN_GATHER)', dp_src)
         pdef_stubs = {
             "module.logger": _stub_mod("module.logger", logger=_logger_stub()),
             "tasks": _stub_mod("tasks", __path__=[]),

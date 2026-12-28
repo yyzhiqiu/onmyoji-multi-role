@@ -778,6 +778,7 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
                     self.device.click(x=cx, y=cy, control_name='邮箱一键领取')
                     claimed = True
                     settle_deadline = time.monotonic() + 10.0
+                    hard_settle_deadline = time.monotonic() + 35.0
                     confirm_clicked = False
                     while time.monotonic() < settle_deadline:
                         time.sleep(1.0)
@@ -790,8 +791,8 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
                                 control_name='邮箱一键领取确认',
                             )
                             confirm_clicked = True
-                            # 点完确认后领奖横幅动画才开始出现，补足等待窗口
-                            settle_deadline = max(settle_deadline, time.monotonic() + 10.0)
+                            # 点完确认后领奖横幅动画才开始出现，补足等待窗口（受总上限约束）
+                            settle_deadline = min(hard_settle_deadline, max(settle_deadline, time.monotonic() + 10.0))
                             continue
                         if self.appear(self.I_UI_REWARD) or st.reward_visible:
                             logger.info('每日领邮箱：关闭获得奖励弹窗')
@@ -802,7 +803,7 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
                                 y=PT_MAIL_REWARD_DISMISS[1],
                                 control_name='邮箱奖励关闭',
                             )
-                            settle_deadline = max(settle_deadline, time.monotonic() + 6.0)
+                            settle_deadline = min(hard_settle_deadline, max(settle_deadline, time.monotonic() + 6.0))
                             time.sleep(0.8)
                             continue
                         if st.empty_hint or (st.is_open and st.claim_point is None):

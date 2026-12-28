@@ -300,7 +300,10 @@ async function triggerTestEmail(pid = "") {
   }
 }
 
+let notifyOpenSeq = 0;
+
 export async function openNotifySheet(focusPid = null) {
+  const seq = ++notifyOpenSeq;
   showErrMsg("");
   ctx.focusPid = focusPid || null;
   ctx.loading = true;
@@ -317,13 +320,16 @@ export async function openNotifySheet(focusPid = null) {
       await loadCatalog(false);
     }
     const cfg = await api.fetchJSON("/role-catalog/notify", "GET");
+    if (seq !== notifyOpenSeq) return;
     ctx.draft = createDraftFromServer(cfg);
     ctx.smtpOpen = !(ctx.draft.smtp_host && ctx.draft.username && ctx.draft.password_set);
   } catch (e) {
+    if (seq !== notifyOpenSeq) return;
     showErrMsg((e && e.message) || "读取通知配置失败，请稍后重试");
     ctx.draft = createDraftFromServer({});
     ctx.smtpOpen = true;
   } finally {
+    if (seq !== notifyOpenSeq) return;
     ctx.loading = false;
     renderNotifySheet();
     if (ctx.focusPid) {
@@ -337,6 +343,7 @@ export async function openNotifySheet(focusPid = null) {
 }
 
 export function closeNotifySheet() {
+  notifyOpenSeq += 1;
   closeOverlay("notifySheet");
 }
 

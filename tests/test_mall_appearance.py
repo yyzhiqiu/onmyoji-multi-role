@@ -52,8 +52,15 @@ class OfflineMallUi(GameUi):
             ),
             script=SimpleNamespace(device=SimpleNamespace(control_method="minitouch")),
         )
+        def _device_click(x=0, y=0, control_name=None):
+            if control_name and "商店" in str(control_name):
+                self.clicks.append(self.I_MAIN_GOTO_MALL)
+                self.state = "recommend"
+
         self.device = SimpleNamespace(
             image=self.frames[state],
+            is_desktop=False,
+            click=_device_click,
             app_lost_login=lambda: False,
             app_is_running=lambda: True,
             get_orientation=lambda: None,

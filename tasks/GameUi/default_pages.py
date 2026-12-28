@@ -21,6 +21,7 @@ from tasks.Component.ReplaceShikigami.assets import ReplaceShikigamiAssets
 from tasks.GameUi.matcher import any_of, all_of, not_
 from tasks.GameUi.courtyard_hud import courtyard_actions, courtyard_controls, town_landmarks
 from tasks.GameUi.page_definition import Page
+from tasks.Hunt.assets import HuntAssets
 from tasks.KekkaiUtilize.assets import KekkaiUtilizeAssets
 from tasks.Restart.assets import RestartAssets
 from tasks.RyouToppa.assets import RyouToppaAssets
@@ -481,13 +482,17 @@ page_demon_encounter_realworld.connect(page_town, GlobalGameAssets.I_UI_BACK_YEL
                                        key="page_demon_encounter_realworld->page_town", arrival_timeout=50.0,
                                        while_waiting=leave_realworld_if_prompted)
 
-# 狩猎/麒麟页可能同时命中小角阴阳寮标识，优先级高于默认 50 的 page_guild，
-# 避免打完麒麟退回庭院时误判为 page_guild 走错边白等 35 秒超时。
-page_hunt = Page(GameUiAssets.I_CHECK_HUNT, category="global", priority=65)
+# 狩猎/麒麟页（含打完后的「已挑战/集结」界面）可能同时命中小角阴阳寮标识，
+# 优先级高于默认 50 的 page_guild，避免打完麒麟退回庭院时误判为 page_guild 白等 35 秒超时。
+page_hunt = Page(any_of(GameUiAssets.I_CHECK_HUNT, HuntAssets.I_NW_DONE), category="global", priority=65)
 page_hunt.connect(page_town, GlobalGameAssets.I_UI_BACK_YELLOW, key="page_hunt->page_town")
 page_town.connect(page_hunt, GameUiAssets.I_TOWN_GOTO_HUNT, key="page_town->page_hunt")
 
-page_hunt_kirin = Page(GameUiAssets.I_CHECK_HUNT_KIRIN, category="global", priority=65)
+page_hunt_kirin = Page(
+    any_of(GameUiAssets.I_CHECK_HUNT_KIRIN, HuntAssets.I_KIRIN_END, HuntAssets.I_KIRIN_GATHER),
+    category="global",
+    priority=65,
+)
 page_hunt_kirin.connect(page_town, GlobalGameAssets.I_UI_BACK_YELLOW, key="page_hunt_kirin->page_town")
 page_town.connect(page_hunt_kirin, GameUiAssets.I_TOWN_GOTO_HUNT, key="page_town->page_hunt_kirin")
 

@@ -1,7 +1,7 @@
 import { esc, shanghaiNow } from "../core/format.js";
 import { buildMatrixView } from "../core/ops-model.js";
 import { loadBoard, loadCatalog, refreshAll } from "../services/poller.js";
-import { api, data, rvTr } from "../state/store.js";
+import { api, data, rvState, rvTr } from "../state/store.js";
 import { $ } from "../ui/dom.js";
 import { closeOverlay, isOverlayOpen, openOverlay, registerOverlay } from "../ui/overlay.js";
 import { toast } from "../ui/toast.js";
@@ -110,6 +110,11 @@ function showMatrixErr(msg) {
   errEl.hidden = !msg;
 }
 
+function invalidateRoleTaskCache(pid, task) {
+  if (rvState.argsCache) delete rvState.argsCache[`${pid}:${task}`];
+  if (rvState.summaryPid === pid) rvState.summaryPid = null;
+}
+
 async function handleCellToggle(pid, task, nextEnable) {
   const key = `cell:${pid}:${task}`;
   if (busyKeys.has(key)) return;
@@ -118,6 +123,7 @@ async function handleCellToggle(pid, task, nextEnable) {
   renderMatrixSheet();
   try {
     await api.saveTaskArg(pid, task, "scheduler", "enable", "boolean", nextEnable);
+    invalidateRoleTaskCache(pid, task);
     await Promise.all([loadBoard(), loadCatalog(false)]);
     toast(`${rvTr(task, task)}已${nextEnable ? "开启" : "暂停"}`);
   } catch (e) {
@@ -142,6 +148,9 @@ async function handleColToggle(task, nextEnable) {
     const results = await Promise.allSettled(
       pids.map((pid) => api.saveTaskArg(pid, task, "scheduler", "enable", "boolean", nextEnable)),
     );
+    results.forEach((r, idx) => {
+      if (r.status === "fulfilled") invalidateRoleTaskCache(pids[idx], task);
+    });
     const failed = results.filter((r) => r.status === "rejected").length;
     await Promise.all([loadBoard(), loadCatalog(false)]);
     if (failed) {
@@ -167,6 +176,7 @@ async function handleRunNow(pid, task) {
     const nowStr = shanghaiNow();
     await api.saveTaskArg(pid, task, "scheduler", "enable", "boolean", true);
     await api.saveTaskArg(pid, task, "scheduler", "next_run", "date_time", nowStr);
+    invalidateRoleTaskCache(pid, task);
     await refreshAll();
     toast(`已将「${rvTr(task, task)}」设为立即执行`);
   } catch (e) {

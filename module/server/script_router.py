@@ -64,7 +64,7 @@ def parse_typed_value(types: str, value: Any) -> Any:
                 if low in ('false', '0'):
                     return False
             raise ValueError(f'Invalid boolean value: {value!r}')
-        case 'string' | 'enum':
+        case 'string' | 'enum' | 'multi_line':
             if value is None:
                 raise ValueError('String value cannot be null')
             text = str(value)

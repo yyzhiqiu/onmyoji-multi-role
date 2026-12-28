@@ -853,7 +853,7 @@ def _can_fast_relay_in_yard(pid, row, page, *, now=None, require_marker: bool = 
         if elapsed < 0 or elapsed > SAME_ROLE_FAST_RELAY_SECONDS:
             return False
         intervening = db.execute(
-            "SELECT 1 FROM schedule_events WHERE id > ? AND (pid <> ? OR task = '空闲退出') LIMIT 1",
+            "SELECT 1 FROM schedule_events WHERE id > ? AND phase <> '窗口预检' AND (pid <> ? OR task = '空闲退出') LIMIT 1",
             (last_end['id'], pid),
         ).fetchone()
         if intervening is not None:
@@ -1740,7 +1740,7 @@ def serve():
                         try:
                             _call_task_delay_target(pre_cfg, command, target_dt)
                             cache.pop(pid, None)
-                            board.record(pid, command, '结束', '信息', pre_reason)
+                            board.record(pid, command, '窗口预检', '信息', pre_reason)
                             logger.info(f'窗口预检免切号 | {pid} | {command} | {pre_reason}')
                             continue
                         except Exception:
