@@ -331,6 +331,7 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
             return None
         kept = [w for w in words if getattr(w, 'score', 0) >= 0.72]
         joined = ''.join(w.ocr_text.replace(' ', '') for w in kept)
+        self._last_wanhua_ocr_snippet = joined[:80]
         if (
             '扩展包下载' in joined
             or ('万华卡集' in joined and '是否下载' in joined)
@@ -418,10 +419,14 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
                     logger.info(f'每日签到：检测到获得万华牌页面，第 {wanhua_idx} 次尝试（{ctrl}）')
                 self.device.click(x=tap_pt[0], y=tap_pt[1], control_name=ctrl)
             dismissed = True
-            time.sleep(1.5)
+            # 软渲染环境下关闭顶层确认框约需 2.5s；仅等 1.5s 会截到未关完的旧帧，
+            # 识别完再补点同一坐标会点到底层「获得万华牌」页面重新触发弹窗，故等足 3.5s。
+            time.sleep(3.5)
         self.screenshot()
-        if self._detect_expansion_or_wanhua() is not None:
-            logger.warning('每日签到：扩展包下载/获得万华牌弹窗多次关闭后仍在')
+        remaining = self._detect_expansion_or_wanhua()
+        if remaining is not None:
+            snippet = getattr(self, '_last_wanhua_ocr_snippet', '')
+            logger.warning(f'每日签到：扩展包下载/获得万华牌弹窗多次关闭后仍在（{remaining[0]}，OCR={snippet!r}）')
         return dismissed
 
     def _fortune_blank_close_text(self):

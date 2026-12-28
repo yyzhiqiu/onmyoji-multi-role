@@ -49,7 +49,9 @@ class ScriptTask(GameUi, GeneralBattle, GeneralInvite, SwitchSoul, HuntAssets):
         else:
             self.goto_page(page_hunt)
             self.netherworld()
-        sleep(1)
+        if not getattr(self, 'force_quit_handoff', False):
+            # 等麒麟/阴界结算动画彻底回到狩猎主界面再交接退庭院
+            sleep(2.5)
 
         self.plan_tomorrow_hunt()
         raise TaskEnd('Hunt')

@@ -481,11 +481,13 @@ page_demon_encounter_realworld.connect(page_town, GlobalGameAssets.I_UI_BACK_YEL
                                        key="page_demon_encounter_realworld->page_town", arrival_timeout=50.0,
                                        while_waiting=leave_realworld_if_prompted)
 
-page_hunt = Page(GameUiAssets.I_CHECK_HUNT, category="global")
+# 狩猎/麒麟页可能同时命中小角阴阳寮标识，优先级高于默认 50 的 page_guild，
+# 避免打完麒麟退回庭院时误判为 page_guild 走错边白等 35 秒超时。
+page_hunt = Page(GameUiAssets.I_CHECK_HUNT, category="global", priority=65)
 page_hunt.connect(page_town, GlobalGameAssets.I_UI_BACK_YELLOW, key="page_hunt->page_town")
 page_town.connect(page_hunt, GameUiAssets.I_TOWN_GOTO_HUNT, key="page_town->page_hunt")
 
-page_hunt_kirin = Page(GameUiAssets.I_CHECK_HUNT_KIRIN, category="global")
+page_hunt_kirin = Page(GameUiAssets.I_CHECK_HUNT_KIRIN, category="global", priority=65)
 page_hunt_kirin.connect(page_town, GlobalGameAssets.I_UI_BACK_YELLOW, key="page_hunt_kirin->page_town")
 page_town.connect(page_hunt_kirin, GameUiAssets.I_TOWN_GOTO_HUNT, key="page_town->page_hunt_kirin")
 

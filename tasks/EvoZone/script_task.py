@@ -94,10 +94,15 @@ class ScriptTask(GeneralBattle, GeneralInvite, GeneralBuff, GeneralRoom, GameUi,
         检查挑战的层数, 并选中挑战的层
         :return:
         """
-        pos = self.list_find(self.L_LAYER_LIST, layer)
+        target = layer.value if hasattr(layer, 'value') else str(layer)
+        array = getattr(self.L_LAYER_LIST, 'array', None) or ()
+        if target not in array and target.endswith('层') and target[:-1] in array:
+            target = target[:-1]
+        pos = self.list_find(self.L_LAYER_LIST, target)
         if pos:
             self.device.click(x=pos[0], y=pos[1])
             return True
+        return False
 
     def check_lock(self, lock: bool = True) -> bool:
         """

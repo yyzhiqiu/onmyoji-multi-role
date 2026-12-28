@@ -163,6 +163,17 @@ class RuleList:
             logger.error(f'Mode is not image')
             return False
 
+    def _resolve_ocr_target(self, name: str) -> str:
+        """将配置中的完整层名（如「拾层」「悲鸣」「日蚀」）对齐到单字 OCR 列表项（如「拾」「悲」「日」）。"""
+        text = name.value if hasattr(name, 'value') else str(name)
+        if not self.array or text in self.array:
+            return text
+        if text.endswith('层') and text[:-1] in self.array:
+            return text[:-1]
+        if len(text) >= 2 and text[0] in self.array and all(len(a) == 1 for a in self.array):
+            return text[0]
+        return text
+
     def ocr_appear(self, image: np.array, name: str):
         """
         判断是否出现了某个文字,
@@ -173,7 +184,9 @@ class RuleList:
         """
         if self.is_image:
             return False
-        self.target_check(name)
+        orig_name = name.value if hasattr(name, 'value') else str(name)
+        target_name = self._resolve_ocr_target(orig_name)
+        self.target_check(target_name)
 
         # 开始一次ocr的检测
         boxed_results: list[BoxedResult] = self._target.detect_and_ocr(image)
@@ -186,14 +199,18 @@ class RuleList:
         # logger.info(index_list)
         box = None
         for item in boxed_results:
-            if item.ocr_text == name and item.score > RuleOcr.score:
+            if item.score > RuleOcr.score and (
+                item.ocr_text == target_name
+                or item.ocr_text == orig_name
+                or self._resolve_ocr_target(item.ocr_text) == target_name
+            ):
                 box = item.box
                 break
         if box is not None:
             rec_x, rec_y, rec_w, rec_h = box[0, 0], box[0, 1], box[1, 0] - box[0, 0], box[2, 1] - box[0, 1]
             x = rec_x + rec_w // 2 + self.roi_back[0]
             y = rec_y + rec_h // 2 + self.roi_back[1]
-            logger.info(f'Ocr {name} appear in current screen, do not need to scroll')
+            logger.info(f'Ocr {target_name} appear in current screen, do not need to scroll')
             return x, y
 
         # if index_list and len(index_list) >= 1:
@@ -203,22 +220,26 @@ class RuleList:
 
         # 如果没有找到，那么应该不是在当前的页面，需要获取当前的信息判断是往前滑动还是往后滑动
         else:
-            keyword_list: list = [item.ocr_text for item in boxed_results if item.score > RuleOcr.score]
+            keyword_list: list = [
+                self._resolve_ocr_target(item.ocr_text)
+                for item in boxed_results
+                if item.score > RuleOcr.score
+            ]
 
             # 判断识别处理的文字是否属于要验证识别的文字（array）
             keyword_list = [keyword for keyword in keyword_list if keyword in self.array]
             logger.info(f'After list: {keyword_list}')
-            if not keyword_list:
-                logger.warning(f'Not found {name} in {self.array}')
+            if not keyword_list or target_name not in self.array:
+                logger.warning(f'Not found {orig_name} in {self.array}')
                 return 2
 
             start_index = self.array.index(keyword_list[0])
             end_index = self.array.index(keyword_list[-1])
-            if name in keyword_list:
+            if target_name in keyword_list:
                 distance_start = 0
                 distance_end = 0
 
-            current_index = self.array.index(name)
+            current_index = self.array.index(target_name)
             distance_start = 0
             distance_end = 0
             if current_index < start_index or current_index > end_index:
@@ -228,7 +249,7 @@ class RuleList:
             # 如果目标的是在当前的显示的后面， 则distance为正的
             # 所有前面返回的是负的，后面返回的是正的
             if distance_start == 0 and distance_end == 0:
-                logger.error(f'{name} not found in {keyword_list}')
+                logger.error(f'{orig_name} not found in {keyword_list}')
 
             return (distance_start + distance_end) // 2
 

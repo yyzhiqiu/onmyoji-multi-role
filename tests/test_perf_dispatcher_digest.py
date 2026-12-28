@@ -2244,6 +2244,262 @@ class TestDailyMailMatrixDiagnosticsAndTailSlimming(unittest.TestCase):
         self.assertIn("close_deadline = time.monotonic() + 25.0", ku_src)
         self.assertIn("self.goto_page(page_main, timeout=20)", ku_src)
 
+    def test_wanhua_settle_wait_kirin_priority_gift_grace_and_evozone_layer(self):
+        # 1) Wanhua modal settle wait >= 3.5s & diagnostic snippet logged when stuck
+        warnings = []
+        ku_stubs = {
+            "cv2": _stub_mod("cv2"),
+            "numpy": _stub_mod("numpy", ascontiguousarray=lambda x: x),
+            "cached_property": _stub_mod("cached_property", cached_property=functools.cached_property),
+            "module": _stub_mod("module", __path__=[str(REPO_ROOT / "module")]),
+            "module.base": _stub_mod("module.base", __path__=[]),
+            "module.base.timer": _stub_mod("module.base.timer", Timer=object),
+            "module.base.utils": _stub_mod("module.base.utils", point2str=lambda *a: ""),
+            "module.logger": _stub_mod(
+                "module.logger",
+                logger=types.SimpleNamespace(
+                    info=lambda *a, **k: None,
+                    warning=lambda msg, *a, **k: warnings.append(str(msg)),
+                    error=lambda *a, **k: None,
+                    debug=lambda *a, **k: None,
+                    hr=lambda *a, **k: None,
+                ),
+            ),
+            "module.atom": _stub_mod("module.atom", __path__=[]),
+            "module.atom.image": _stub_mod("module.atom.image", RuleImage=lambda *a, **k: types.SimpleNamespace(name="R", coord=lambda: (0, 0))),
+            "module.atom.image_grid": _stub_mod("module.atom.image_grid", ImageGrid=object),
+            "module.atom.ocr": _stub_mod("module.atom.ocr", RuleOcr=lambda *a, **k: types.SimpleNamespace(name="O")),
+            "module.ocr": _stub_mod("module.ocr", __path__=[str(REPO_ROOT / "module" / "ocr")]),
+            "module.ocr.models": _stub_mod("module.ocr.models", get_ocr_model=lambda: None),
+            "module.ocr.vision_ocr": _stub_mod("module.ocr.vision_ocr", box_bounds=lambda b: None, prepare_bgr_crop=lambda *a, **k: None),
+            "tasks": _stub_mod("tasks", __path__=[str(REPO_ROOT / "tasks")]),
+            "tasks.GameUi": _stub_mod("tasks.GameUi", __path__=[]),
+            "tasks.GameUi.game_ui": _stub_mod("tasks.GameUi.game_ui", GameUi=type("GU", (), {})),
+            "tasks.GameUi.default_pages": _stub_mod("tasks.GameUi.default_pages", friend_foster_list=object()),
+            "tasks.GameUi.page": _stub_mod(
+                "tasks.GameUi.page",
+                page_main=object(),
+                page_guild=object(),
+                page_own_growth=object(),
+                page_own_realm=object(),
+                page_friend_realm=object(),
+                page_friend_growth=object(),
+            ),
+            "tasks.Component": _stub_mod("tasks.Component", __path__=[]),
+            "tasks.Component.ReplaceShikigami": _stub_mod("tasks.Component.ReplaceShikigami", __path__=[]),
+            "tasks.Component.ReplaceShikigami.replace_shikigami": _stub_mod(
+                "tasks.Component.ReplaceShikigami.replace_shikigami",
+                ReplaceShikigami=type("RS", (), {}),
+            ),
+            "tasks.Utils": _stub_mod("tasks.Utils", __path__=[]),
+            "tasks.Utils.config_enum": _stub_mod("tasks.Utils.config_enum", ShikigamiClass=types.SimpleNamespace(N="N")),
+            "tasks.KekkaiUtilize": _stub_mod("tasks.KekkaiUtilize", __path__=[str(REPO_ROOT / "tasks" / "KekkaiUtilize")]),
+            "tasks.KekkaiUtilize.assets": _stub_mod("tasks.KekkaiUtilize.assets", KekkaiUtilizeAssets=type("A", (), {})),
+            "tasks.KekkaiUtilize.config": _stub_mod(
+                "tasks.KekkaiUtilize.config",
+                UtilizeRule=object,
+                SelectFriendList=types.SimpleNamespace(SAME_SERVER="S"),
+            ),
+            "tasks.KekkaiUtilize.utils": _stub_mod("tasks.KekkaiUtilize.utils", CardClass=object, target_to_card_class=lambda *a: None),
+        }
+        with isolated_modules(ku_stubs):
+            load_module_from_path("module.exception", REPO_ROOT / "module" / "exception.py")
+            ku = load_module_from_path("tasks.KekkaiUtilize.script_task", REPO_ROOT / "tasks" / "KekkaiUtilize" / "script_task.py")
+            task = ku.ScriptTask.__new__(ku.ScriptTask)
+            sleeps = []
+            task.device = types.SimpleNamespace(image=_GridImage(), click=lambda **k: None)
+            task.screenshot = lambda: None
+            task._last_wanhua_ocr_snippet = "获得万华牌取消确定"
+            hits = [("wanhua_modal", (526, 438)), ("wanhua", (1186, 62)), None]
+            task._detect_expansion_or_wanhua = lambda: hits.pop(0) if hits else None
+            with patch.object(ku.time, "sleep", side_effect=lambda s: sleeps.append(s)):
+                self.assertTrue(task._dismiss_expansion_download_prompt())
+            self.assertEqual(sleeps, [3.5, 3.5])
+
+            # When still stuck after escalation, warning includes kind and OCR snippet
+            task._detect_expansion_or_wanhua = lambda: ("wanhua_modal", (526, 438))
+            with patch.object(ku.time, "sleep"):
+                self.assertTrue(task._dismiss_expansion_download_prompt())
+            self.assertTrue(any("wanhua_modal" in w and "获得万华牌" in w for w in warnings), warnings)
+
+        # 2) page_hunt & page_hunt_kirin have priority=65 (> page_guild default 50)
+        dp_src = (REPO_ROOT / "tasks" / "GameUi" / "default_pages.py").read_text(encoding="utf-8")
+        self.assertIn('page_hunt = Page(GameUiAssets.I_CHECK_HUNT, category="global", priority=65)', dp_src)
+        self.assertIn('page_hunt_kirin = Page(GameUiAssets.I_CHECK_HUNT_KIRIN, category="global", priority=65)', dp_src)
+        pdef_stubs = {
+            "module.logger": _stub_mod("module.logger", logger=_logger_stub()),
+            "tasks": _stub_mod("tasks", __path__=[]),
+            "tasks.GameUi": _stub_mod("tasks.GameUi", __path__=[]),
+            "tasks.GameUi.common": _stub_mod(
+                "tasks.GameUi.common",
+                ActionLike=object,
+                RecognizerLike=object,
+                infer_category=lambda: "global",
+                infer_page_key_and_name=lambda: ("k", "n"),
+            ),
+            "tasks.GameUi.matcher": _stub_mod("tasks.GameUi.matcher", Matcher=object, ensure_matcher=lambda r: r),
+            "tasks.GameUi.registry": _stub_mod("tasks.GameUi.registry", PageRegistry=types.SimpleNamespace(register=lambda p: None)),
+        }
+        with isolated_modules(pdef_stubs):
+            pdef = load_module_from_path("tasks.GameUi.page_definition", REPO_ROOT / "tasks" / "GameUi" / "page_definition.py")
+            p_guild = pdef.Page("g", key="page_guild", name="page_guild", register=False)
+            p_kirin = pdef.Page("k", key="page_hunt_kirin", name="page_hunt_kirin", priority=65, register=False)
+            p_hunt = pdef.Page("h", key="page_hunt", name="page_hunt", priority=65, register=False)
+            ordered = pdef.sort_pages_by_priority([(0, p_guild), (1, p_hunt), (2, p_kirin)])
+            self.assertEqual([p.key for p in ordered], ["page_hunt", "page_hunt_kirin", "page_guild"])
+        hunt_src = (REPO_ROOT / "tasks" / "Hunt" / "script_task.py").read_text(encoding="utf-8")
+        self.assertIn("if not getattr(self, 'force_quit_handoff', False):", hunt_src)
+        self.assertIn("sleep(2.5)", hunt_src)
+
+        # 3) Gift room leave sets 4.0s monotonic grace period preventing 0.5s double-back
+        dt_stubs = {
+            "tasks": _stub_mod("tasks", __path__=[]),
+            "tasks.DailyTrifles": _stub_mod("tasks.DailyTrifles", __path__=[]),
+            "tasks.DailyTrifles.assets": _stub_mod(
+                "tasks.DailyTrifles.assets",
+                DailyTriflesAssets=types.SimpleNamespace(I_GIFT_RECOMMEND="GIFT_REC", I_ROOM_GIFT="ROOM_GIFT"),
+            ),
+            "tasks.GlobalGame": _stub_mod("tasks.GlobalGame", __path__=[]),
+            "tasks.GlobalGame.assets": _stub_mod(
+                "tasks.GlobalGame.assets",
+                GlobalGameAssets=types.SimpleNamespace(I_UI_BACK_YELLOW="BACK_Y"),
+            ),
+            "tasks.GameUi": _stub_mod("tasks.GameUi", __path__=[]),
+            "tasks.GameUi.page": _stub_mod(
+                "tasks.GameUi.page",
+                Page=type("FakePage", (), {"__init__": lambda self, r: None, "connect": lambda self, *a, **k: None}),
+                page_mall=types.SimpleNamespace(connect=lambda *a, **k: None),
+            ),
+        }
+        with isolated_modules(dt_stubs):
+            dt_page = load_module_from_path("tasks.DailyTrifles.page", REPO_ROOT / "tasks" / "DailyTrifles" / "page.py")
+            clock = {"now": 100.0}
+            clicks = []
+            fake_task = types.SimpleNamespace(
+                appear=lambda target: target == "GIFT_REC",
+                appear_then_click=lambda target, interval=None: (clicks.append((clock["now"], target, interval)), True)[1],
+            )
+            with patch.object(dt_page.time, "monotonic", side_effect=lambda: clock["now"]):
+                # Primary leave click at t=100.0 sets retry_at = 104.0
+                self.assertTrue(dt_page._leave_gift_room(fake_task))
+                # 0.5s & 3.9s later: still in grace period -> MUST NOT click again
+                clock["now"] = 100.5
+                self.assertFalse(dt_page._retry_leave_gift_room(fake_task))
+                clock["now"] = 103.9
+                self.assertFalse(dt_page._retry_leave_gift_room(fake_task))
+                self.assertEqual(len(clicks), 1)
+                # 4.1s later: grace elapsed -> retry fires once with interval=0.8 and pushes next grace to 108.1
+                clock["now"] = 104.1
+                self.assertTrue(dt_page._retry_leave_gift_room(fake_task))
+                self.assertEqual(clicks[-1], (104.1, "BACK_Y", 0.8))
+                clock["now"] = 105.0
+                self.assertFalse(dt_page._retry_leave_gift_room(fake_task))
+                self.assertEqual(len(clicks), 2)
+                # Cold retry call without prior _leave_gift_room arms grace first instead of firing immediately
+                cold_task = types.SimpleNamespace(
+                    appear=lambda target: True,
+                    appear_then_click=lambda target, interval=None: (clicks.append(("cold", target)), True)[1],
+                )
+                clock["now"] = 200.0
+                self.assertFalse(dt_page._retry_leave_gift_room(cold_task))
+                self.assertEqual(len(clicks), 2)
+
+        # 4) EvoZone.check_layer & RuleList._resolve_ocr_target normalize '拾层' -> '拾' (and '悲鸣' -> '悲', '日蚀' -> '日')
+        class _FakeBox:
+            def __init__(self, x0, y0, x1, y1):
+                self._coords = {(0, 0): x0, (0, 1): y0, (1, 0): x1, (2, 1): y1}
+
+            def __getitem__(self, key):
+                return self._coords[key]
+
+        ocr_results_holder = {"items": []}
+
+        class _FakeRuleOcr:
+            score = 0.6
+
+            def __init__(self, **kw):
+                self.name = kw.get("name")
+                self.keyword = kw.get("keyword")
+
+            def detect_and_ocr(self, image):
+                return ocr_results_holder["items"]
+
+        list_stubs = {
+            "cv2": _stub_mod("cv2"),
+            "numpy": _stub_mod("numpy", array=object),
+            "ppocronnx": _stub_mod("ppocronnx", __path__=[]),
+            "ppocronnx.predict_system": _stub_mod("ppocronnx.predict_system", BoxedResult=object),
+            "module.atom": _stub_mod("module.atom", __path__=[]),
+            "module.atom.ocr": _stub_mod("module.atom.ocr", RuleOcr=_FakeRuleOcr),
+            "module.atom.image": _stub_mod("module.atom.image", RuleImage=object),
+            "module.logger": _stub_mod("module.logger", logger=_logger_stub()),
+        }
+        with isolated_modules(list_stubs):
+            rl_mod = load_module_from_path("module.atom.list", REPO_ROOT / "module" / "atom" / "list.py")
+            rl_evo = rl_mod.RuleList("./res", "vertical", "ocr", (124, 84, 77, 632), (75, 83),
+                                     ["壹", "贰", "叁", "肆", "伍", "陆", "柒", "捌", "玖", "拾"])
+            self.assertEqual(rl_evo._resolve_ocr_target("拾层"), "拾")
+            self.assertEqual(rl_evo._resolve_ocr_target("拾"), "拾")
+            rl_orochi = rl_mod.RuleList("./res", "vertical", "ocr", (126, 107, 79, 593), (78, 87),
+                                        ["壹", "贰", "叁", "肆", "伍", "陆", "柒", "捌", "玖", "拾", "悲", "神", "虚"])
+            self.assertEqual(rl_orochi._resolve_ocr_target("悲鸣"), "悲")
+            self.assertEqual(rl_orochi._resolve_ocr_target("神罚"), "神")
+            rl_team = rl_mod.RuleList("./res", "vertical", "ocr", (26, 106, 360, 549), (216, 61), ["御魂", "觉醒"])
+            self.assertEqual(rl_team._resolve_ocr_target("御魂"), "御魂")
+
+            # On-screen match: OCR returns '拾', query is '拾层' -> returns center coordinates
+            ocr_results_holder["items"] = [
+                types.SimpleNamespace(ocr_text="捌", score=0.95, box=_FakeBox(10, 100, 50, 140)),
+                types.SimpleNamespace(ocr_text="拾", score=0.98, box=_FakeBox(10, 300, 50, 340)),
+            ]
+            self.assertEqual(rl_evo.ocr_appear(object(), "拾层"), (124 + 30, 84 + 320))
+
+            # Off-screen scroll direction: OCR sees ['壹','贰','叁'], query is '拾层' -> positive scroll without ValueError
+            ocr_results_holder["items"] = [
+                types.SimpleNamespace(ocr_text="壹", score=0.95, box=_FakeBox(10, 10, 50, 50)),
+                types.SimpleNamespace(ocr_text="叁", score=0.95, box=_FakeBox(10, 100, 50, 140)),
+            ]
+            dist = rl_evo.ocr_appear(object(), "拾层")
+            self.assertIsInstance(dist, int)
+            self.assertGreater(dist, 0)
+
+        evo_stubs = {
+            "module.logger": _stub_mod("module.logger", logger=_logger_stub()),
+            "module.exception": _stub_mod("module.exception", TaskEnd=Exception),
+            "tasks": _stub_mod("tasks", __path__=[]),
+            "tasks.Component": _stub_mod("tasks.Component", __path__=[]),
+            "tasks.Component.GeneralBattle": _stub_mod("tasks.Component.GeneralBattle", __path__=[]),
+            "tasks.Component.GeneralBattle.general_battle": _stub_mod("tasks.Component.GeneralBattle.general_battle", GeneralBattle=type("GB", (), {})),
+            "tasks.Component.GeneralBattle.battle_wait": _stub_mod("tasks.Component.GeneralBattle.battle_wait", battle_wait_strategy=lambda: (lambda fn: fn)),
+            "tasks.Component.GeneralInvite": _stub_mod("tasks.Component.GeneralInvite", __path__=[]),
+            "tasks.Component.GeneralInvite.general_invite": _stub_mod("tasks.Component.GeneralInvite.general_invite", GeneralInvite=type("GI", (), {})),
+            "tasks.Component.GeneralBuff": _stub_mod("tasks.Component.GeneralBuff", __path__=[]),
+            "tasks.Component.GeneralBuff.general_buff": _stub_mod("tasks.Component.GeneralBuff.general_buff", GeneralBuff=type("GBF", (), {})),
+            "tasks.Component.GeneralRoom": _stub_mod("tasks.Component.GeneralRoom", __path__=[]),
+            "tasks.Component.GeneralRoom.general_room": _stub_mod("tasks.Component.GeneralRoom.general_room", GeneralRoom=type("GR", (), {})),
+            "tasks.Component.SwitchSoul": _stub_mod("tasks.Component.SwitchSoul", __path__=[]),
+            "tasks.Component.SwitchSoul.switch_soul": _stub_mod("tasks.Component.SwitchSoul.switch_soul", SwitchSoul=type("SS", (), {})),
+            "tasks.GameUi": _stub_mod("tasks.GameUi", __path__=[]),
+            "tasks.GameUi.game_ui": _stub_mod("tasks.GameUi.game_ui", GameUi=type("GU", (), {})),
+            "tasks.GameUi.page": _stub_mod("tasks.GameUi.page", page_main=object(), page_awake_zones=object(), page_shikigami_records=object()),
+            "tasks.EvoZone": _stub_mod("tasks.EvoZone", __path__=[]),
+            "tasks.EvoZone.assets": _stub_mod("tasks.EvoZone.assets", EvoZoneAssets=type("EA", (), {})),
+            "tasks.EvoZone.config": _stub_mod("tasks.EvoZone.config", EvoZone=object, UserStatus=object, KirinType=object),
+        }
+        with isolated_modules(evo_stubs):
+            ez_mod = load_module_from_path("tasks.EvoZone.script_task", REPO_ROOT / "tasks" / "EvoZone" / "script_task.py")
+            ez = ez_mod.ScriptTask.__new__(ez_mod.ScriptTask)
+            ez.L_LAYER_LIST = types.SimpleNamespace(array=["壹", "贰", "叁", "肆", "伍", "陆", "柒", "捌", "玖", "拾"])
+            queried = []
+            clicked = []
+            ez.list_find = lambda lst, name: (queried.append(name), (160, 400))[1]
+            ez.device = types.SimpleNamespace(click=lambda x=0, y=0: clicked.append((x, y)))
+            self.assertTrue(ez.check_layer("拾层"))
+            self.assertEqual(queried, ["拾"])
+            self.assertEqual(clicked, [(160, 400)])
+            ez.list_find = lambda lst, name: False
+            self.assertFalse(ez.check_layer("拾层"))
+
 
 if __name__ == "__main__":
     unittest.main()
