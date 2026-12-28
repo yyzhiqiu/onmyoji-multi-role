@@ -404,6 +404,53 @@ class TestUtilizeRule(unittest.TestCase):
         task.collect_realm_box("体力盒", ("box_ap",), "ap_extract")
         self.assertEqual(clicks, ["plant_tree_close"])
 
+    def test_phase3_vanished_top_card_downgrades_to_observed_runner_up(self):
+        """实测回归：第一阶段扫到斗鱼134+太鼓59，第三阶段134消失但扫到126时，降级复选126而非判无卡。"""
+        task = self.ScriptTask.__new__(self.ScriptTask)
+        task.screenshot = lambda: None
+        task.ap_max_num = 134
+        task.jade_max_num = 59
+        task._confirm_fallback_attempts = 0
+        task._current_utilize_rule = lambda: self.cfg_mod.UtilizeRule.TAIKO_FIRST
+        seen_calls = []
+
+        def fake_select_best(best_card_type=None, best_card_num=0, selected_card=False):
+            seen_calls.append((best_card_type, best_card_num, selected_card))
+            if best_card_num == 134:
+                task._last_confirm_observed_max = 126
+                return None
+            return True
+
+        task._current_select_best = fake_select_best
+        # First call: 134 vanished -> downgrades ap_max_num to 126, keeps jade_max_num=59, returns False to retry
+        self.assertFalse(task._select_optimal_resource_card())
+        self.assertEqual(task.ap_max_num, 126)
+        self.assertEqual(task.jade_max_num, 59)
+        self.assertEqual(task._confirm_fallback_attempts, 1)
+        # Second call: picks 斗鱼@126 and succeeds
+        self.assertTrue(task._select_optimal_resource_card())
+        self.assertEqual(seen_calls, [("斗鱼", 134, True), ("斗鱼", 126, True)])
+        self.assertEqual((task.ap_max_num, task.jade_max_num), (0, 0))
+
+    def test_defer_foster_no_candidate_uses_short_backoff_for_no_card_and_day_for_no_shikigami(self):
+        task = self.ScriptTask.__new__(self.ScriptTask)
+        task.goto_realm = lambda: None
+        scheduled = []
+        task.set_next_run = lambda **kw: scheduled.append(kw)
+        task._foster_no_card_backoff_minutes = lambda: 30
+
+        before = datetime.datetime.now()
+        task.defer_foster_no_candidate("未找到符合条件的可寄养卡")
+        self.assertIn("30 分钟后复查", task.result_message)
+        delta_min = (scheduled[-1]["target"] - before).total_seconds() / 60.0
+        self.assertTrue(29.0 <= delta_min <= 32.0, delta_min)
+
+        before2 = datetime.datetime.now()
+        task.defer_foster_no_candidate("没有可用的未满级寄养式神", no_shikigami=True)
+        self.assertIn("一天后复查", task.result_message)
+        delta_hr = (scheduled[-1]["target"] - before2).total_seconds() / 3600.0
+        self.assertTrue(23.5 <= delta_hr <= 24.5, delta_hr)
+
 
 if __name__ == "__main__":
     unittest.main()

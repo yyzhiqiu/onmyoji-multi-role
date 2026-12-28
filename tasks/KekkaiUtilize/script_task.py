@@ -785,14 +785,19 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
                                 control_name='邮箱一键领取确认',
                             )
                             confirm_clicked = True
+                            # 点完确认后领奖横幅动画才开始出现，补足等待窗口
+                            settle_deadline = max(settle_deadline, time.monotonic() + 10.0)
                             continue
                         if self.appear(self.I_UI_REWARD) or st.reward_visible:
                             logger.info('每日领邮箱：关闭获得奖励弹窗')
+                            if hasattr(self.device, 'click_record_clear'):
+                                self.device.click_record_clear()
                             self.device.click(
                                 x=PT_MAIL_REWARD_DISMISS[0],
                                 y=PT_MAIL_REWARD_DISMISS[1],
                                 control_name='邮箱奖励关闭',
                             )
+                            settle_deadline = max(settle_deadline, time.monotonic() + 6.0)
                             time.sleep(0.8)
                             continue
                         if st.empty_hint or (st.is_open and st.claim_point is None):
@@ -808,12 +813,16 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
                 raise
             finally:
                 if not aborting:
-                    close_deadline = time.monotonic() + 12.0
+                    close_deadline = time.monotonic() + 25.0
+                    returned_main = False
                     while time.monotonic() < close_deadline:
                         self.screenshot()
                         if page_main.recognizer.evaluate(self):
+                            returned_main = True
                             break
                         if self.appear_then_click(self.I_UI_REWARD, interval=1.0):
+                            if hasattr(self.device, 'click_record_clear'):
+                                self.device.click_record_clear()
                             time.sleep(0.7)
                             continue
                         if self.appear_then_click(self.I_UI_BACK_RED, interval=1.5):
@@ -821,6 +830,13 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
                             continue
                         self.device.click(x=PT_MAIL_CLOSE_X[0], y=PT_MAIL_CLOSE_X[1], control_name='关闭邮箱')
                         time.sleep(1.2)
+                    if not returned_main:
+                        try:
+                            self.goto_page(page_main, timeout=20)
+                        except CRITICAL_TASK_EXCEPTIONS:
+                            raise
+                        except Exception as close_exc:
+                            logger.warning(f'每日领邮箱收尾返回庭院未完成：{close_exc}')
         except CRITICAL_TASK_EXCEPTIONS:
             raise
         except Exception as exc:
@@ -1068,6 +1084,7 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
             label = '同区' if scope == SelectFriendList.SAME_SERVER else '跨区'
             logger.info(f'开始检查{label}好友的结界卡')
             self.ap_max_num = self.jade_max_num = 0
+            self._confirm_fallback_attempts = 0
             self.excluded_friends = set()
             for _ in range(12):
                 self.screenshot()
@@ -1081,7 +1098,10 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
                     self.return_to_own_growth()
                     if not self.own_slot_empty():
                         return self.record_utilize_time(con)
-                    return self.defer_foster_no_candidate('当前可见候选没有可用的未满级寄养式神（已依次检查 N/素材/R/SR/SSR/SP）')
+                    return self.defer_foster_no_candidate(
+                        '当前可见候选没有可用的未满级寄养式神（已依次检查 N/素材/R/SR/SSR/SP）',
+                        no_shikigami=True,
+                    )
                 if result == 'no_candidate':
                     logger.info(f'{label}列表本轮未发现符合条件的可寄养卡')
                     break
@@ -1763,11 +1783,45 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
     def choose_foster_candidate(preferred, states):
         return _choose_foster_candidate(preferred, states)
 
-    def defer_foster_no_candidate(self, reason):
-        self.result_message = reason + '，已安排一天后复查'
+    FOSTER_NO_CARD_BACKOFF_MINUTES = (30, 60, 90)
+
+    def _foster_no_card_backoff_minutes(self) -> int:
+        pid = getattr(getattr(self, 'config', None), 'config_name', '') or ''
+        if not pid:
+            return self.FOSTER_NO_CARD_BACKOFF_MINUTES[0]
+        try:
+            from module.role_store import database
+            with database() as db:
+                rows = db.execute(
+                    """
+                    SELECT h.status FROM history AS h
+                    JOIN workspace AS w ON w.account=h.a AND w.zone=h.zone
+                    WHERE w.id=? AND h.task='KekkaiUtilize' AND h.status != '待核对'
+                    ORDER BY h.stamp DESC, h.rowid DESC LIMIT 5
+                    """,
+                    (pid,),
+                ).fetchall()
+            consecutive = 0
+            for row in rows:
+                status = row[0] if isinstance(row, (tuple, list)) else row['status']
+                if not str(status or '').startswith('未找到符合条件的可寄养卡'):
+                    break
+                consecutive += 1
+            idx = min(consecutive, len(self.FOSTER_NO_CARD_BACKOFF_MINUTES) - 1)
+            return self.FOSTER_NO_CARD_BACKOFF_MINUTES[idx]
+        except Exception:
+            return self.FOSTER_NO_CARD_BACKOFF_MINUTES[0]
+
+    def defer_foster_no_candidate(self, reason, *, no_shikigami: bool = False):
+        if no_shikigami:
+            self.result_message = reason + '，已安排一天后复查'
+            target = datetime.now() + timedelta(days=1)
+        else:
+            minutes = self._foster_no_card_backoff_minutes()
+            self.result_message = f'{reason}，已安排 {minutes} 分钟后复查'
+            target = datetime.now() + timedelta(minutes=minutes)
         logger.info(self.result_message)
-        self.set_next_run(task='KekkaiUtilize', server=False,
-                          target=datetime.now() + timedelta(days=1))
+        self.set_next_run(task='KekkaiUtilize', server=False, target=target)
         self.goto_realm()
         return False
 
@@ -1918,7 +1972,30 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
         if self._current_select_best(res_type, target, selected_card=True):
             logger.info(f'✅ {res_type}卡确认成功，重置状态')
             self.ap_max_num, self.jade_max_num = 0, 0
+            self._confirm_fallback_attempts = 0
             return True
+
+        # 目标卡在第一阶段到第三阶段期间可能刚被别人抢走：不要直接整表判无卡，
+        # 按第三阶段实测到的同类次优值（严格低于已消失的 target）降级复选，并保留另一资源记录。
+        observed = int(getattr(self, '_last_confirm_observed_max', 0) or 0)
+        downgraded = observed if 0 < observed < target else 0
+        if res_type == '斗鱼':
+            self.ap_max_num = downgraded
+        elif res_type == '太鼓':
+            self.jade_max_num = downgraded
+        fallback_attempts = int(getattr(self, '_confirm_fallback_attempts', 0) or 0)
+        if (
+            fallback_attempts < 2
+            and (self.ap_max_num > 0 or self.jade_max_num > 0)
+            and self._pick_optimal_resource(rule, self.ap_max_num, self.jade_max_num) is not None
+        ):
+            self._confirm_fallback_attempts = fallback_attempts + 1
+            logger.warning(
+                f'❌ {res_type}@{target} 已消失，按本轮实测次优候选降级复选'
+                f'（第 {self._confirm_fallback_attempts}/2 次 | 斗鱼:{self.ap_max_num} 太鼓:{self.jade_max_num}）'
+            )
+            return False
+
         logger.warning(f'❌ {res_type}卡确认失败，重置状态')
         self.ap_max_num, self.jade_max_num = 0, 0
         return False
@@ -1952,6 +2029,8 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
         miss_count = 0  # 连续无卡计数器
         seen_in_pass: set[bytes] = set()
         prev_page_avatars: frozenset[bytes] | None = None
+        if selected_card:
+            self._last_confirm_observed_max = 0
 
         def _row_avatar_hash(frame_img, area) -> bytes | None:
             import cv2
@@ -2052,6 +2131,8 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
                     setattr(self, record_attr, card_value)
 
                 if selected_card:  # 确认选择模式
+                    if card_type == best_card_type and card_value > int(getattr(self, '_last_confirm_observed_max', 0) or 0):
+                        self._last_confirm_observed_max = card_value
                     # 检查是否符合选择条件
                     if (card_type == best_card_type) and (card_value >= best_card_num):
                         logger.info(f'已核对候选卡: {card_type} | 当前值: {card_value} ≥ 目标值: {best_card_num}')

@@ -2202,7 +2202,47 @@ class TestDailyMailMatrixDiagnosticsAndTailSlimming(unittest.TestCase):
                            (now_ts + 10, "r" + "1" * 24, "KekkaiUtilize", "执行任务", "信息", "身份已核对，开始执行"))
                 db.commit()
                 self.assertEqual(rd._count_consecutive_handoff_stalls(db), 0)
+
+                # Fixed-window precheck: DemonEncounter & Hunt defer cleanly without switching accounts
+                cfg_stub = types.SimpleNamespace(
+                    model=types.SimpleNamespace(
+                        hunt=types.SimpleNamespace(
+                            hunt_time=types.SimpleNamespace(kirin_time="11:00:00", netherworld_time="17:00:00")
+                        )
+                    )
+                )
+                # Sunday 10:40 -> DemonEncounter deferred to today 17:00, Hunt (Netherworld) deferred to today 17:00
+                sun_am = datetime(2026, 12, 27, 10, 40, 0)
+                de_res = rd._precheck_fixed_window_target("DemonEncounter", cfg_stub, sun_am)
+                self.assertIsNotNone(de_res)
+                self.assertEqual(de_res[0], datetime(2026, 12, 27, 17, 0, 0))
+                hunt_sun = rd._precheck_fixed_window_target("Hunt", cfg_stub, sun_am)
+                self.assertIsNotNone(hunt_sun)
+                self.assertEqual(hunt_sun[0], datetime(2026, 12, 27, 17, 0, 0))
+                # Inside window (Sunday 17:05) -> None (run normally)
+                sun_pm = datetime(2026, 12, 27, 17, 5, 0)
+                self.assertIsNone(rd._precheck_fixed_window_target("DemonEncounter", cfg_stub, sun_pm))
+                self.assertIsNone(rd._precheck_fixed_window_target("Hunt", cfg_stub, sun_pm))
+                # Monday 05:30 -> Kirin deferred to today 11:00; Monday 10:00 -> None (inside Kirin 06:00-23:00)
+                mon_early = datetime(2026, 12, 28, 5, 30, 0)
+                hunt_mon = rd._precheck_fixed_window_target("Hunt", cfg_stub, mon_early)
+                self.assertIsNotNone(hunt_mon)
+                self.assertEqual(hunt_mon[0], datetime(2026, 12, 28, 11, 0, 0))
+                self.assertIsNone(rd._precheck_fixed_window_target("Hunt", cfg_stub, datetime(2026, 12, 28, 10, 0, 0)))
+                # Sunday 23:30 -> Monday Kirin 11:00; DemonEncounter -> Monday 17:00
+                sun_late = datetime(2026, 12, 27, 23, 30, 0)
+                self.assertEqual(rd._precheck_fixed_window_target("Hunt", cfg_stub, sun_late)[0], datetime(2026, 12, 28, 11, 0, 0))
+                self.assertEqual(rd._precheck_fixed_window_target("DemonEncounter", cfg_stub, sun_late)[0], datetime(2026, 12, 28, 17, 0, 0))
+                # Non-fixed-window tasks are unaffected
+                self.assertIsNone(rd._precheck_fixed_window_target("KekkaiUtilize", cfg_stub, sun_am))
             db.close()
+
+        de_src = (REPO_ROOT / "tasks" / "DemonEncounter" / "script_task.py").read_text(encoding="utf-8")
+        self.assertIn("datetime(now.year, now.month, now.day, 17, 0, 0)", de_src)
+        self.assertNotIn("17, 30, 0", de_src)
+        ku_src = (REPO_ROOT / "tasks" / "KekkaiUtilize" / "script_task.py").read_text(encoding="utf-8")
+        self.assertIn("close_deadline = time.monotonic() + 25.0", ku_src)
+        self.assertIn("self.goto_page(page_main, timeout=20)", ku_src)
 
 
 if __name__ == "__main__":

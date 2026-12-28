@@ -930,20 +930,20 @@ class ScriptTask(GameUi, GeneralBattle, DemonEncounterAssets, SwitchSoul):
         """
         检查时间是否正确，
         如果正确就继续
-        如果不在17:00到22:00之间,就推迟到下一个 17:30
+        如果不在17:00到23:00之间,就推迟到下一个 17:00
         :return:
         """
         now = datetime.now()
         if now.hour < 17:
-            # 17点之前，推迟到当天的17点半
-            logger.info('Before 17:00, wait to 17:30')
-            target_time = datetime(now.year, now.month, now.day, 17, 30, 0)
+            # 17点之前，推迟到当天的17点整
+            logger.info('Before 17:00, wait to 17:00')
+            target_time = datetime(now.year, now.month, now.day, 17, 0, 0)
             self.set_next_run(task='DemonEncounter', success=False, finish=False, target=target_time)
             return False
         elif now.hour >= 23:
-            # 23点之后，推迟到第二天的17:30
-            logger.info('After 23:00, wait to 17:30')
-            target_time = datetime(now.year, now.month, now.day, 17, 30, 0) + timedelta(days=1)
+            # 23点之后，推迟到第二天的17:00
+            logger.info('After 23:00, wait to 17:00')
+            target_time = datetime(now.year, now.month, now.day, 17, 0, 0) + timedelta(days=1)
             self.set_next_run(task='DemonEncounter', success=False, finish=False, target=target_time)
             return False
         else:

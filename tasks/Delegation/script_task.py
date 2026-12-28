@@ -448,6 +448,8 @@ class ScriptTask(GameUi, DelegationAssets):
                 if confirming:
                     claimed += 1
                     confirming = False
+                    dialogue_clicks = 0
+                    self._clear_scroll_stuck_guard()
                     last_progress = now
                 point = self.completed_card()
                 if point is None:
@@ -491,6 +493,10 @@ class ScriptTask(GameUi, DelegationAssets):
             key = (action, dialogue if dialogue else (point[1] // 32 if isinstance(point,tuple) else point.name))
             if key != previous:
                 attempts, next_input = 0, 0
+                if action == '继续委派对白':
+                    # 对白文字已推进到新一句：重置设备连点记录，避免连领多单委派时误触连点保护。
+                    # 同一句卡死仍由 attempts >= 2 与单次 dialogue_clicks >= 16 双重守住。
+                    self._clear_scroll_stuck_guard()
             if now < next_input:
                 continue
             if attempts >= 2:

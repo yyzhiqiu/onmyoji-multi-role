@@ -1,6 +1,6 @@
 """同一台模拟器，一次执行一个已核验身份的角色任务。"""
 import copy
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, time as dt_time, timedelta, timezone
 import functools
 import inspect
 import json
@@ -222,6 +222,64 @@ def consume_task_soft_fail(db, pid: str, command: str):
 
 def reset_task_soft_fail(db, pid: str, command: str):
     db.execute('DELETE FROM meta WHERE k=?', (f'task_soft_fail:{pid}:{command}',))
+
+
+def _parse_hhmmss(raw, default_hms: tuple[int, int, int]) -> dt_time:
+    if isinstance(raw, dt_time):
+        return raw
+    text = str(raw or '').strip()
+    parts = text.split(':')
+    try:
+        if len(parts) == 3:
+            return dt_time(int(parts[0]), int(parts[1]), int(parts[2]))
+        if len(parts) == 2:
+            return dt_time(int(parts[0]), int(parts[1]), 0)
+    except ValueError:
+        pass
+    return dt_time(*default_hms)
+
+
+def _precheck_fixed_window_target(command: str, config, now_dt: datetime) -> tuple[datetime, str] | None:
+    """对固定开放时段的活动任务在切号前预检；未开场或已过时段直接推进 next_run，免去无效切号。"""
+    if command == 'DemonEncounter':
+        if now_dt.hour < 17:
+            target = now_dt.replace(hour=17, minute=0, second=0, microsecond=0)
+            return target, '未到 17:00 逢魔时段，已直接排至今日 17:00（免切号）'
+        if now_dt.hour >= 23:
+            target = (now_dt + timedelta(days=1)).replace(hour=17, minute=0, second=0, microsecond=0)
+            return target, '今日逢魔时段已过，已直接排至明日 17:00（免切号）'
+        return None
+
+    if command == 'Hunt':
+        hunt_cfg = getattr(getattr(config, 'model', None), 'hunt', None)
+        hunt_time = getattr(hunt_cfg, 'hunt_time', None)
+        kirin_t = _parse_hhmmss(getattr(hunt_time, 'kirin_time', None), (9, 0, 0))
+        nw_t = _parse_hhmmss(getattr(hunt_time, 'netherworld_time', None), (17, 0, 0))
+        dow = now_dt.weekday()
+        today_kirin = 0 <= dow <= 3
+        tomorrow_kirin = not (3 <= dow <= 5)
+        now_t = now_dt.time()
+        if today_kirin:
+            if now_t < dt_time(6, 0):
+                t_use = kirin_t if kirin_t >= dt_time(6, 0) else dt_time(6, 0)
+                target = now_dt.replace(hour=t_use.hour, minute=t_use.minute, second=t_use.second, microsecond=0)
+                return target, f'未到 06:00 麒麟时段，已直接排至今日 {t_use.strftime("%H:%M")}（免切号）'
+            if now_t > dt_time(23, 0):
+                nxt_t = kirin_t if tomorrow_kirin else nw_t
+                target = (now_dt + timedelta(days=1)).replace(hour=nxt_t.hour, minute=nxt_t.minute, second=nxt_t.second, microsecond=0)
+                return target, f'今日麒麟时段已过，已直接排至明日 {nxt_t.strftime("%H:%M")}（免切号）'
+        else:
+            if now_t < dt_time(17, 0):
+                t_use = nw_t if nw_t >= dt_time(17, 0) else dt_time(17, 0)
+                target = now_dt.replace(hour=t_use.hour, minute=t_use.minute, second=t_use.second, microsecond=0)
+                return target, f'未到 17:00 阴界之门时段，已直接排至今日 {t_use.strftime("%H:%M")}（免切号）'
+            if now_t > dt_time(23, 0):
+                nxt_t = kirin_t if tomorrow_kirin else nw_t
+                target = (now_dt + timedelta(days=1)).replace(hour=nxt_t.hour, minute=nxt_t.minute, second=nxt_t.second, microsecond=0)
+                return target, f'今日阴界之门时段已过，已直接排至明日 {nxt_t.strftime("%H:%M")}（免切号）'
+        return None
+
+    return None
 
 
 def _call_task_delay_target(cfg, task: str, target_dt: datetime) -> None:
@@ -1671,6 +1729,22 @@ def serve():
 
                 when, _, acct_from_choice, _, pid, command = choice
                 due_str = str(when)
+                if command in _NARROW_WINDOW_TASKS:
+                    try:
+                        pre_cfg = Config(pid)
+                        precheck = _precheck_fixed_window_target(command, pre_cfg, now_naive_shanghai())
+                    except Exception:
+                        precheck = None
+                    if precheck is not None:
+                        target_dt, pre_reason = precheck
+                        try:
+                            _call_task_delay_target(pre_cfg, command, target_dt)
+                            cache.pop(pid, None)
+                            board.record(pid, command, '结束', '信息', pre_reason)
+                            logger.info(f'窗口预检免切号 | {pid} | {command} | {pre_reason}')
+                            continue
+                        except Exception:
+                            logger.exception(f'窗口预检推进下次时间失败 | {pid} | {command}')
                 if not profiles.select_job(pid, command, due_str):
                     continue
                 last_account = acct_from_choice

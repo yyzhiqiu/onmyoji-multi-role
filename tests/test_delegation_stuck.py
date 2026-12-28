@@ -339,6 +339,66 @@ class TestCheckRewardStuckScreenshot(unittest.TestCase):
         self.assertTrue(task.device.saved[0].startswith("log/screenshots/delegation-stuck-"))
         self.assertEqual(calls, [mod.page_delegation])
 
+    def test_check_reward_clears_click_record_when_dialogue_advances(self):
+        """场景 10：连领多单委派对白推进时清空设备连点记录，避免误触 Too many click。"""
+        task = make_task(FakeClock())
+        real_mono = mod.time.monotonic
+        real_dlg = mod.dialogue_text
+        real_btns = mod.result_buttons
+        clock = {"t": 0.0}
+
+        def tick():
+            clock["t"] += 2.0
+            return clock["t"]
+
+        clears = []
+        clicks = []
+        state = {"stage": "list_done", "dlg_idx": 0}
+        dialogues = ["第一句对白", "第二句对白", "第三句对白"]
+
+        def fake_click(**kw):
+            action = kw["control_name"]
+            clicks.append(action)
+            if action == "打开已完成委派":
+                state["stage"] = "dialogue"
+            elif action == "继续委派对白":
+                state["dlg_idx"] += 1
+                if state["dlg_idx"] >= len(dialogues):
+                    state["stage"] = "complete_btn"
+            elif action == "完成任务":
+                state["stage"] = "list_empty"
+
+        task.device.click_record_clear = lambda: clears.append("click")
+        task.device.stuck_record_clear = lambda: clears.append("stuck")
+        task.device.click = fake_click
+        task.screenshot = lambda: None
+        task.completed_card = lambda: (500, 300) if state["stage"] == "list_done" else None
+
+        def fake_appear(btn, *a, **k):
+            if btn is task.I_CHECK_DELEGATION:
+                return state["stage"] in ("list_done", "list_empty")
+            return False
+
+        task.appear = fake_appear
+        mod.time.monotonic = tick
+        mod.result_buttons = lambda _t: [(640, 500)] if state["stage"] == "complete_btn" else []
+        mod.dialogue_text = lambda _t, **kw: (
+            dialogues[state["dlg_idx"]]
+            if state["stage"] == "dialogue" and state["dlg_idx"] < len(dialogues)
+            else ""
+        )
+        try:
+            claimed = task.check_reward()
+        finally:
+            mod.time.monotonic = real_mono
+            mod.dialogue_text = real_dlg
+            mod.result_buttons = real_btns
+
+        self.assertEqual(claimed, 1)
+        self.assertEqual(clicks.count("继续委派对白"), 3)
+        # Cleared click_record on each distinct dialogue advance AND when completing the item
+        self.assertGreaterEqual(clears.count("click"), 4)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
