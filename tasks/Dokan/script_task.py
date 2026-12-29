@@ -1143,8 +1143,13 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                 logger.info('[WelfareDokan] 已成功建立本寮道馆并关闭信息窗')
                 return True, 'created_dokan', False
 
-            if self.appear(self.I_RYOU_DOKAN_CREATE_DOKAN_ENSURE):
-                self.ui_click_until_disappear(self.I_RYOU_DOKAN_CREATE_DOKAN_ENSURE, interval=1.2)
+            if self.appear(self.I_RYOU_DOKAN_CREATE_DOKAN_ENSURE) or self.appear(self.I_RYOU_DOKAN_EXIT_ENSURE):
+                btn = (
+                    self.I_RYOU_DOKAN_CREATE_DOKAN_ENSURE
+                    if self.appear(self.I_RYOU_DOKAN_CREATE_DOKAN_ENSURE)
+                    else self.I_RYOU_DOKAN_EXIT_ENSURE
+                )
+                self.click(btn, interval=1.2)
                 confirmed_once = True
                 sleep(1.2)
                 continue
@@ -1478,23 +1483,31 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
         bottom_tokens = self._ocr_region_tokens(
             roi=(panel_x_min, max(0, img_h - 120), img_w, img_h), min_score=0.50, offset_global=True
         )
-        click_pt = (img_w - 120, int(img_h * 0.89))
+        click_pt = (img_w - 115, int(img_h * 0.89))
         for tok in bottom_tokens:
             if tok.text.isdigit():
-                click_pt = (int(round(tok.cx)), max(10, int(round(tok.cy - 22))))
+                click_pt = (int(round(tok.cx)), max(10, int(round(tok.cy - 36))))
                 break
 
-        confirm_deadline = time.monotonic() + 7.0
+        # Click the green refresh circle first, then confirm modal (supports 2026 yellow 「确定」)
+        self.device.click(x=click_pt[0], y=click_pt[1], control_name='道馆_点刷新列表')
+        sleep(1.0)
+        confirm_deadline = time.monotonic() + 12.0
         confirmed = False
         notice_cat = None
+        last_refresh_click = time.monotonic()
         while time.monotonic() < confirm_deadline:
             self.screenshot()
             if self.appear(self.I_REFRESH_ENSURE):
-                self.ui_click_until_disappear(self.I_REFRESH_ENSURE, interval=1.2)
+                self.click(self.I_REFRESH_ENSURE, interval=1.0)
+                confirmed = True
+                break
+            if self.appear(self.I_RYOU_DOKAN_EXIT_ENSURE):
+                self.click(self.I_RYOU_DOKAN_EXIT_ENSURE, interval=1.0)
                 confirmed = True
                 break
             modal_tokens = self._ocr_region_tokens(
-                roi=(260, 140, 1040, 560), min_score=0.50, offset_global=True
+                roi=(260, 140, 1040, 560), min_score=0.45, offset_global=True
             )
             cat, txt = classify_dokan_notice(modal_tokens)
             if cat in ('insufficient_medals', 'no_permission', 'cooldown'):
@@ -1504,17 +1517,27 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                     ('确定', '确认', '取消'), roi=(480, 340, 960, 560), control_name='道馆_关闭刷新提示'
                 )
                 break
-            if self._click_ocr_keyword(
-                ('确定', '确认'), roi=(520, 340, 960, 560), control_name='道馆_确认刷新'
-            ):
+            confirm_tok = next(
+                (t for t in modal_tokens if t.cx >= 520 and t.cy >= 340 and any(k in t.text for k in ('确定', '确认'))),
+                None,
+            )
+            if confirm_tok is not None:
+                self.device.click(
+                    x=int(round(confirm_tok.cx)),
+                    y=int(round(confirm_tok.cy)),
+                    control_name='道馆_确认刷新',
+                )
                 confirmed = True
                 break
-            self.device.click(x=click_pt[0], y=click_pt[1], control_name='道馆_点刷新列表')
-            sleep(1.0)
+            if time.monotonic() - last_refresh_click >= 3.2:
+                last_refresh_click = time.monotonic()
+                self.device.click(x=click_pt[0], y=click_pt[1], control_name='道馆_点刷新列表')
+            sleep(0.8)
         if confirmed:
             sleep(2.4)
             logger.info('[WelfareDokan] 已使用寮勋章刷新道馆推荐列表')
         elif not notice_cat:
+            self._capture_dokan_debug_shot('refresh_modal_miss')
             logger.warning('[WelfareDokan] 刷新弹窗未出现（可能勋章不足或刷新冷却）')
         return confirmed, notice_cat
 
@@ -1981,13 +2004,25 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                                 )
                                 return 'not_found', f'暂不可开启（{ntxt}）'
 
-                            if self.appear(self.I_CHALLENGE_ENSURE):
-                                self.ui_click_until_disappear(self.I_CHALLENGE_ENSURE, interval=1.2)
+                            if self.appear(self.I_CHALLENGE_ENSURE) or self.appear(self.I_RYOU_DOKAN_EXIT_ENSURE):
+                                btn = (
+                                    self.I_CHALLENGE_ENSURE
+                                    if self.appear(self.I_CHALLENGE_ENSURE)
+                                    else self.I_RYOU_DOKAN_EXIT_ENSURE
+                                )
+                                self.click(btn, interval=1.0)
                                 sleep(1.4)
                                 continue
-                            if self._click_ocr_keyword(
-                                ('确定', '确认'), roi=(520, 340, 960, 560), control_name='道馆_确认开战'
-                            ):
+                            confirm_tok = next(
+                                (t for t in notice_tokens if t.cx >= 520 and t.cy >= 340 and any(k in t.text for k in ('确定', '确认'))),
+                                None,
+                            )
+                            if confirm_tok is not None:
+                                self.device.click(
+                                    x=int(round(confirm_tok.cx)),
+                                    y=int(round(confirm_tok.cy)),
+                                    control_name='道馆_确认开战',
+                                )
                                 sleep(1.4)
                                 continue
                             if self.appear_then_click(self.I_CENTER_CHALLENGE, interval=1.5):
@@ -2070,8 +2105,13 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                 or self.appear(self.I_RYOU_DOKAN_FAILED_VOTE_KEEP_BOUNTY)
             ):
                 return True
-            if self.appear(self.I_RYOU_DOKAN_QUIT_BATTLE_ENSURE):
-                self.ui_click_until_disappear(self.I_RYOU_DOKAN_QUIT_BATTLE_ENSURE, interval=1.2)
+            if self.appear(self.I_RYOU_DOKAN_QUIT_BATTLE_ENSURE) or self.appear(self.I_RYOU_DOKAN_EXIT_ENSURE):
+                btn = (
+                    self.I_RYOU_DOKAN_QUIT_BATTLE_ENSURE
+                    if self.appear(self.I_RYOU_DOKAN_QUIT_BATTLE_ENSURE)
+                    else self.I_RYOU_DOKAN_EXIT_ENSURE
+                )
+                self.click(btn, interval=1.0)
                 sleep(0.8)
                 continue
             if self._click_ocr_keyword(
@@ -2267,9 +2307,14 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                     sleep(1.2)
                     continue
 
-            # Step B: Confirm abandon popup (template + OCR fallback, also check abandon-wait/no-permission)
-            if self.appear(self.I_DOKAN_ABANDONED_TOPPA_ENSURE):
-                self.click(self.I_DOKAN_ABANDONED_TOPPA_ENSURE, interval=1.5)
+            # Step B: Confirm abandon popup (template + 2026 yellow confirm + OCR fallback)
+            if self.appear(self.I_DOKAN_ABANDONED_TOPPA_ENSURE) or self.appear(self.I_RYOU_DOKAN_EXIT_ENSURE):
+                btn = (
+                    self.I_DOKAN_ABANDONED_TOPPA_ENSURE
+                    if self.appear(self.I_DOKAN_ABANDONED_TOPPA_ENSURE)
+                    else self.I_RYOU_DOKAN_EXIT_ENSURE
+                )
+                self.click(btn, interval=1.2)
                 sleep(1.0)
                 continue
             center_tokens = self._ocr_region_tokens(
