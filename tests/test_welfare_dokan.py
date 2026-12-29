@@ -266,10 +266,15 @@ class TestWelfareDokanRecognition(unittest.TestCase):
             _tok("阵容", 475, 686),
         ]
         self.assertEqual(find_create_dokan_anchor(tokens, img_height=720), (365.0, 686.0))
-        # Measured greyed-out 「建立道馆」 from live screenshot -> already established (False)
-        self.assertFalse(is_create_dokan_button_active(mean_sat=0.097, colorful_ratio=0.006))
+        # Merged RapidOCR bottom-bar token 「我的道馆建立道馆」 (left=200..right=412) -> interpolates to x=359.0
+        merged_tok = OcrToken("我的道馆建立道馆", 0.96, 306.0, 679.0, 200.0, 668.0, 412.0, 690.0)
+        mx, my = find_create_dokan_anchor([merged_tok], img_height=720)
+        self.assertAlmostEqual(mx, 359.0, delta=1.0)
+        self.assertAlmostEqual(my, 679.0, delta=0.5)
+        # Measured greyed-out 「建立道馆」 inner core -> already established (False)
+        self.assertFalse(is_create_dokan_button_active(mean_sat=0.021, colorful_ratio=0.001))
         # Measured colored icons from live screenshot -> needs creation (True)
-        self.assertTrue(is_create_dokan_button_active(mean_sat=0.317, colorful_ratio=0.389))
+        self.assertTrue(is_create_dokan_button_active(mean_sat=0.379, colorful_ratio=0.576))
         self.assertTrue(is_create_dokan_button_active(mean_sat=0.333, colorful_ratio=0.453))
         # Borderline low-saturation noise -> stays False
         self.assertFalse(is_create_dokan_button_active(mean_sat=0.12, colorful_ratio=0.05))

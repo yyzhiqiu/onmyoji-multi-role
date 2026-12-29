@@ -581,19 +581,34 @@ def find_create_dokan_anchor(
     *,
     img_height: int = 720,
 ) -> tuple[float, float] | None:
-    """Locate the bottom-left ``建立道馆`` label center ``(cx, cy)``."""
+    """Locate the bottom-left ``建立道馆`` label center ``(cx, cy)``.
+
+    Handles both standalone ``建立道馆`` tokens and merged bottom-bar tokens
+    like ``我的道馆建立道馆`` by interpolating the substring center along
+    ``[tok.left, tok.right]``.
+    """
     min_y = max(0.0, float(img_height) - 160.0)
-    best: OcrToken | None = None
+    best: tuple[float, float, float] | None = None  # (score, sub_cx, cy)
     for tok in tokens:
-        if tok.cy < min_y or tok.cx > 640.0:
+        if tok.cy < min_y or tok.left > 640.0:
             continue
         txt = normalize_ocr_text(tok.text)
-        if "建立道馆" in txt or ("建立" in txt and "道馆" in txt):
-            if best is None or tok.score > best.score:
-                best = tok
+        idx = txt.find("建立道馆")
+        kw_len = 4
+        if idx < 0:
+            idx = txt.find("建立")
+            kw_len = 2
+            if idx < 0 or "道馆" not in txt:
+                continue
+        total_len = max(1, len(txt))
+        frac = (idx + kw_len / 2.0) / float(total_len)
+        width = max(0.0, tok.right - tok.left)
+        sub_cx = tok.left + frac * width if width > 1.0 else tok.cx
+        if best is None or tok.score > best[0]:
+            best = (tok.score, sub_cx, tok.cy)
     if best is None:
         return None
-    return (best.cx, best.cy)
+    return (best[1], best[2])
 
 
 def is_create_dokan_button_active(mean_sat: float, colorful_ratio: float) -> bool:

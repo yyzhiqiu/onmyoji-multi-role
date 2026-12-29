@@ -1083,12 +1083,14 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
         anchor = find_create_dokan_anchor(tokens, img_height=img_h)
         if anchor is not None:
             ax, ay = anchor
-            icon_roi = (int(round(ax - 38)), int(round(ay - 92)), int(round(ax + 38)), int(round(ay - 16)))
-            click_pt = (int(round(ax)), max(20, int(round(ay - 54))))
+            # 48x48 inner circle core directly above 「建立道馆」 label, excluding map corners
+            icon_roi = (int(round(ax - 24)), int(round(ay - 72)), int(round(ax + 24)), int(round(ay - 24)))
+            click_pt = (int(round(ax)), max(20, int(round(ay - 48))))
         elif self.appear(self.I_RYOU_DOKAN_CREATE_DOKAN):
             rx, ry, rw, rh = self.I_RYOU_DOKAN_CREATE_DOKAN.roi_front
-            icon_roi = (rx + 25, ry + 15, rx + max(45, rw - 25), ry + max(45, rh - 30))
-            click_pt = (rx + rw // 2, ry + rh // 2)
+            cx, cy = rx + rw // 2, ry + rh // 2 - 6
+            icon_roi = (cx - 24, cy - 24, cx + 24, cy + 24)
+            click_pt = (cx, cy)
         else:
             return False, None
 
