@@ -1366,13 +1366,13 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
         deadline = time.monotonic() + max(10.0, float(timeout))
         while time.monotonic() < deadline:
             self.screenshot()
-            if self.appear(self.I_CHECK_MAIN) or self.ui_page_appear(page_main):
+            if self.appear(self.I_CHECK_MAIN) or self.match_page_once(page_main):
                 return True
             if self.appear(self.I_CHECK_SHRIN) or self.appear(self.I_CHECK_GUILD):
                 try:
                     self.goto_page(page_main)
                     self.screenshot()
-                    if self.appear(self.I_CHECK_MAIN) or self.ui_page_appear(page_main):
+                    if self.appear(self.I_CHECK_MAIN) or self.match_page_once(page_main):
                         return True
                 except Exception as exc:
                     logger.warning(f'[WelfareDokan] goto_page(page_main) 异常，退回逐步返回: {exc}')
@@ -1428,9 +1428,9 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
         img_h, img_w = img.shape[:2]
         cx = max(200, img_w - 115)
         if direction == 'down':
-            p1, p2, cname = (cx, int(img_h * 0.24)), (cx, int(img_h * 0.72)), '道馆_上滑回看推荐列表'
+            p1, p2, cname = (cx - 3, int(img_h * 0.24)), (cx + 3, int(img_h * 0.72)), '道馆_上滑回看推荐列表'
         else:
-            p1, p2, cname = (cx, int(img_h * 0.72)), (cx, int(img_h * 0.24)), '道馆_下滑推荐列表'
+            p1, p2, cname = (cx - 3, int(img_h * 0.72)), (cx + 3, int(img_h * 0.24)), '道馆_下滑推荐列表'
         self.device.swipe(p1, p2, duration=(0.25, 0.45), control_name=cname)
         sleep(1.1)
 
@@ -1787,6 +1787,17 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                 img_h, img_w = img.shape[:2]
                 full_tokens = self._ocr_region_tokens(min_score=0.45)
 
+                # Right-hand guild drawer asynchronously populates ~1.5-2.5s after entering map or refreshing
+                cards = parse_right_panel_bounty_cards(full_tokens, img_width=img_w)
+                if swipe_idx == 0 and not cards:
+                    for _ in range(5):
+                        sleep(1.2)
+                        self.screenshot()
+                        full_tokens = self._ocr_region_tokens(min_score=0.45)
+                        cards = parse_right_panel_bounty_cards(full_tokens, img_width=img_w)
+                        if cards:
+                            break
+
                 # Pre-check 「建立道馆」 once per patrol: auto-create if colored (not established yet)
                 if not own_dokan_checked:
                     own_dokan_checked = True
@@ -1796,9 +1807,16 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                     if create_note == 'created_dokan':
                         self.screenshot()
                         full_tokens = self._ocr_region_tokens(min_score=0.45)
+                        cards = parse_right_panel_bounty_cards(full_tokens, img_width=img_w)
 
                 guild_funds = parse_guild_funds_wan(full_tokens, img_width=img_w)
-                cards = parse_right_panel_bounty_cards(full_tokens, img_width=img_w)
+                if guild_funds is None:
+                    top_toks = self._ocr_region_tokens(
+                        roi=(int(img_w * 0.45), 0, max(int(img_w * 0.45) + 40, img_w - 220), 80),
+                        min_score=0.45,
+                        offset_global=True,
+                    )
+                    guild_funds = parse_guild_funds_wan(top_toks, img_width=img_w)
                 sig = viewport_signature(cards)
                 logger.info(
                     f'[WelfareDokan] 巡检 pass={refreshes_done} page={swipe_idx} '
