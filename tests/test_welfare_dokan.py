@@ -249,6 +249,34 @@ class TestWelfareDokanRecognition(unittest.TestCase):
         self.assertFalse(ok)
         self.assertEqual(reason, "people_too_few=120<150")
 
+    def test_neighbor_map_guild_bounty_does_not_spoof_challenge_cost(self):
+        """Replays exact 1280x720 live dry-run frame where a 375万 neighbor pin sat above 62万 cost."""
+        detail_2x = [
+            _tok("馆主·允", 232, 44, 110, 30, 0.98),
+            _tok("防守人数", 466, 46, 120, 30, 0.92),
+            _tok("108人", 474, 100, 90, 30, 0.80),
+            _tok("375万", 704, 128, 80, 28, 0.99),  # Neighbor map pin above 「挑战」
+            _tok("防守成功", 466, 178, 120, 30, 0.99),
+            _tok("1次", 453, 231, 60, 28, 1.00),
+            _tok("62万", 635, 312, 80, 28, 0.98),   # Actual challenge cost below 「挑战」
+        ]
+        mask_raw = [_tok("0", 35, 28, 16, 16, 0.84), _tok("1", 34, 69, 16, 16, 0.99), _tok("10", 126, 69, 24, 16, 1.0)]
+        mask_up2 = [
+            _tok("0", 70, 57, 28, 28, 0.91),
+            _tok("o", 250, 57, 28, 28, 0.65),
+            _tok("1", 70, 138, 28, 28, 1.0),
+            _tok("10", 251, 139, 40, 28, 1.0),
+        ]
+        detail = parse_detail_card(
+            detail_2x, mask_raw, mask_up2, anchor_x=741.0, anchor_y=411.0, full_scale=0.5, mask_crop_size=(190.0, 110.0)
+        )
+        self.assertEqual(detail.defense_people, 108)
+        self.assertEqual(detail.defense_wins, 1)
+        self.assertEqual(detail.challenge_cost_wan, 62)
+        self.assertEqual(detail.mask_slots, (0, 0, 1, 10))
+        self.assertTrue(detail.any_mask_nonzero)
+        self.assertFalse(detail.all_masks_zero)
+
     def test_remain_attack_count_variants(self):
         self.assertEqual(parse_remain_attack_count([_tok("今日可挑战机会：1次", 640, 660)]), 1)
         self.assertEqual(parse_remain_attack_count([_tok("今日可挑战机会:0次", 640, 660)]), 0)

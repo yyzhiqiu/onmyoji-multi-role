@@ -453,16 +453,29 @@ def parse_detail_card(
                     defense_wins = 0
 
     challenge_cost_wan: int | None = None
-    ref_x = people_lbl.cx if people_lbl is not None else (wins_lbl.cx if wins_lbl is not None else None)
+    ref_x = wins_lbl.cx if wins_lbl is not None else (people_lbl.cx if people_lbl is not None else None)
+    ref_y = wins_lbl.cy if wins_lbl is not None else (people_lbl.cy + 65.0 if people_lbl is not None else None)
+    # The real challenge cost badge sits directly beneath 「挑战」 (~dx=+84, dy=+67 from 「防守成功」).
+    # Rejecting tokens above 「防守成功」 prevents neighboring map guild pins (e.g. 375万) from spoofing cost.
+    cost_candidates: list[tuple[float, int]] = []
     for tok in scaled_full:
         txt = normalize_ocr_text(tok.text)
         m = _WAN_RE.match(txt)
         if not m:
             continue
-        if ref_x is not None and tok.cx < ref_x + 15.0:
+        if ref_x is not None and not (ref_x + 25.0 <= tok.cx <= ref_x + 140.0):
             continue
-        challenge_cost_wan = int(m.group(1))
-        break
+        if ref_y is not None and tok.cy < ref_y + 25.0:
+            continue
+        dist = (
+            abs(tok.cx - (ref_x + 84.0)) + abs(tok.cy - (ref_y + 67.0))
+            if (ref_x is not None and ref_y is not None)
+            else 0.0
+        )
+        cost_candidates.append((dist, int(m.group(1))))
+    if cost_candidates:
+        cost_candidates.sort(key=lambda item: item[0])
+        challenge_cost_wan = cost_candidates[0][1]
 
     mask_slots, any_mask_nonzero = parse_mask_quadrants(
         mask_raw_tokens,
