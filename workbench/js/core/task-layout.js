@@ -13,6 +13,7 @@ export const TASK_SUBTITLES = Object.freeze({
   AreaBoss: "地域鬼王每日挑战",
   Delegation: "式神委派自动接取与收菜",
   Hunt: "阴界之门 / 麒麟狩猎战",
+  Dokan: "鑫鑫子福利寮道馆（20:30-21:00 巡检，只打成员跳过馆主）",
   RealmRaid: "个人结界突破",
   RyouToppa: "阴阳寮结界突破",
 });
@@ -44,6 +45,13 @@ export const GROUP_ORDER = Object.freeze({
     "bondlings",
     "consignment",
   ],
+  Dokan: [
+    "welfare_dokan_config",
+    "dokan_config",
+    "attack_count_config",
+    "general_battle_config",
+    "switch_soul_config",
+  ],
 });
 
 export const FOLDED_FIELD_RULES = Object.freeze({
@@ -68,6 +76,29 @@ export const FOLDED_FIELD_RULES = Object.freeze({
         "box_exp_waste",
       ],
       foldLabel: "结界收取细节与高级参数",
+    },
+  },
+  Dokan: {
+    dokan_config: {
+      primary: [
+        "dokan_attack_priority",
+        "try_start_dokan",
+        "monday_to_thursday",
+      ],
+      folded: [
+        "find_dokan_score",
+        "min_people_num",
+        "min_bounty",
+        "find_dokan_refresh_count",
+        "dokan_auto_cheering_while_cd",
+        "random_delay",
+        "anti_detect_click_fixed_random_area",
+        "switch_preset_enable",
+        "preset_group_1",
+        "preset_group_2",
+        "green_mark_shikigami_name",
+      ],
+      foldLabel: "传统道馆筛选与高级参数",
     },
   },
 });

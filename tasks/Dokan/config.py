@@ -4,14 +4,14 @@
 # @note     draft version without full test
 # github    https://github.com/roarhill/oas
 import re
-from datetime import datetime
+from datetime import datetime, time
 from enum import Enum
 
 from pydantic import BaseModel, Field
 
 from tasks.Component.GeneralBattle.config_general_battle import GeneralBattleConfig
 from tasks.Component.SwitchSoul.switch_soul_config import SwitchSoulConfig
-from tasks.Component.config_base import ConfigBase
+from tasks.Component.config_base import ConfigBase, Time
 from tasks.Component.config_scheduler import Scheduler
 
 
@@ -172,8 +172,30 @@ class DokanConfig(BaseModel):
         return int(tmp.group(1)), int(tmp.group(2))
 
 
+class WelfareDokanConfig(ConfigBase):
+    # 开启鑫鑫子福利寮道馆模式：仅开符合严格福利寮条件的道馆，只打成员不打馆主
+    enable: bool = Field(default=False, description='welfare_dokan_enable_help')
+    # 每日开始巡检时间（默认 20:30）
+    patrol_start_time: Time = Field(default=time(hour=20, minute=30, second=0),
+                                    description='welfare_patrol_start_help')
+    # 每日停止巡检时间（默认 21:00，到点不再新开巡检）
+    patrol_end_time: Time = Field(default=time(hour=21, minute=0, second=0),
+                                  description='welfare_patrol_end_help')
+    # 未发现福利寮时的巡检间隔（分钟，默认 5）
+    patrol_interval_minutes: int = Field(default=5, description='welfare_patrol_interval_help')
+    # 单次巡检使用寮勋章刷新的最大次数（默认 1）
+    refresh_per_patrol: int = Field(default=1, description='welfare_refresh_per_patrol_help')
+    # 每日最多突破场次（默认 2 场：第 1 场放弃选再战道馆，第 2 场放弃选保留赏金）
+    daily_max_rounds: int = Field(default=2, description='welfare_daily_max_rounds_help')
+    # 福利寮寮徽关键字（默认「鑫」）
+    badge_keyword: str = Field(default='鑫', description='welfare_badge_keyword_help')
+    # 福利寮最低防守人数过滤（0 表示不限，至少 1 人）
+    min_people_num: int = Field(default=0, description='welfare_min_people_help')
+
+
 class Dokan(ConfigBase):
     scheduler: Scheduler = Field(default_factory=Scheduler)
+    welfare_dokan_config: WelfareDokanConfig = Field(default_factory=WelfareDokanConfig)
     dokan_config: DokanConfig = Field(default_factory=DokanConfig)
     general_battle_config: GeneralBattleConfig = Field(default_factory=GeneralBattleConfig)
     switch_soul_config: SwitchSoulConfig = Field(default_factory=SwitchSoulConfig)

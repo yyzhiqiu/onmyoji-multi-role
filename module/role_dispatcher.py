@@ -44,10 +44,11 @@ SOFT_DEFER_MINUTES = {
     'DailyTrifles': 30,
     'DemonEncounter': 30,
     'Hunt': 20,
+    'Dokan': 15,
     'WeeklyTrifles': 30,
     'RichMan': 30,
 }
-_NARROW_WINDOW_TASKS = frozenset({'DemonEncounter', 'Hunt'})
+_NARROW_WINDOW_TASKS = frozenset({'DemonEncounter', 'Hunt', 'Dokan'})
 TASK_SOFT_FAIL_LIMIT = 2
 
 ENTRY_PAGES = {'title', 'yard', 'login', 'center', 'list', 'role_confirm', 'profile'}
@@ -277,6 +278,34 @@ def _precheck_fixed_window_target(command: str, config, now_dt: datetime) -> tup
                 nxt_t = kirin_t if tomorrow_kirin else nw_t
                 target = (now_dt + timedelta(days=1)).replace(hour=nxt_t.hour, minute=nxt_t.minute, second=nxt_t.second, microsecond=0)
                 return target, f'今日阴界之门时段已过，已直接排至明日 {nxt_t.strftime("%H:%M")}（免切号）'
+        return None
+
+    if command == 'Dokan':
+        dokan_cfg = getattr(getattr(config, 'model', None), 'dokan', None)
+        wcfg = getattr(dokan_cfg, 'welfare_dokan_config', None)
+        if wcfg is not None and getattr(wcfg, 'enable', False):
+            from tasks.Dokan.welfare_logic import compute_welfare_patrol_next_run, parse_hm
+            start_hm = parse_hm(getattr(wcfg, 'patrol_start_time', None), (20, 30))
+            end_hm = parse_hm(getattr(wcfg, 'patrol_end_time', None), (21, 0))
+            interval_min = int(getattr(wcfg, 'patrol_interval_minutes', 5) or 5)
+            target, in_window, reason = compute_welfare_patrol_next_run(
+                now_dt,
+                start_hm=start_hm,
+                end_hm=end_hm,
+                interval_min=interval_min,
+            )
+            if not in_window:
+                if reason == 'before_window':
+                    return (
+                        target,
+                        f'未到 {start_hm[0]:02d}:{start_hm[1]:02d} 福利寮巡检时段，'
+                        f'已直接排至今日 {target.strftime("%H:%M")}（免切号）',
+                    )
+                return (
+                    target,
+                    f'今日 {end_hm[0]:02d}:{end_hm[1]:02d} 福利寮巡检时段已过，'
+                    f'已直接排至明日 {target.strftime("%H:%M")}（免切号）',
+                )
         return None
 
     return None

@@ -21,6 +21,8 @@ describe("core/i18n unified fallback", () => {
     assert.equal(tr({}, "Guild", "Guild"), "阴阳寮");
     assert.equal(tr({}, "activation_config", "activation_config"), "挂卡设置");
     assert.equal(tr({}, "scheduler", "scheduler"), "调度计划");
+    assert.equal(tr({}, "welfare_dokan_config", "welfare_dokan_config"), "鑫鑫子福利寮道馆");
+    assert.equal(tr({}, "patrol_start_time", "patrol_start_time"), "每日开始巡检时间");
   });
 
   it("prefers server dict when present and falls back cleanly for unknown keys", () => {

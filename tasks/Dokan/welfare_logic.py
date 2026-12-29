@@ -1,0 +1,558 @@
+"""Pure-Python recognition, filtering, and patrol scheduling for 鑫鑫子福利寮道馆.
+
+Kept free of ``cv2`` / ``numpy`` imports so unit tests run directly under plain
+Python 3.10+ in CI and local environments.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, time as dt_time, timedelta
+import re
+from typing import Iterable, Sequence
+
+from module.ocr.vision_ocr import OcrToken, extract_ocr_tokens, normalize_ocr_text
+
+_WAN_RE = re.compile(r"^(\d+)万$")
+_WAN_SEARCH_RE = re.compile(r"(\d+)万")
+_PEOPLE_RE = re.compile(r"(\d+)\s*人?")
+_WINS_RE = re.compile(r"(\d+)\s*次?")
+_ZERO_LIKE_CHARS = frozenset({"0", "o", "O", "〇"})
+_ZERO_WINS_RE = re.compile(r"^[0oO〇]次?$")
+_REMAIN_INLINE_RE = re.compile(r"可挑战机会[:：]?(\d+)")
+_MASTER_MARKERS = ("馆主", "第一阵容", "第二阵容", "挑战馆主")
+
+
+@dataclass(frozen=True)
+class RightPanelCard:
+    """Single guild entry parsed from the right-hand recommendation drawer."""
+
+    bounty_wan: int
+    guild_name: str
+    cx: float
+    cy: float
+    bounty_top: float
+    bounty_bottom: float
+
+
+@dataclass(frozen=True)
+class DokanDetailInfo:
+    """Parsed fields from the center dokan detail popup card."""
+
+    anchor_x: float
+    anchor_y: float
+    defense_people: int | None
+    defense_wins: int | None
+    challenge_cost_wan: int | None
+    master_title: str
+    mask_slots: tuple[int | None, int | None, int | None, int | None]
+    any_mask_nonzero: bool
+    all_masks_zero: bool
+
+
+def tokens_from_ocr_words(
+    words: Iterable[object] | None,
+    *,
+    min_score: float = 0.45,
+    offset: tuple[float, float] = (0.0, 0.0),
+) -> list[OcrToken]:
+    """Convert raw OCR results to typed :class:`OcrToken` objects."""
+    return extract_ocr_tokens(words, min_score=min_score, offset=offset)
+
+
+def parse_remain_attack_count(tokens: Sequence[OcrToken], *, img_height: int = 720) -> int | None:
+    """Read remaining daily dokan attack count from bottom banner OCR tokens.
+
+    Returns ``0``, ``1``, ``2``, or ``None`` if unreadable.
+    """
+    bottom_min_y = max(0.0, float(img_height) - 150.0)
+    bottom_tokens = [t for t in tokens if t.cy >= bottom_min_y]
+    search_pool = bottom_tokens if bottom_tokens else list(tokens)
+
+    for tok in search_pool:
+        txt = normalize_ocr_text(tok.text)
+        if "已挑战成功" in txt or "今日道馆已" in txt:
+            return 0
+        m = _REMAIN_INLINE_RE.search(txt)
+        if m:
+            return int(m.group(1))
+
+    # Handle OCR splitting "今日可挑战机会：" and "2次" into adjacent tokens on the same row.
+    for tok in search_pool:
+        txt = normalize_ocr_text(tok.text)
+        if "挑战机会" not in txt and "可挑战" not in txt:
+            continue
+        for other in search_pool:
+            if other is tok:
+                continue
+            if abs(other.cy - tok.cy) > 28.0:
+                continue
+            if other.left < tok.left - 10.0 or other.left - tok.right > 160.0:
+                continue
+            otxt = normalize_ocr_text(other.text)
+            m = re.match(r"^(\d+)次?$", otxt)
+            if m:
+                return int(m.group(1))
+            if _ZERO_WINS_RE.match(otxt):
+                return 0
+    return None
+
+
+def parse_guild_funds_wan(
+    tokens: Sequence[OcrToken],
+    *,
+    img_width: int = 1280,
+    panel_x_min: float | None = None,
+) -> int | None:
+    """Read current guild funds (e.g. ``200万``) from the top status bar."""
+    px_min = float(max(0, img_width - 260)) if panel_x_min is None else float(panel_x_min)
+    left_min = float(img_width) * 0.40
+    candidates: list[tuple[float, int]] = []
+    for tok in tokens:
+        if tok.cy > 82.0 or tok.cx < left_min or tok.cx >= px_min:
+            continue
+        txt = normalize_ocr_text(tok.text)
+        m = _WAN_SEARCH_RE.search(txt)
+        if m:
+            candidates.append((tok.score, int(m.group(1))))
+    if not candidates:
+        return None
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    return candidates[0][1]
+
+
+def parse_right_panel_bounty_cards(
+    tokens: Sequence[OcrToken],
+    *,
+    img_width: int = 1280,
+    panel_x_min: float | None = None,
+) -> list[RightPanelCard]:
+    """Extract guild cards visible in the right-hand recommendation panel."""
+    px_min = float(max(0, img_width - 260)) if panel_x_min is None else float(panel_x_min)
+    panel_tokens = [t for t in tokens if t.cx >= px_min and 40.0 <= t.cy <= 625.0]
+
+    bounty_tokens: list[tuple[OcrToken, int]] = []
+    for tok in panel_tokens:
+        if not (55.0 <= tok.cy <= 605.0):
+            continue
+        txt = normalize_ocr_text(tok.text)
+        m = _WAN_RE.match(txt)
+        if not m:
+            continue
+        bounty_tokens.append((tok, int(m.group(1))))
+
+    # Deduplicate overlapping bounty reads vertically, keeping highest confidence.
+    bounty_tokens.sort(key=lambda item: item[0].cy)
+    deduped: list[tuple[OcrToken, int]] = []
+    for tok, wan in bounty_tokens:
+        if deduped and abs(tok.cy - deduped[-1][0].cy) < 42.0:
+            if tok.score > deduped[-1][0].score:
+                deduped[-1] = (tok, wan)
+        else:
+            deduped.append((tok, wan))
+
+    cards: list[RightPanelCard] = []
+    for tok, wan in deduped:
+        best_name = ""
+        best_dy = 999.0
+        for other in panel_tokens:
+            if other is tok:
+                continue
+            dy = other.top - tok.bottom
+            if not (-8.0 <= dy <= 55.0):
+                continue
+            otxt = normalize_ocr_text(other.text)
+            if not otxt or _WAN_RE.match(otxt) or otxt.isdigit():
+                continue
+            if otxt in ("推荐", "最强", "刷新", "30"):
+                continue
+            if dy < best_dy:
+                best_dy = dy
+                best_name = otxt
+        cards.append(
+            RightPanelCard(
+                bounty_wan=wan,
+                guild_name=best_name,
+                cx=tok.cx,
+                cy=tok.cy,
+                bounty_top=tok.top,
+                bounty_bottom=tok.bottom,
+            )
+        )
+    return cards
+
+
+def viewport_signature(cards: Sequence[RightPanelCard]) -> tuple[tuple[str, int], ...]:
+    """Stable signature of the visible right-panel cards for scroll-end detection."""
+    return tuple((c.guild_name, c.bounty_wan) for c in cards)
+
+
+def parse_card_crop_tokens(
+    tokens: Sequence[OcrToken],
+    *,
+    badge_keyword: str = "鑫",
+    min_badge_score: float = 0.70,
+) -> tuple[bool, int | None, str]:
+    """Inspect OCR tokens from an isolated single right-panel card crop.
+
+    Only accepts ``badge_keyword`` when located in the upper crest zone (strictly
+    above the bounty row), so a guild whose *name* happens to contain the keyword
+    will not spoof the guild crest.
+    """
+    kw = normalize_ocr_text(badge_keyword) or "鑫"
+    bounty_tok: OcrToken | None = None
+    bounty_wan: int | None = None
+    for tok in tokens:
+        txt = normalize_ocr_text(tok.text)
+        m = _WAN_RE.match(txt)
+        if m and (bounty_tok is None or tok.score > bounty_tok.score):
+            bounty_tok = tok
+            bounty_wan = int(m.group(1))
+
+    guild_name = ""
+    if bounty_tok is not None:
+        best_dy = 999.0
+        for tok in tokens:
+            if tok is bounty_tok:
+                continue
+            dy = tok.top - bounty_tok.bottom
+            if not (-8.0 <= dy <= 55.0):
+                continue
+            txt = normalize_ocr_text(tok.text)
+            if not txt or _WAN_RE.match(txt) or txt.isdigit():
+                continue
+            if dy < best_dy:
+                best_dy = dy
+                guild_name = txt
+
+    badge_max_y = (bounty_tok.cy - 10.0) if bounty_tok is not None else 95.0
+    has_badge = False
+    for tok in tokens:
+        if tok.score < min_badge_score:
+            continue
+        if tok.cy >= badge_max_y:
+            continue
+        txt = normalize_ocr_text(tok.text)
+        if kw in txt:
+            has_badge = True
+            break
+
+    return has_badge, bounty_wan, guild_name
+
+
+def _parse_mask_token_value(text: str) -> tuple[int | None, bool]:
+    """Parse a single OCR token inside the 2x2 barrier mask count area.
+
+    Returns ``(value, is_nonzero_digit_seen)``. Fail-closed: any ASCII digit
+    ``1-9`` immediately flags ``is_nonzero_digit_seen=True``.
+    """
+    cleaned = normalize_ocr_text(text)
+    if not cleaned:
+        return None, False
+    if cleaned.isdigit():
+        val = int(cleaned)
+        return val, val > 0
+    if cleaned in _ZERO_LIKE_CHARS:
+        return 0, False
+    nonzero_match = re.search(r"([1-9]\d*)", cleaned)
+    if nonzero_match:
+        return int(nonzero_match.group(1)), True
+    if cleaned.strip(".,:;'\"`·•-") in _ZERO_LIKE_CHARS:
+        return 0, False
+    return None, False
+
+
+def parse_mask_quadrants(
+    raw_tokens: Sequence[OcrToken],
+    up2_tokens: Sequence[OcrToken],
+    *,
+    crop_width: float = 205.0,
+    crop_height: float = 110.0,
+) -> tuple[tuple[int | None, int | None, int | None, int | None], bool]:
+    """Merge 1x and 2x-upscaled OCR tokens over the 2x2 mask area.
+
+    Quadrant order: ``(top_left_black, top_right_gold, bottom_left_red, bottom_right_white)``.
+    Fail-closed: any positive integer at either scale marks that quadrant nonzero
+    and sets ``any_mask_nonzero=True``.
+    """
+    mid_x = max(1.0, float(crop_width) / 2.0)
+    mid_y = max(1.0, float(crop_height) / 2.0)
+    slots: list[int | None] = [None, None, None, None]
+    any_nonzero = False
+
+    def _consume(tok_list: Sequence[OcrToken], scale: float) -> None:
+        nonlocal any_nonzero
+        for tok in tok_list:
+            val, saw_nz = _parse_mask_token_value(tok.text)
+            if val is None and not saw_nz:
+                continue
+            cx = tok.cx * scale
+            cy = tok.cy * scale
+            q = (0 if cy < mid_y else 2) + (0 if cx < mid_x else 1)
+            if saw_nz or (val is not None and val > 0):
+                any_nonzero = True
+                if val is not None:
+                    prev = slots[q]
+                    slots[q] = val if prev is None else max(prev, val)
+            elif val == 0:
+                if slots[q] is None:
+                    slots[q] = 0
+
+    _consume(raw_tokens, 1.0)
+    _consume(up2_tokens, 0.5)
+    return (slots[0], slots[1], slots[2], slots[3]), any_nonzero
+
+
+def find_defense_people_anchor(tokens: Sequence[OcrToken]) -> tuple[float, float] | None:
+    """Locate the ``防守人数`` label center ``(cx, cy)`` in full-frame OCR tokens."""
+    best: OcrToken | None = None
+    for tok in tokens:
+        txt = normalize_ocr_text(tok.text)
+        if "防守人数" in txt:
+            if best is None or tok.score > best.score:
+                best = tok
+    if best is None:
+        return None
+    return (best.cx, best.cy)
+
+
+def parse_detail_card(
+    full_tokens: Sequence[OcrToken],
+    mask_raw_tokens: Sequence[OcrToken],
+    mask_up2_tokens: Sequence[OcrToken],
+    *,
+    anchor_x: float,
+    anchor_y: float,
+    full_scale: float = 0.5,
+    mask_crop_size: tuple[float, float] = (205.0, 110.0),
+) -> DokanDetailInfo:
+    """Parse defense people, defense wins, challenge cost, master title, and 4 masks.
+
+    ``full_tokens`` may come from a 2x-upscaled detail crop (``full_scale=0.5``)
+    or a 1x crop (``full_scale=1.0``). Relative positions are scaled consistently.
+    """
+    scaled_full = [
+        OcrToken(
+            text=t.text,
+            score=t.score,
+            cx=t.cx * full_scale,
+            cy=t.cy * full_scale,
+            left=t.left * full_scale,
+            top=t.top * full_scale,
+            right=t.right * full_scale,
+            bottom=t.bottom * full_scale,
+        )
+        for t in full_tokens
+    ]
+
+    people_lbl: OcrToken | None = None
+    wins_lbl: OcrToken | None = None
+    master_title = ""
+    for tok in scaled_full:
+        txt = normalize_ocr_text(tok.text)
+        if "防守人数" in txt and (people_lbl is None or tok.score > people_lbl.score):
+            people_lbl = tok
+        if "防守成功" in txt and (wins_lbl is None or tok.score > wins_lbl.score):
+            wins_lbl = tok
+        if "馆主" in txt and (not master_title or len(txt) > len(master_title)):
+            master_title = txt
+
+    defense_people: int | None = None
+    if people_lbl is not None:
+        inline = re.search(r"防守人数[:：]?(\d+)", normalize_ocr_text(people_lbl.text))
+        if inline:
+            defense_people = int(inline.group(1))
+        else:
+            best_dy = 999.0
+            for tok in scaled_full:
+                if tok is people_lbl:
+                    continue
+                dy = tok.top - people_lbl.bottom
+                if not (-10.0 <= dy <= 55.0) or abs(tok.cx - people_lbl.cx) > 75.0:
+                    continue
+                txt = normalize_ocr_text(tok.text)
+                if "防守" in txt:
+                    continue
+                m = _PEOPLE_RE.match(txt)
+                if m and dy < best_dy:
+                    best_dy = dy
+                    defense_people = int(m.group(1))
+
+    defense_wins: int | None = None
+    if wins_lbl is not None:
+        inline = re.search(r"防守成功[:：]?(\d+)", normalize_ocr_text(wins_lbl.text))
+        if inline:
+            defense_wins = int(inline.group(1))
+        else:
+            best_dy = 999.0
+            for tok in scaled_full:
+                if tok is wins_lbl:
+                    continue
+                dy = tok.top - wins_lbl.bottom
+                if not (-10.0 <= dy <= 55.0) or abs(tok.cx - wins_lbl.cx) > 75.0:
+                    continue
+                txt = normalize_ocr_text(tok.text)
+                if "防守" in txt or "万" in txt:
+                    continue
+                m = _WINS_RE.match(txt)
+                if m and dy < best_dy:
+                    best_dy = dy
+                    defense_wins = int(m.group(1))
+                elif _ZERO_WINS_RE.match(txt) and dy < best_dy:
+                    best_dy = dy
+                    defense_wins = 0
+
+    challenge_cost_wan: int | None = None
+    ref_x = people_lbl.cx if people_lbl is not None else (wins_lbl.cx if wins_lbl is not None else None)
+    for tok in scaled_full:
+        txt = normalize_ocr_text(tok.text)
+        m = _WAN_RE.match(txt)
+        if not m:
+            continue
+        if ref_x is not None and tok.cx < ref_x + 15.0:
+            continue
+        challenge_cost_wan = int(m.group(1))
+        break
+
+    mask_slots, any_mask_nonzero = parse_mask_quadrants(
+        mask_raw_tokens,
+        mask_up2_tokens,
+        crop_width=mask_crop_size[0],
+        crop_height=mask_crop_size[1],
+    )
+    all_masks_zero = (not any_mask_nonzero) and all(v == 0 for v in mask_slots)
+
+    return DokanDetailInfo(
+        anchor_x=float(anchor_x),
+        anchor_y=float(anchor_y),
+        defense_people=defense_people,
+        defense_wins=defense_wins,
+        challenge_cost_wan=challenge_cost_wan,
+        master_title=master_title,
+        mask_slots=mask_slots,
+        any_mask_nonzero=any_mask_nonzero,
+        all_masks_zero=all_masks_zero,
+    )
+
+
+def is_strict_xin_welfare_dokan(
+    card_has_xin: bool,
+    detail: DokanDetailInfo | None,
+    *,
+    min_people: int = 0,
+    guild_funds_wan: int | None = None,
+) -> tuple[bool, str]:
+    """Strict fail-closed gate for 鑫鑫子福利寮道馆.
+
+    Requires ALL of:
+    1. Guild crest contains ``鑫`` (from isolated right-panel card crop).
+    2. ``防守成功 == 0次``.
+    3. All 4 barrier mask tiers strictly equal ``0`` (no unread or nonzero tier).
+    4. Defense people readable and >= ``max(1, min_people)``.
+    5. When both guild funds and challenge cost are readable, funds >= cost.
+    """
+    if not card_has_xin:
+        return False, "badge_mismatch"
+    if detail is None:
+        return False, "detail_missing"
+    if detail.defense_wins is None:
+        return False, "defense_wins_unreadable"
+    if detail.defense_wins != 0:
+        return False, f"defense_wins={detail.defense_wins}"
+    if detail.any_mask_nonzero:
+        return False, f"mask_nonzero={detail.mask_slots}"
+    if not detail.all_masks_zero:
+        return False, f"mask_incomplete={detail.mask_slots}"
+    if detail.defense_people is None:
+        return False, "defense_people_unreadable"
+    required_people = max(1, int(min_people or 0))
+    if detail.defense_people < required_people:
+        return False, f"people_too_few={detail.defense_people}<{required_people}"
+    if (
+        guild_funds_wan is not None
+        and detail.challenge_cost_wan is not None
+        and guild_funds_wan < detail.challenge_cost_wan
+    ):
+        return False, f"insufficient_funds={guild_funds_wan}<{detail.challenge_cost_wan}"
+    return True, "ok"
+
+
+def parse_hm(raw: object, default_hm: tuple[int, int]) -> tuple[int, int]:
+    """Parse ``datetime.time`` or ``'HH:MM[:SS]'`` into ``(hour, minute)``."""
+    if isinstance(raw, dt_time):
+        return raw.hour, raw.minute
+    text = str(raw or "").strip()
+    parts = text.split(":")
+    try:
+        if len(parts) >= 2:
+            h, m = int(parts[0]), int(parts[1])
+            if 0 <= h <= 23 and 0 <= m <= 59:
+                return h, m
+    except ValueError:
+        pass
+    return default_hm
+
+
+def compute_welfare_patrol_next_run(
+    now_dt: datetime,
+    *,
+    start_hm: tuple[int, int] = (20, 30),
+    end_hm: tuple[int, int] = (21, 0),
+    interval_min: int = 5,
+    completed_today: bool = False,
+) -> tuple[datetime, bool, str]:
+    """Compute the next patrol schedule timestamp for welfare dokan.
+
+    Returns ``(next_run_dt, is_in_window_now, reason_code)``.
+    - Before ``start_hm``: schedule today ``start_hm`` (``in_window=False``).
+    - At/after ``end_hm`` or ``completed_today``: schedule tomorrow ``start_hm``.
+    - Inside ``[start_hm, end_hm)``: schedule ``now + interval_min`` if strictly
+      before ``end_hm``, otherwise tomorrow ``start_hm``.
+    """
+    today_start = now_dt.replace(hour=start_hm[0], minute=start_hm[1], second=0, microsecond=0)
+    today_end = now_dt.replace(hour=end_hm[0], minute=end_hm[1], second=0, microsecond=0)
+    if today_end <= today_start:
+        today_end = today_start + timedelta(minutes=30)
+    tomorrow_start = (now_dt + timedelta(days=1)).replace(
+        hour=start_hm[0], minute=start_hm[1], second=0, microsecond=0
+    )
+
+    if completed_today:
+        return tomorrow_start, False, "completed_today"
+    if now_dt < today_start:
+        return today_start, False, "before_window"
+    if now_dt >= today_end:
+        return tomorrow_start, False, "after_window"
+
+    step = max(1, int(interval_min or 5))
+    candidate = (now_dt + timedelta(minutes=step)).replace(microsecond=0)
+    if candidate < today_end:
+        return candidate, True, "next_patrol"
+    return tomorrow_start, True, "window_ended_next_patrol"
+
+
+def should_vote_battle_again(
+    *,
+    remain_before_round: int | None,
+    rounds_completed_before: int,
+    daily_max_rounds: int = 2,
+) -> bool:
+    """Decide post-abandon vote: True -> ``再战道馆``, False -> ``保留赏金``."""
+    max_rounds = max(1, int(daily_max_rounds or 1))
+    if max_rounds < 2:
+        return False
+    if rounds_completed_before + 1 >= max_rounds:
+        return False
+    if remain_before_round is not None and remain_before_round < 2:
+        return False
+    return True
+
+
+def is_master_phase_text(tokens: Sequence[OcrToken]) -> bool:
+    """Detect any boss/master phase banner text inside an active dokan lobby or battle."""
+    for tok in tokens:
+        txt = normalize_ocr_text(tok.text)
+        if not txt:
+            continue
+        if any(marker in txt for marker in _MASTER_MARKERS):
+            return True
+    return False

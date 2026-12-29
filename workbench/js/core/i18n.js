@@ -1,4 +1,4 @@
-export const I18N_KEY = "oas-i18n-zh-v8";
+export const I18N_KEY = "oas-i18n-zh-v9";
 export const I18N_TTL_MS = 30 * 60 * 1000;
 
 export const RV_FALLBACK_I18N = {
@@ -75,6 +75,21 @@ export const RV_FALLBACK_I18N = {
   taiko_order_help: "同星级太鼓内的挑选顺序：默认优先低收益（保留 6★ 满太等高收益卡）。",
   fish_star_rule_help: "控制斗鱼可挂的星级范围与优先顺序；默认仅挂 6★（4~5★ 斗鱼留着合卡）。",
   fish_order_help: "同星级斗鱼内的挑选顺序：默认优先高收益（先挂高收益 6★ 斗鱼）。",
+  welfare_dokan_config: "鑫鑫子福利寮道馆",
+  welfare_dokan_enable_help: "启用后严格校验「鑫」寮徽 + 防守成功 0 次 + 黑/金/红/白四面具全为 0，绝不随机乱开；仅使用游戏锁定默认阵容只打成员、见馆主立即放弃（第 1 场选再战道馆，第 2 场选保留赏金）",
+  patrol_start_time: "每日开始巡检时间",
+  welfare_patrol_start_help: "每天开始巡检福利寮道馆的时间（默认 20:30，未到点免切号跳过）",
+  patrol_end_time: "每日停止巡检时间",
+  welfare_patrol_end_help: "每天停止新开巡检的时间（默认 21:00，到点不再巡检，直接排至明日）",
+  patrol_interval_minutes: "巡检间隔（分钟）",
+  welfare_patrol_interval_help: "时段内未刷到目标福利寮时，每隔多少分钟复查一次（默认 5 分钟）",
+  refresh_per_patrol: "单次巡检刷新次数",
+  welfare_refresh_per_patrol_help: "每次巡检若推荐列表未发现目标福利寮，使用寮勋章（30勋章/次）刷新的最大次数（默认 1 次）",
+  daily_max_rounds: "每日最多挑战场次",
+  welfare_daily_max_rounds_help: "每日最多打几场福利寮道馆（默认 2 场：第 1 场放弃选再战道馆，第 2 场放弃选保留赏金）",
+  badge_keyword: "福利寮寮徽字样",
+  welfare_badge_keyword_help: "用于识别福利寮寮徽的核心关键字（默认「鑫」）",
+  welfare_min_people_help: "福利寮最低防守人数要求（0 表示不限制，至少 1 人）",
 };
 
 export const RV_ENUM_I18N = {
@@ -194,6 +209,9 @@ export const LOG_TASK_ZH = {
   scales: "御魂礼盒",
   bondlings: "契灵商店",
   consignment: "寄售屋",
+  welfare_dokan_config: "鑫鑫子福利寮道馆",
+  dokan_config: "传统道馆参数",
+  attack_count_config: "挑战次数状态",
 };
 
 export function tr(dict, key, fallback) {

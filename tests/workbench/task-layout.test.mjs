@@ -13,6 +13,7 @@ describe("core/task-layout", () => {
     assert.match(getTaskSubtitle("RichMan"), /魅力.*千物.*功勋.*神龛/);
     assert.match(getTaskSubtitle("WeeklyTrifles"), /摸鱼/);
     assert.match(getTaskSubtitle("KekkaiUtilize"), /礼包屋免费每日礼包/);
+    assert.match(getTaskSubtitle("Dokan"), /鑫鑫子福利寮道馆/);
     assert.equal(getTaskSubtitle("UnknownTask"), "");
   });
 

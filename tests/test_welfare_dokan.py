@@ -1,0 +1,364 @@
+"""Pure-Python unit tests for 鑫鑫子福利寮道馆 recognition, scheduling, and precheck."""
+from __future__ import annotations
+
+from datetime import datetime, time as dt_time
+import importlib.util
+from pathlib import Path
+import sys
+import types
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from module.ocr.vision_ocr import OcrToken
+from tasks.Dokan.welfare_logic import (
+    compute_welfare_patrol_next_run,
+    find_defense_people_anchor,
+    is_master_phase_text,
+    is_strict_xin_welfare_dokan,
+    parse_card_crop_tokens,
+    parse_detail_card,
+    parse_guild_funds_wan,
+    parse_hm,
+    parse_remain_attack_count,
+    parse_right_panel_bounty_cards,
+    should_vote_battle_again,
+    viewport_signature,
+)
+
+
+def _tok(text: str, cx: float, cy: float, w: float = 40.0, h: float = 20.0, score: float = 0.98) -> OcrToken:
+    return OcrToken(
+        text=text,
+        score=score,
+        cx=cx,
+        cy=cy,
+        left=cx - w / 2.0,
+        top=cy - h / 2.0,
+        right=cx + w / 2.0,
+        bottom=cy + h / 2.0,
+    )
+
+
+def _load_dispatcher_with_stubs():
+    """Load module/role_dispatcher.py in bare Python without third-party packages."""
+    stubs = {}
+
+    filelock_mod = types.ModuleType("filelock")
+    filelock_mod.FileLock = object
+    filelock_mod.Timeout = type("Timeout", (Exception,), {})
+    stubs["filelock"] = filelock_mod
+
+    for name in (
+        "module.role_board",
+        "module.role_profiles",
+        "module.config.anti_ban",
+        "module.config.config",
+        "module.role_store",
+    ):
+        stubs[name] = types.ModuleType(name)
+    stubs["module.config.anti_ban"].AntiBanGuard = object
+    stubs["module.config.config"].Config = object
+    stubs["module.role_store"].database = lambda *a, **k: None
+    stubs["module.role_store"].device_lock = lambda *a, **k: None
+
+    saved = {}
+    for name, mod in stubs.items():
+        saved[name] = sys.modules.get(name)
+        sys.modules[name] = mod
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "_test_role_dispatcher_welfare_dokan",
+            ROOT / "module" / "role_dispatcher.py",
+        )
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+    finally:
+        for name, orig in saved.items():
+            if orig is None:
+                sys.modules.pop(name, None)
+            else:
+                sys.modules[name] = orig
+
+
+class TestWelfareDokanRecognition(unittest.TestCase):
+    def test_live_screenshot_tokens_approve_xin_welfare_and_reject_others(self):
+        """Replays exact OCR geometry observed on live 2026 Dokan screenshot (1565x720)."""
+        full_tokens = [
+            _tok("200万", 1125, 36, 70, 24, 0.96),
+            _tok("今日可挑战机会：2次", 730, 658, 220, 24, 0.99),
+            _tok("防守人数", 520, 412, 72, 22, 0.99),
+            # Right drawer (img_w=1565 -> panel_x_min=1305)
+            _tok("469万", 1385, 118, 60, 20, 0.99),
+            _tok("百花缭乱", 1380, 146, 80, 20, 0.99),
+            _tok("321万", 1385, 260, 60, 20, 0.98),
+            _tok("樱途", 1380, 288, 48, 20, 0.99),
+            _tok("345万", 1385, 402, 60, 20, 0.99),
+            _tok("鱼跃此时海", 1380, 430, 96, 20, 0.99),
+            _tok("589万", 1385, 545, 60, 20, 0.99),
+            _tok("宝丽金楼", 1380, 573, 80, 20, 0.99),
+        ]
+        self.assertEqual(parse_remain_attack_count(full_tokens, img_height=720), 2)
+        self.assertEqual(parse_guild_funds_wan(full_tokens, img_width=1565), 200)
+        self.assertEqual(find_defense_people_anchor(full_tokens), (520.0, 412.0))
+
+        cards = parse_right_panel_bounty_cards(full_tokens, img_width=1565)
+        self.assertEqual(
+            viewport_signature(cards),
+            (("百花缭乱", 469), ("樱途", 321), ("鱼跃此时海", 345), ("宝丽金楼", 589)),
+        )
+
+        # Card #1 (棋) -> rejected by badge filter
+        has_xin_1, _, _ = parse_card_crop_tokens(
+            [_tok("棋", 95, 50, 30, 30, 0.97), _tok("469万", 105, 102, 54, 18, 0.99), _tok("百花缭乱", 100, 128, 70, 18, 0.99)]
+        )
+        self.assertFalse(has_xin_1)
+
+        # Card #2 (樱途 / 鑫) -> badge approved
+        has_xin_2, bounty_2, name_2 = parse_card_crop_tokens(
+            [_tok("鑫", 95, 50, 30, 30, 0.98), _tok("321万", 105, 102, 54, 18, 0.98), _tok("樱途", 100, 128, 42, 18, 0.99)]
+        )
+        self.assertTrue(has_xin_2)
+        self.assertEqual(bounty_2, 321)
+        self.assertEqual(name_2, "樱途")
+
+        # Detail card (2x upscaled crop coordinates, full_scale=0.5)
+        detail_2x = [
+            _tok("馆主·博", 240, 42, 110, 32, 0.95),
+            _tok("防守人数", 470, 44, 130, 34, 0.99),
+            _tok("148人", 470, 96, 90, 32, 1.00),
+            _tok("防守成功", 470, 174, 130, 34, 0.99),
+            _tok("0次", 470, 224, 60, 30, 1.00),
+            _tok("42万", 610, 286, 80, 32, 1.00),
+        ]
+        # Mask union: raw catches 3 zeros, up2 catches all 4 (or fills missing)
+        mask_raw = [
+            _tok("o", 50, 25, 14, 14, 0.77),
+            _tok("o", 140, 25, 14, 14, 0.61),
+            _tok("o", 48, 65, 14, 14, 0.70),
+        ]
+        mask_up2 = [
+            _tok("0", 100, 50, 28, 28, 0.85),
+            _tok("o", 282, 130, 28, 28, 0.51),
+        ]
+        detail = parse_detail_card(
+            detail_2x,
+            mask_raw,
+            mask_up2,
+            anchor_x=520.0,
+            anchor_y=412.0,
+            full_scale=0.5,
+            mask_crop_size=(205.0, 110.0),
+        )
+        self.assertEqual(detail.defense_people, 148)
+        self.assertEqual(detail.defense_wins, 0)
+        self.assertEqual(detail.challenge_cost_wan, 42)
+        self.assertEqual(detail.mask_slots, (0, 0, 0, 0))
+        self.assertFalse(detail.any_mask_nonzero)
+        self.assertTrue(detail.all_masks_zero)
+
+        ok, reason = is_strict_xin_welfare_dokan(
+            card_has_xin=has_xin_2,
+            detail=detail,
+            min_people=0,
+            guild_funds_wan=200,
+        )
+        self.assertTrue(ok)
+        self.assertEqual(reason, "ok")
+
+    def test_guild_name_containing_xin_cannot_spoof_non_xin_badge(self):
+        # Crest says 棋 (y=48), guild name below bounty says 鑫盛集团 (y=130)
+        tokens = [
+            _tok("棋", 95, 48, 30, 30, 0.96),
+            _tok("380万", 105, 102, 54, 18, 0.99),
+            _tok("鑫盛集团", 100, 130, 72, 18, 0.99),
+        ]
+        has_xin, bounty, name = parse_card_crop_tokens(tokens, badge_keyword="鑫")
+        self.assertFalse(has_xin)
+        self.assertEqual(bounty, 380)
+        self.assertEqual(name, "鑫盛集团")
+
+    def test_strict_fail_closed_rejections(self):
+        base_detail_2x = [
+            _tok("防守人数", 470, 44, 130, 34, 0.99),
+            _tok("120人", 470, 96, 90, 32, 0.99),
+            _tok("防守成功", 470, 174, 130, 34, 0.99),
+            _tok("0次", 470, 224, 60, 30, 0.99),
+            _tok("42万", 610, 286, 80, 32, 0.99),
+        ]
+        all_zero_raw = [
+            _tok("0", 50, 25, 14, 14, 0.9),
+            _tok("0", 145, 25, 14, 14, 0.9),
+            _tok("0", 50, 75, 14, 14, 0.9),
+            _tok("0", 145, 75, 14, 14, 0.9),
+        ]
+
+        # 1. Nonzero mask in up2 overrides 0 in raw (fail-closed!)
+        for slot_idx, (ux, uy) in enumerate([(100, 50), (290, 50), (100, 150), (290, 150)]):
+            d = parse_detail_card(
+                base_detail_2x,
+                all_zero_raw,
+                [_tok("1", ux, uy, 24, 24, 0.8)],
+                anchor_x=500,
+                anchor_y=400,
+            )
+            ok, reason = is_strict_xin_welfare_dokan(True, d, guild_funds_wan=200)
+            self.assertFalse(ok, f"slot {slot_idx} nonzero must be rejected")
+            self.assertIn("mask_nonzero", reason)
+
+        # 2. Incomplete mask reading (only 3 of 4 quadrants) -> rejected fail-closed!
+        d_incomplete = parse_detail_card(base_detail_2x, all_zero_raw[:3], [], anchor_x=500, anchor_y=400)
+        ok, reason = is_strict_xin_welfare_dokan(True, d_incomplete, guild_funds_wan=200)
+        self.assertFalse(ok)
+        self.assertIn("mask_incomplete", reason)
+
+        # 3. Defense wins > 0 -> rejected!
+        wins_detail_2x = [
+            _tok("防守人数", 470, 44, 130, 34, 0.99),
+            _tok("120人", 470, 96, 90, 32, 0.99),
+            _tok("防守成功", 470, 174, 130, 34, 0.99),
+            _tok("1次", 470, 224, 60, 30, 0.99),
+        ]
+        d_wins = parse_detail_card(wins_detail_2x, all_zero_raw, [], anchor_x=500, anchor_y=400)
+        ok, reason = is_strict_xin_welfare_dokan(True, d_wins, guild_funds_wan=200)
+        self.assertFalse(ok)
+        self.assertEqual(reason, "defense_wins=1")
+
+        # 4. Insufficient guild funds -> rejected!
+        d_ok = parse_detail_card(base_detail_2x, all_zero_raw, [], anchor_x=500, anchor_y=400)
+        ok, reason = is_strict_xin_welfare_dokan(True, d_ok, guild_funds_wan=30)
+        self.assertFalse(ok)
+        self.assertEqual(reason, "insufficient_funds=30<42")
+
+        # 5. Min people filter -> rejected when below threshold
+        ok, reason = is_strict_xin_welfare_dokan(True, d_ok, min_people=150, guild_funds_wan=200)
+        self.assertFalse(ok)
+        self.assertEqual(reason, "people_too_few=120<150")
+
+    def test_remain_attack_count_variants(self):
+        self.assertEqual(parse_remain_attack_count([_tok("今日可挑战机会：1次", 640, 660)]), 1)
+        self.assertEqual(parse_remain_attack_count([_tok("今日可挑战机会:0次", 640, 660)]), 0)
+        self.assertEqual(
+            parse_remain_attack_count([_tok("今日可挑战机会：", 600, 660, 140, 24), _tok("2次", 700, 660, 40, 24)]),
+            2,
+        )
+        self.assertEqual(parse_remain_attack_count([_tok("今日道馆已挑战成功", 640, 660)]), 0)
+        self.assertIsNone(parse_remain_attack_count([_tok("无关文字", 640, 660)]))
+
+    def test_master_phase_text_detection(self):
+        self.assertTrue(is_master_phase_text([_tok("30秒后挑战馆主", 640, 150)]))
+        self.assertTrue(is_master_phase_text([_tok("第一阵容", 1120, 200)]))
+        self.assertTrue(is_master_phase_text([_tok("馆主·博", 640, 100)]))
+        self.assertFalse(is_master_phase_text([_tok("道馆突破", 640, 40), _tok("防守战报", 120, 660)]))
+
+
+class TestWelfareDokanScheduleAndVotes(unittest.TestCase):
+    def test_patrol_window_boundaries(self):
+        # Before 20:30 -> today 20:30
+        nxt, in_win, reason = compute_welfare_patrol_next_run(datetime(2026, 12, 29, 19, 0, 0))
+        self.assertFalse(in_win)
+        self.assertEqual(reason, "before_window")
+        self.assertEqual(nxt, datetime(2026, 12, 29, 20, 30, 0))
+
+        # 20:29:59 -> today 20:30
+        nxt, in_win, reason = compute_welfare_patrol_next_run(datetime(2026, 12, 29, 20, 29, 59))
+        self.assertFalse(in_win)
+        self.assertEqual(nxt, datetime(2026, 12, 29, 20, 30, 0))
+
+        # 20:30:00 -> inside window, next patrol 20:35:00
+        nxt, in_win, reason = compute_welfare_patrol_next_run(datetime(2026, 12, 29, 20, 30, 0))
+        self.assertTrue(in_win)
+        self.assertEqual(reason, "next_patrol")
+        self.assertEqual(nxt, datetime(2026, 12, 29, 20, 35, 0))
+
+        # 20:54:59 -> inside window, next patrol 20:59:59 (< 21:00)
+        nxt, in_win, reason = compute_welfare_patrol_next_run(datetime(2026, 12, 29, 20, 54, 59))
+        self.assertTrue(in_win)
+        self.assertEqual(reason, "next_patrol")
+        self.assertEqual(nxt, datetime(2026, 12, 29, 20, 59, 59))
+
+        # 20:55:00 -> inside window now, but +5m = 21:00 -> stops patrolling, tomorrow 20:30
+        nxt, in_win, reason = compute_welfare_patrol_next_run(datetime(2026, 12, 29, 20, 55, 0))
+        self.assertTrue(in_win)
+        self.assertEqual(reason, "window_ended_next_patrol")
+        self.assertEqual(nxt, datetime(2026, 12, 30, 20, 30, 0))
+
+        # 21:00:00 -> outside window, tomorrow 20:30
+        nxt, in_win, reason = compute_welfare_patrol_next_run(datetime(2026, 12, 29, 21, 0, 0))
+        self.assertFalse(in_win)
+        self.assertEqual(reason, "after_window")
+        self.assertEqual(nxt, datetime(2026, 12, 30, 20, 30, 0))
+
+        # Completed today inside window -> tomorrow 20:30
+        nxt, in_win, reason = compute_welfare_patrol_next_run(
+            datetime(2026, 12, 29, 20, 42, 0), completed_today=True
+        )
+        self.assertFalse(in_win)
+        self.assertEqual(reason, "completed_today")
+        self.assertEqual(nxt, datetime(2026, 12, 30, 20, 30, 0))
+
+    def test_vote_decisions_round1_vs_round2(self):
+        # Round 1 with 2 remaining -> vote 再战道馆
+        self.assertTrue(should_vote_battle_again(remain_before_round=2, rounds_completed_before=0, daily_max_rounds=2))
+        # Round 2 with 1 remaining -> vote 保留赏金
+        self.assertFalse(should_vote_battle_again(remain_before_round=1, rounds_completed_before=1, daily_max_rounds=2))
+        # Resumed directly on Round 2 (remain=1, rounds_completed_before=0) -> vote 保留赏金
+        self.assertFalse(should_vote_battle_again(remain_before_round=1, rounds_completed_before=0, daily_max_rounds=2))
+        # Daily max 1 -> vote 保留赏金
+        self.assertFalse(should_vote_battle_again(remain_before_round=2, rounds_completed_before=0, daily_max_rounds=1))
+
+    def test_parse_hm(self):
+        self.assertEqual(parse_hm(dt_time(20, 30, 0), (19, 0)), (20, 30))
+        self.assertEqual(parse_hm("21:00:00", (20, 30)), (21, 0))
+        self.assertEqual(parse_hm("bad", (20, 30)), (20, 30))
+
+
+class TestDispatcherDokanPrecheck(unittest.TestCase):
+    def test_precheck_fixed_window_for_welfare_dokan(self):
+        dispatcher = _load_dispatcher_with_stubs()
+        self.assertIn("Dokan", dispatcher._NARROW_WINDOW_TASKS)
+        self.assertIn("Dokan", dispatcher.SOFT_DEFER_MINUTES)
+
+        wcfg = types.SimpleNamespace(
+            enable=True,
+            patrol_start_time=dt_time(20, 30, 0),
+            patrol_end_time=dt_time(21, 0, 0),
+            patrol_interval_minutes=5,
+        )
+        cfg_enabled = types.SimpleNamespace(
+            model=types.SimpleNamespace(dokan=types.SimpleNamespace(welfare_dokan_config=wcfg))
+        )
+
+        # Before 20:30 -> skip login and jump to today 20:30
+        res = dispatcher._precheck_fixed_window_target("Dokan", cfg_enabled, datetime(2026, 12, 29, 14, 0, 0))
+        self.assertIsNotNone(res)
+        self.assertEqual(res[0], datetime(2026, 12, 29, 20, 30, 0))
+        self.assertIn("免切号", res[1])
+
+        # Inside 20:30-21:00 -> allow execution
+        self.assertIsNone(
+            dispatcher._precheck_fixed_window_target("Dokan", cfg_enabled, datetime(2026, 12, 29, 20, 35, 0))
+        )
+
+        # At/after 21:00 -> skip login and jump to tomorrow 20:30
+        res_after = dispatcher._precheck_fixed_window_target("Dokan", cfg_enabled, datetime(2026, 12, 29, 21, 0, 0))
+        self.assertIsNotNone(res_after)
+        self.assertEqual(res_after[0], datetime(2026, 12, 30, 20, 30, 0))
+        self.assertIn("免切号", res_after[1])
+
+        # Disabled welfare mode -> precheck does not interfere with legacy Dokan
+        cfg_disabled = types.SimpleNamespace(
+            model=types.SimpleNamespace(
+                dokan=types.SimpleNamespace(welfare_dokan_config=types.SimpleNamespace(enable=False))
+            )
+        )
+        self.assertIsNone(
+            dispatcher._precheck_fixed_window_target("Dokan", cfg_disabled, datetime(2026, 12, 29, 14, 0, 0))
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
