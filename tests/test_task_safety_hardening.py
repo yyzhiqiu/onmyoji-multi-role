@@ -280,6 +280,168 @@ class TestPhase1SafetyAndCoreHardening(unittest.TestCase):
         self.assertIn("hard_settle_deadline = time.monotonic() + 35.0", ku_src)
         self.assertIn("min(hard_settle_deadline,", ku_src)
 
+    def test_kekkai_utilize_ignored_cards_new_badge_and_checkin_retry(self):
+        rules = load_module_from_path("tasks.KekkaiUtilize.rules", REPO_ROOT / "tasks" / "KekkaiUtilize" / "rules.py")
+        self.assertTrue(rules.is_ignored_card_text("金币+73441"))
+        self.assertTrue(rules.is_ignored_card_text("金币+56045"))
+        self.assertTrue(rules.is_ignored_card_text("随机奖励+8"))
+        self.assertTrue(rules.is_ignored_card_text("经验+36000"))
+        self.assertFalse(rules.is_ignored_card_text("体力 +134"))
+        self.assertFalse(rules.is_ignored_card_text("勾玉 +67"))
+        self.assertFalse(rules.is_ignored_card_text(""))
+        # Backwards compatibility: parse_card_num_text still returns ('unknown', 0) for non-target text
+        self.assertEqual(rules.parse_card_num_text("金币+73441"), ("unknown", 0))
+
+        ku_src = (REPO_ROOT / "tasks" / "KekkaiUtilize" / "script_task.py").read_text(encoding="utf-8")
+        self.assertIn("level_text.strip() == '新' and checked.strip() == '新'", ku_src)
+        self.assertIn("if is_ignored_card_text(raw_text):", ku_src)
+        self.assertIn("for row_attempt in range(2):", ku_src)
+
+    def test_demon_encounter_same_day_boss_retry_and_overlay_closer(self):
+        class _TaskEnd(Exception):
+            pass
+
+        class _FakeTimer:
+            def __init__(self, *a, **k):
+                pass
+            def start(self):
+                return self
+
+        de_stubs = {
+            "cached_property": _stub_mod("cached_property", cached_property=property),
+            "module": _stub_mod("module", __path__=[]),
+            "module.logger": _stub_mod("module.logger", logger=_logger_stub()),
+            "module.exception": _stub_mod("module.exception", GameStuckError=RuntimeError, TaskEnd=_TaskEnd),
+            "module.base": _stub_mod("module.base", __path__=[]),
+            "module.base.timer": _stub_mod("module.base.timer", Timer=_FakeTimer),
+            "tasks": _stub_mod("tasks", __path__=[]),
+            "tasks.Component": _stub_mod("tasks.Component", __path__=[]),
+            "tasks.Component.SwitchSoul": _stub_mod("tasks.Component.SwitchSoul", __path__=[]),
+            "tasks.Component.SwitchSoul.switch_soul": _stub_mod("tasks.Component.SwitchSoul.switch_soul", SwitchSoul=type("SS", (), {})),
+            "tasks.Component.GeneralBattle": _stub_mod("tasks.Component.GeneralBattle", __path__=[]),
+            "tasks.Component.GeneralBattle.general_battle": _stub_mod("tasks.Component.GeneralBattle.general_battle", GeneralBattle=type("GB", (), {})),
+            "tasks.Component.GeneralBattle.config_general_battle": _stub_mod("tasks.Component.GeneralBattle.config_general_battle", GeneralBattleConfig=object),
+            "tasks.DemonEncounter": _stub_mod("tasks.DemonEncounter", __path__=[]),
+            "tasks.DemonEncounter.config": _stub_mod("tasks.DemonEncounter.config", BossType=object, DemonEncounter=object, convert_to_general_battle_config=lambda *a, **k: None),
+            "tasks.DemonEncounter.assets": _stub_mod("tasks.DemonEncounter.assets", DemonEncounterAssets=type("DEA", (), {})),
+            "tasks.DemonEncounter.data": _stub_mod("tasks.DemonEncounter.data", __path__=[]),
+            "tasks.DemonEncounter.data.answer": _stub_mod("tasks.DemonEncounter.data.answer", Answer=object),
+            "tasks.GameUi": _stub_mod("tasks.GameUi", __path__=[]),
+            "tasks.GameUi.game_ui": _stub_mod("tasks.GameUi.game_ui", GameUi=type("GU", (), {})),
+            "tasks.GameUi.courtyard_hud": _stub_mod("tasks.GameUi.courtyard_hud", town_landmarks=lambda *a, **k: False),
+            "tasks.GameUi.page": _stub_mod("tasks.GameUi.page", page_town=object(), page_demon_encounter_realworld=object(), page_shikigami_records=object()),
+        }
+        with isolated_modules(de_stubs):
+            de = load_module_from_path("tasks.DemonEncounter.script_task", REPO_ROOT / "tasks" / "DemonEncounter" / "script_task.py")
+
+            class _FakeDT(datetime):
+                _now = datetime(2026, 12, 28, 17, 39, 0)
+                @classmethod
+                def now(cls, tz=None):
+                    return cls._now
+
+            # 1. Within window: retry #1 schedules +15m with server=False
+            t1 = de.ScriptTask.__new__(de.ScriptTask)
+            t1.lantern_warnings = ["灯笼战斗未获胜"]
+            calls = []
+            t1.set_next_run = lambda **kw: calls.append(kw)
+            with patch.object(de, "datetime", _FakeDT):
+                with self.assertRaises(_TaskEnd):
+                    t1._retry_unverified_boss_or_finish()
+            self.assertEqual(len(calls), 1)
+            self.assertFalse(calls[0]["server"])
+            self.assertEqual(calls[0]["target"], datetime(2026, 12, 28, 17, 54, 0))
+            self.assertIn("15 分钟后复查剩余首领（第 1/2 次）", t1.result_message)
+            self.assertIn("灯笼战斗未获胜", t1.result_message)
+
+            # 2. Resume parses retry count = 1 & keeps lantern warnings
+            t2 = de.ScriptTask.__new__(de.ScriptTask)
+            t2.resume_unstarted_boss(t1.result_message + "；收尾未完成：测试")
+            self.assertTrue(t2.resume_remaining_boss)
+            self.assertEqual(t2.unverified_boss_retries, 1)
+            self.assertEqual(t2.saved_lantern_warnings, ["灯笼战斗未获胜"])
+
+            # 3. After 2 retries, falls back to finish_daily(..., False)
+            t3 = de.ScriptTask.__new__(de.ScriptTask)
+            t3.lantern_warnings = []
+            t3.unverified_boss_retries = 2
+            finished = []
+            t3.finish_daily = lambda msg, ok: (finished.append((msg, ok)), (_ for _ in ()).throw(_TaskEnd()))
+            with patch.object(de, "datetime", _FakeDT):
+                with self.assertRaises(_TaskEnd):
+                    t3._retry_unverified_boss_or_finish()
+            self.assertEqual(finished, [("现世探索剩余 0/4；首领结果未核实，按失败间隔复查", False)])
+
+            # 4. Past 21:45 (next_target >= 21:55) also falls back to finish_daily
+            _FakeDT._now = datetime(2026, 12, 28, 21, 45, 0)
+            t4 = de.ScriptTask.__new__(de.ScriptTask)
+            t4.lantern_warnings = []
+            t4.unverified_boss_retries = 0
+            finished4 = []
+            t4.finish_daily = lambda msg, ok: (finished4.append((msg, ok)), (_ for _ in ()).throw(_TaskEnd()))
+            with patch.object(de, "datetime", _FakeDT):
+                with self.assertRaises(_TaskEnd):
+                    t4._retry_unverified_boss_or_finish()
+            self.assertEqual(len(finished4), 1)
+
+            # 5. _register_unknown_closers inserts overlay closer at front
+            t4.navigator = types.SimpleNamespace(local_unknown_closers=[])
+            t4._register_unknown_closers()
+            self.assertEqual(t4.navigator.local_unknown_closers, [t4._dismiss_blocking_overlay])
+
+    def test_guild_store_clicks_before_ocr_and_weekly_trifles_timeout(self):
+        gs_logic = load_module_from_path(
+            "tasks.RichMan.guild_store_logic",
+            REPO_ROOT / "tasks" / "RichMan" / "guild_store_logic.py",
+        )
+        g_stubs = {
+            "module": _stub_mod("module", __path__=[]),
+            "module.logger": _stub_mod("module.logger", logger=_logger_stub()),
+            "module.base": _stub_mod("module.base", __path__=[]),
+            "module.base.timer": _stub_mod("module.base.timer", Timer=object),
+            "module.atom": _stub_mod("module.atom", __path__=[]),
+            "module.atom.click": _stub_mod("module.atom.click", RuleClick=lambda **kw: types.SimpleNamespace(**kw)),
+            "module.atom.image": _stub_mod("module.atom.image", RuleImage=object),
+            "tasks": _stub_mod("tasks", __path__=[]),
+            "tasks.Component": _stub_mod("tasks.Component", __path__=[]),
+            "tasks.Component.Buy": _stub_mod("tasks.Component.Buy", __path__=[]),
+            "tasks.Component.Buy.buy": _stub_mod("tasks.Component.Buy.buy", Buy=type("B", (), {})),
+            "tasks.GameUi": _stub_mod("tasks.GameUi", __path__=[]),
+            "tasks.GameUi.game_ui": _stub_mod("tasks.GameUi.game_ui", GameUi=type("G", (), {})),
+            "tasks.GameUi.page": _stub_mod("tasks.GameUi.page", page_guild=object(), page_main=object(), random_click=lambda: None),
+            "tasks.RichMan": _stub_mod("tasks.RichMan", __path__=[]),
+            "tasks.RichMan.assets": _stub_mod("tasks.RichMan.assets", RichManAssets=type("A", (), {})),
+            "tasks.RichMan.config": _stub_mod("tasks.RichMan.config", GuildStore=object),
+            "tasks.RichMan.guild_store_logic": gs_logic,
+        }
+        with isolated_modules(g_stubs):
+            gm = load_module_from_path("tasks.RichMan.guild", REPO_ROOT / "tasks" / "RichMan" / "guild.py")
+            g = gm.Guild.__new__(gm.Guild)
+            events = []
+            g.device = types.SimpleNamespace(click=lambda **kw: events.append(("click", kw["x"], kw["y"])))
+            g.I_BUY_RMB = "RMB"
+            g.I_BUY_PLUS = "PLUS"
+            g.I_GUILD_CHECK_SCRAP = "SCRAP"
+            g.I_UI_CONFIRM = "CONF"
+            g.screenshot = lambda: events.append(("shot",))
+            g.appear = lambda target: target == "PLUS" and any(e[0] == "click" for e in events)
+            g._ocr_guild_tokens = lambda: (events.append(("ocr",)), [])[1]
+            g.buy_more = lambda tap, num: (events.append(("buy_more", num)), True)[1]
+            g._dismiss_purchase_modal_or_reward = lambda: events.append(("dismiss",))
+
+            spec = gs_logic.GUILD_STORE_SPEC_BY_KEY["random_six_star_soul"]
+            card = gs_logic.VisibleGuildCard(spec, 830, 438, 830, 500, "available", 2, None, 200)
+            with patch.object(gm.time, "sleep"):
+                ok = g._buy_guild_card(card, 2)
+            self.assertTrue(ok)
+            self.assertEqual(events[0], ("click", 830, 500))
+            self.assertNotIn(("ocr",), events)
+            self.assertIn(("buy_more", None), events)
+
+        wt_src = (REPO_ROOT / "tasks" / "WeeklyTrifles" / "script_task.py").read_text(encoding="utf-8")
+        self.assertIn("enter_timer = Timer(40).start()", wt_src)
+        self.assertIn("def _dismiss_collection_popup(self, *, allow_ocr: bool = False)", wt_src)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -134,12 +134,16 @@ class Guild(Buy, GameUi, RichManAssets):
             name=f'guild_store_{card.spec.key}',
         )
 
-        # Open item purchase modal and detect whether it has a '+' quantity picker or single confirm.
+        # Open item purchase modal: click the card FIRST so we don't burn 6s running
+        # full-screen OCR on the unopened shelf before the very first click.
         modal_kind = None
         single_btn_xy: tuple[int, int] | None = None
-        open_deadline = time.monotonic() + 14.0
-        clicks = 0
-        while time.monotonic() < open_deadline:
+        self.device.click(x=card.tap_x, y=card.tap_y, control_name=tap.name)
+        clicks = 1
+        last_click_at = time.monotonic()
+        time.sleep(1.0)
+        open_deadline = time.monotonic() + 25.0
+        while True:
             self.screenshot()
             if self.appear(self.I_BUY_RMB):
                 logger.warning('功勋商店检测到非功勋/RMB 弹窗，立即取消')
@@ -161,10 +165,16 @@ class Guild(Buy, GameUi, RichManAssets):
             if any(t.text in ('购买', '确认购买', '确定') and 420 <= t.cx <= 860 and 440 <= t.cy <= 595 for t in tokens):
                 modal_kind = 'single'
                 break
-            if clicks < 3:
+            now = time.monotonic()
+            if now >= open_deadline:
+                break
+            if clicks < 3 and (now - last_click_at) >= 3.0:
                 self.device.click(x=card.tap_x, y=card.tap_y, control_name=tap.name)
                 clicks += 1
-            time.sleep(1.2)
+                last_click_at = time.monotonic()
+                time.sleep(1.2)
+                continue
+            time.sleep(0.8)
 
         if modal_kind is None:
             logger.warning(f'功勋商店打开「{card.spec.display_name}」购买弹窗超时')

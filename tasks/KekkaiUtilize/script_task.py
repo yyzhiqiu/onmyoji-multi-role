@@ -41,6 +41,7 @@ try:
         choose_foster_candidate as _choose_foster_candidate,
         decide_optimal_resource,
         dedupe_card_rows,
+        is_ignored_card_text,
         is_taiko_first_rule,
         order_targets as _order_targets_list,
         parse_card_num_text,
@@ -60,6 +61,7 @@ except ImportError:
     _choose_foster_candidate = _ru_mod.choose_foster_candidate
     decide_optimal_resource = _ru_mod.decide_optimal_resource
     dedupe_card_rows = _ru_mod.dedupe_card_rows
+    is_ignored_card_text = _ru_mod.is_ignored_card_text
     is_taiko_first_rule = _ru_mod.is_taiko_first_rule
     _order_targets_list = _ru_mod.order_targets
     parse_card_num_text = _ru_mod.parse_card_num_text
@@ -1014,33 +1016,46 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
                     logger.info('每日签到：一键完成已执行（今日签到此前已完成）')
                     return None
                 logger.info('每日签到：一键完成后“每日一签”行还在，回退逐行领取')
-            # 5. 回退：找“每日一签”行，点同行的完成按钮。行不在或已盖“已完成”章就是已签到。
-            self.screenshot()
-            if not self.appear(DC_SIGN_ROW):
-                logger.info('每日签到：庭院事务里没有“每日一签”，可能已签到')
-                self._mark_daily_checkin_done_today()
-                return None
-            row_x, row_y = DC_SIGN_ROW.coord()
-            button = self._match_complete_button(row_y)
-            if button is None:
-                if row_already_done or self._sign_row_already_completed(row_y):
-                    logger.info('每日签到：“每日一签”行显示已完成，记录今日已签到')
+            # 5. 回退：找“每日一签”行，点同行的完成按钮。若首次点击被延迟弹出的万华牌/扩展包弹窗打断，
+            #    清完弹窗后“每日一签”行仍带有完成按钮，最多补点 1 次避免漏签。
+            for row_attempt in range(2):
+                self.screenshot()
+                if not self.appear(DC_SIGN_ROW):
+                    logger.info('每日签到：庭院事务里没有“每日一签”，可能已签到')
                     self._mark_daily_checkin_done_today()
+                    return '每日签到已完成' if row_attempt > 0 else None
+                row_x, row_y = DC_SIGN_ROW.coord()
+                button = self._match_complete_button(row_y)
+                if button is None:
+                    if row_already_done or self._sign_row_already_completed(row_y):
+                        logger.info('每日签到：“每日一签”行显示已完成，记录今日已签到')
+                        self._mark_daily_checkin_done_today()
+                        return '每日签到已完成' if row_attempt > 0 else None
+                    logger.warning('每日签到：未找到“每日一签”行的完成按钮')
                     return None
-                logger.warning('每日签到：未找到“每日一签”行的完成按钮')
-                return None
-            self.device.click(x=button[0], y=button[1], control_name='每日一签完成')
-            # 6. 运签面板弹出即已领取（无单独领取按钮），点右上角 X 关闭并复查。
-            if not self._close_fortune_slip(timeout=15):
-                logger.warning('每日签到：运签面板未出现或关不掉，签到结果未确认')
-                return None
-            # 7. 回到庭院事务，确认“每日一签”行已消失或已变为“已完成”。
-            self.screenshot()
-            if self.appear(DC_SIGN_ROW):
+                self.device.click(x=button[0], y=button[1], control_name='每日一签完成')
+                # 6. 运签面板弹出即已领取（无单独领取按钮），点右上角 X 关闭并复查。
+                if not self._close_fortune_slip(timeout=15):
+                    logger.warning('每日签到：运签面板未出现或关不掉，签到结果未确认')
+                    return None
+                # 7. 回到庭院事务，确认“每日一签”行已消失或已变为“已完成”。
+                self.screenshot()
+                if not self.appear(DC_SIGN_ROW):
+                    break
                 _, end_y = DC_SIGN_ROW.coord()
-                if self._match_complete_button(end_y) is not None or not self._sign_row_already_completed(end_y):
-                    logger.warning('每日签到：领取后“每日一签”行还在，结果未确认')
-                    return None
+                still_unclaimed = (
+                    self._match_complete_button(end_y) is not None
+                    or not self._sign_row_already_completed(end_y)
+                )
+                if not still_unclaimed:
+                    break
+                if row_attempt == 0:
+                    logger.info('每日签到：关闭弹窗后“每日一签”行仍未领，补点 1 次确认')
+                    self._dismiss_max_level_extract_prompt()
+                    self._dismiss_expansion_download_prompt()
+                    continue
+                logger.warning('每日签到：领取后“每日一签”行还在，结果未确认')
+                return None
             self._mark_daily_checkin_done_today()
             logger.info('每日签到：已完成')
             return '每日签到已完成'
@@ -1734,6 +1749,10 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
                 continue
             colour = cv2.cvtColor(image[col_box[1]:col_box[3], col_box[0]:col_box[2]], cv2.COLOR_BGR2HSV)
             white = int(((colour[:, :, 1] < 95) & (colour[:, :, 2] > 145)).sum())
+            green = int(
+                ((colour[:, :, 0] >= 35) & (colour[:, :, 0] <= 90)
+                 & (colour[:, :, 1] >= 70) & (colour[:, :, 2] >= 90)).sum()
+            )
             dig_box = clamp_roi(img_shape, cx - 10, cy - 8, cx + 11, cy + 12)
             # 2026-11-25 角色丙现场帧：3 张 1 级 N 卡边框分 0.489–0.545、白像素 31，
             # 单字“1”笔画细，白像素本来就少；0.50/30 的门槛刚好卡住。放宽后仍由
@@ -1749,29 +1768,43 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
                         and min(confidence, checked_confidence) >= .85):
                     states[slot] = 'max'
                     continue
-            if score < .45 or white < 20:
-                states[slot] = 'empty' if self._slot_is_empty(image, x, w) else 'unknown'
-                continue
-            if dig_box is None:
-                states[slot] = 'unknown'
-                continue
-            # 边框受动画和压缩影响，不能仅凭边缘分数认定可用。读取框内真实等级。
-            from module.ocr.models import get_ocr_model
-            digits = image[dig_box[1]:dig_box[3], dig_box[0]:dig_box[2]]
-            model = get_ocr_model()
-            level_text, confidence = model.ocr_single_line(digits)
-            enlarged = cv2.resize(digits, None, fx=3, fy=3, interpolation=cv2.INTER_CUBIC)
-            checked, checked_confidence = model.ocr_single_line(enlarged)
-            level_text = level_text.strip()
-            # 小字号在原始帧上的分数偏低；原图、放大图必须同读出合法等级，外层还会核对两帧状态。
-            # 2026-11-25 & 2026-12-18 现场帧：1 级 N 卡（max_score=0.300, white=31）双读数一致
-            # 均为 "1"，但放大图单字置信度为 0.581；当明确非满级（max_score < 0.50）时，
-            # 放宽双读数门槛到 0.45，满级卡（max_score >= 0.95, white <= 1）绝不会误判。
-            min_conf = .45 if max_score < .50 else .60
-            if (min(confidence, checked_confidence) < min_conf or checked.strip() != level_text
-                    or not re.fullmatch(r'(?:[1-9]|[1-5][0-9])', level_text)):
-                states[slot] = 'unknown'
-                continue
+            # 2026-12-29 现场帧：新抽到的 1 级 N 卡左上角显示绿色「新」角标而非白色数字
+            # （实测 max=0.360, edge=0.505, white=4, green=223, 双 OCR 均为 '新' @ 0.991）。
+            is_new_lv1 = False
+            if score >= .45 and green >= 40 and max_score < .60 and dig_box is not None:
+                from module.ocr.models import get_ocr_model
+                digits = image[dig_box[1]:dig_box[3], dig_box[0]:dig_box[2]]
+                model = get_ocr_model()
+                level_text, confidence = model.ocr_single_line(digits)
+                enlarged = cv2.resize(digits, None, fx=3, fy=3, interpolation=cv2.INTER_CUBIC)
+                checked, checked_confidence = model.ocr_single_line(enlarged)
+                if (level_text.strip() == '新' and checked.strip() == '新'
+                        and min(confidence, checked_confidence) >= .80):
+                    is_new_lv1 = True
+            if not is_new_lv1:
+                if score < .45 or white < 20:
+                    states[slot] = 'empty' if self._slot_is_empty(image, x, w) else 'unknown'
+                    continue
+                if dig_box is None:
+                    states[slot] = 'unknown'
+                    continue
+                # 边框受动画和压缩影响，不能仅凭边缘分数认定可用。读取框内真实等级。
+                from module.ocr.models import get_ocr_model
+                digits = image[dig_box[1]:dig_box[3], dig_box[0]:dig_box[2]]
+                model = get_ocr_model()
+                level_text, confidence = model.ocr_single_line(digits)
+                enlarged = cv2.resize(digits, None, fx=3, fy=3, interpolation=cv2.INTER_CUBIC)
+                checked, checked_confidence = model.ocr_single_line(enlarged)
+                level_text = level_text.strip()
+                # 小字号在原始帧上的分数偏低；原图、放大图必须同读出合法等级，外层还会核对两帧状态。
+                # 2026-11-25 & 2026-12-18 现场帧：1 级 N 卡（max_score=0.300, white=31）双读数一致
+                # 均为 "1"，但放大图单字置信度为 0.581；当明确非满级（max_score < 0.50）时，
+                # 放宽双读数门槛到 0.45，满级卡（max_score >= 0.95, white <= 1）绝不会误判。
+                min_conf = .45 if max_score < .50 else .60
+                if (min(confidence, checked_confidence) < min_conf or checked.strip() != level_text
+                        or not re.fullmatch(r'(?:[1-9]|[1-5][0-9])', level_text)):
+                    states[slot] = 'unknown'
+                    continue
             centre = x + w // 2
             lbl_box = clamp_roi(img_shape, centre + 1, 571, centre + 66, 648)
             if lbl_box is None:
@@ -2025,7 +2058,7 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
             '太鼓': {'max': 76, 'record_attr': 'jade_max_num'}
         }
         MAX_SWIPES = 20  # 最大滑动次数
-        CONSEC_MISS = 3  # 允许连续无卡次数
+        CONSEC_MISS = 2  # 允许连续无卡次数（连续 3 次无卡即早停）
         TIMEOUT = 180  # 包含好友列表滑动和识别用时
 
         # ============== 初始化阶段 ==============#
@@ -2112,17 +2145,21 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
                 # 设置点击区域并获取结界卡详情（复用 list_image 省去每卡一次冗余截图）
                 self.C_SELECT_CARD.roi_front = area
                 self.click(self.C_SELECT_CARD)
-                time.sleep(1.0)  # 等待结界卡详情加载
+                time.sleep(0.65)  # 等待结界卡详情加载
 
-                # 解析结界卡类型和数值；若首帧未刷新则补等 0.6s 重读一次
+                # 解析结界卡类型和数值；已知非目标卡（金币/随机奖励/经验等）立即跳过，
+                # 仅在识别为空/未知时补等 0.4s 重读一次，避免无效等待和日志刷屏。
                 card_type, card_value = self.check_card_num()
+                if card_type == 'ignored':
+                    continue
                 if card_type == 'unknown' or card_value <= 0:
-                    time.sleep(0.6)
+                    time.sleep(0.4)
                     card_type, card_value = self.check_card_num()
 
-                # 跳过无效结界卡（类型未知或数值异常）
-                if card_type == 'unknown' or card_value <= 0 or card_type not in RESOURCE_CONFIG:
-                    logger.info(f'⏭️ 跳过无效卡: {card_type}@{card_value}')
+                # 跳过无效或非目标结界卡
+                if card_type in ('unknown', 'ignored') or card_value <= 0 or card_type not in RESOURCE_CONFIG:
+                    if card_type != 'ignored':
+                        logger.info(f'⏭️ 跳过无效卡: {card_type}@{card_value}')
                     continue
 
                 # ====== 模式分支处理 ======#
@@ -2171,13 +2208,16 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
 
         # self.swipe(self.S_U_UP, duration=1, wait_up_time=1)
         self.device.click_record_clear()
-        time.sleep(1.0)
+        time.sleep(0.65)
 
     def check_card_num(self) -> tuple[str, int]:
         """优化版数值提取方法，返回结界卡类型及对应数值"""
         self.screenshot()
         # OCR识别
         raw_text = self.O_CARD_NUM.ocr(self.device.image)
+        if is_ignored_card_text(raw_text):
+            logger.info(f'⏭️ 非目标结界卡，跳过: {raw_text}')
+            return 'ignored', 0
         card_type, value = parse_card_num_text(raw_text)
         if card_type == 'unknown':
             logger.warning(f'结界卡类型识别失败，原始内容: {raw_text}')

@@ -38,29 +38,90 @@ class ScriptTask(GameUi, GeneralBattle, DemonEncounterAssets, SwitchSoul):
     conf: DemonEncounter = None
     unstarted_boss = '现世探索剩余 0/4；首领次数未读清，未发起挑战'
     remaining_boss_marker = '15 分钟后继续剩余首领'
+    unverified_boss_retry_marker = '15 分钟后复查剩余首领'
+    MAX_UNVERIFIED_BOSS_RETRIES = 2
     saved_lantern_warnings = None
     resume_remaining_boss = False
     previous_boss_remaining = None
+    unverified_boss_retries = 0
+
+    def _dismiss_blocking_overlay(self) -> bool:
+        """清理覆盖在逢魔地图上的登录推广页、公告等顶层弹窗（避免遮挡次数读数与返回按钮）。"""
+        img = getattr(getattr(self, 'device', None), 'image', None)
+        if img is None or getattr(img, 'shape', None) is None or len(img.shape) != 3:
+            return False
+        try:
+            import numpy as np
+            from module.login_notices import _login_close, _notice
+            bgr = np.ascontiguousarray(img[:, :, ::-1])
+            hit = _login_close(bgr) or _notice(bgr)
+        except Exception:
+            return False
+        if hit is None:
+            return False
+        label, point = hit
+        logger.info(f'逢魔之时：检测到遮挡弹窗「{label}」，点击关闭 {point}')
+        self.device.click(x=int(point[0]), y=int(point[1]), control_name=label)
+        time.sleep(1.0)
+        return True
+
+    def _register_unknown_closers(self):
+        nav = getattr(self, 'navigator', None)
+        closers = getattr(nav, 'local_unknown_closers', None)
+        if isinstance(closers, list) and self._dismiss_blocking_overlay not in closers:
+            closers.insert(0, self._dismiss_blocking_overlay)
 
     def resume_unstarted_boss(self, saved_result):
-        # 接受本日“四次探索用完、首领未发起”或“大退托管后仍有剩余首领”的结果，跳过重复探索。
+        # 接受本日“四次探索用完、首领未发起”、“大退托管后仍有剩余首领”或“同日首领复查”的结果，跳过重复探索。
         previous = str(saved_result or '').partition('；收尾未完成')[0]
         if previous == self.unstarted_boss:
             self.saved_lantern_warnings = []
             self.resume_remaining_boss = False
             self.previous_boss_remaining = None
+            self.unverified_boss_retries = 0
         elif previous.startswith(self.unstarted_boss + '；'):
             self.saved_lantern_warnings = [previous[len(self.unstarted_boss) + 1:]]
             self.resume_remaining_boss = False
             self.previous_boss_remaining = None
+            self.unverified_boss_retries = 0
         elif self.remaining_boss_marker in previous:
             self.saved_lantern_warnings = []
             self.resume_remaining_boss = True
+            self.unverified_boss_retries = 0
             m = re.search(r'原剩余\s*(\d+)\s*/\s*(\d+)', previous)
             self.previous_boss_remaining = int(m.group(1)) if m else None
             tail = previous.split(self.remaining_boss_marker, 1)[1]
             if tail.startswith('；') and tail[1:]:
                 self.saved_lantern_warnings = [tail[1:]]
+        elif self.unverified_boss_retry_marker in previous:
+            self.saved_lantern_warnings = []
+            self.resume_remaining_boss = True
+            self.previous_boss_remaining = None
+            m = re.search(r'第\s*(\d+)\s*/\s*\d+\s*次', previous)
+            self.unverified_boss_retries = int(m.group(1)) if m else 1
+            tail = previous.split(self.unverified_boss_retry_marker, 1)[1]
+            tail = re.sub(r'^[（(]第\s*\d+\s*/\s*\d+\s*次[）)]', '', tail)
+            if tail.startswith('；') and tail[1:]:
+                self.saved_lantern_warnings = [tail[1:]]
+
+    def _retry_unverified_boss_or_finish(self):
+        """21:55 窗口内首领结果未核实时安排 15 分钟后复查（最多 2 次），不再直接顺延到次日漏打。"""
+        now = datetime.now()
+        next_target = now + timedelta(minutes=15)
+        window_close = now.replace(hour=21, minute=55, second=0, microsecond=0)
+        next_retry = int(getattr(self, 'unverified_boss_retries', 0) or 0) + 1
+        if next_retry <= self.MAX_UNVERIFIED_BOSS_RETRIES and next_target < window_close:
+            message = (
+                f'现世探索剩余 0/4；首领结果未核实，'
+                f'{self.unverified_boss_retry_marker}（第 {next_retry}/{self.MAX_UNVERIFIED_BOSS_RETRIES} 次）'
+            )
+            if getattr(self, 'lantern_warnings', None):
+                message += '；' + '、'.join(dict.fromkeys(self.lantern_warnings))
+            self.result_message = message
+            logger.warning(message)
+            self.set_next_run(task='DemonEncounter', target=next_target, server=False)
+            raise TaskEnd('DemonEncounter')
+        self.finish_daily('现世探索剩余 0/4；首领结果未核实，按失败间隔复查', False)
 
     def _finish_force_quit_boss(self, before):
         current, total = before if before is not None else (1, 1)
@@ -89,6 +150,7 @@ class ScriptTask(GameUi, GeneralBattle, DemonEncounterAssets, SwitchSoul):
         if not self.check_time():
             logger.warning('Time is not right')
             raise TaskEnd('DemonEncounter')
+        self._register_unknown_closers()
         # 切换御魂
         soul_config = self.config.demon_encounter.demon_soul_config
         best_soul_config = self.config.demon_encounter.best_demon_soul_config
@@ -130,7 +192,7 @@ class ScriptTask(GameUi, GeneralBattle, DemonEncounterAssets, SwitchSoul):
         self.goto_page(page_demon_encounter_realworld)
         after = self.read_boss_count()
         if after is None or after[1] != total or after[0] >= current:
-            self.finish_daily('现世探索剩余 0/4；首领结果未核实，按失败间隔复查', False)
+            self._retry_unverified_boss_or_finish()
         self.finish_daily(f'现世探索剩余 0/4；首领挑战已核实，剩余次数 {current}/{total} → {after[0]}/{total}', True)
 
     def finish_daily(self, message: str, success: bool):
@@ -161,6 +223,7 @@ class ScriptTask(GameUi, GeneralBattle, DemonEncounterAssets, SwitchSoul):
         deadline = time.monotonic() + 25
         previous = None
         town_frames = 0
+        empty_map_frames = 0
         reentered = False
         while time.monotonic() < deadline:
             self.screenshot()
@@ -168,9 +231,17 @@ class ScriptTask(GameUi, GeneralBattle, DemonEncounterAssets, SwitchSoul):
             if self.appear(self.I_DE_LOCATION):
                 town_frames = 0
                 count = self.read_map_boss_counter()
-                if count is not None and previous == count:
-                    logger.info(f'首领今日剩余挑战次数 {count[0]}/{count[1]}')
-                    return count
+                if count is not None:
+                    empty_map_frames = 0
+                    if previous == count:
+                        logger.info(f'首领今日剩余挑战次数 {count[0]}/{count[1]}')
+                        return count
+                else:
+                    empty_map_frames += 1
+                    if empty_map_frames >= 3 and self._dismiss_blocking_overlay():
+                        empty_map_frames = 0
+                        previous = None
+                        continue
             elif not reentered and town_landmarks(self):
                 town_frames += 1
                 if town_frames >= 2:
@@ -181,6 +252,9 @@ class ScriptTask(GameUi, GeneralBattle, DemonEncounterAssets, SwitchSoul):
                     deadline = time.monotonic() + 25
             else:
                 town_frames = 0
+                if self._dismiss_blocking_overlay():
+                    previous = None
+                    continue
             previous = count
             time.sleep(.7)
         return None
@@ -355,6 +429,7 @@ class ScriptTask(GameUi, GeneralBattle, DemonEncounterAssets, SwitchSoul):
         deadline = time.monotonic() + 90
         clicks = 0
         next_click = 0
+        last_click_at = 0.0
         map_frames = 0
         last_phase = None
         people = self.O_DE_BEST_BOSS_PEOPLE if self.best_demon_enable else self.O_DE_BOSS_PEOPLE
@@ -364,10 +439,13 @@ class ScriptTask(GameUi, GeneralBattle, DemonEncounterAssets, SwitchSoul):
                     or self.appear(self.I_BOSS_WAIT) or self.boss_fight_visible()):
                 logger.info('已识别集结、战斗或结算画面，接续核对首领结果')
                 return True
-            # 点击后退回地图也交给次数核对，不能把未进场误判为成功或再次盲点。
-            if clicks and self.appear(self.I_DE_LOCATION):
+            if clicks and self._dismiss_blocking_overlay():
+                map_frames = 0
+                continue
+            # 点击后需经过短暂停顿并连续 3 帧确认回到纯地图再转次数核对，防止弹窗/转场误判。
+            if clicks and (time.monotonic() - last_click_at >= 4.0) and self.appear(self.I_DE_LOCATION):
                 map_frames += 1
-                if map_frames >= 2:
+                if map_frames >= 3:
                     logger.warning('加入首领后已返回地图，转为核对剩余挑战次数')
                     return True
             else:
@@ -396,7 +474,8 @@ class ScriptTask(GameUi, GeneralBattle, DemonEncounterAssets, SwitchSoul):
                     if (self.appear_then_click(self.I_BOSS_FIRE, interval=12)
                             or self.appear_then_click(self.I_BEST_BOSS_FIRE, interval=12)):
                         clicks += 1
-                        next_click = time.monotonic() + 12
+                        last_click_at = now
+                        next_click = now + 12
                         logger.info(f'已点击加入首领（第 {clicks}/5 次），等待页面切换')
             else:
                 phase = '加入首领后的过渡画面'

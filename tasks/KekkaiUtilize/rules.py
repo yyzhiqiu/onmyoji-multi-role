@@ -18,6 +18,19 @@ def is_taiko_first_rule(rule: object) -> bool:
     return str(val) == "taiko_first"
 
 
+_IGNORED_CARD_MARKERS = ("金币", "随机奖励", "经验", "达摩", "碎片")
+
+
+def is_ignored_card_text(raw_text: object) -> bool:
+    """Return True for known non-target realm cards (e.g. 伞室内 金币+, 活动卡 随机奖励+, 太阴 经验+)."""
+    text = unicodedata.normalize("NFKC", str(raw_text or "")).strip()
+    if not text:
+        return False
+    if any(ch in text for ch in ("体", "カ", "力", "勾", "玉")):
+        return False
+    return any(marker in text for marker in _IGNORED_CARD_MARKERS)
+
+
 def parse_card_num_text(raw_text: object) -> tuple[str, int]:
     """Parse card type ('斗鱼' / '太鼓' / 'unknown') and hourly/total bonus value.
 

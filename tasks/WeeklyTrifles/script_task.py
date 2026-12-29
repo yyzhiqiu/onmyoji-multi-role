@@ -326,12 +326,40 @@ class ScriptTask(GameUi, WeeklyTriflesAssets):
             return f'摸鱼储存{len(saved_actions)}次'
         return '摸鱼已巡检'
 
-    def _dismiss_collection_popup(self) -> bool:
+    def _dismiss_collection_popup(self, *, allow_ocr: bool = False) -> bool:
         """关闭图鉴内偶发的「下载插画 / 取消」弹窗。"""
-        cancel_btn = getattr(self, 'I_UI_CANCEL_SAMLL', None)
-        if cancel_btn is not None and self.appear_then_click(cancel_btn, interval=1.5):
-            logger.info('Dismissed collection popup (cancel)')
-            return True
+        for attr in ('I_UI_CANCEL_SAMLL', 'I_UI_CANCEL'):
+            cancel_btn = getattr(self, attr, None)
+            if cancel_btn is not None and self.appear_then_click(cancel_btn, interval=1.5):
+                logger.info(f'Dismissed collection popup ({attr})')
+                return True
+        if not allow_ocr:
+            return False
+        img = getattr(getattr(self, 'device', None), 'image', None)
+        if img is None:
+            return False
+        try:
+            from module.ocr.models import get_ocr_model
+            from module.ocr.vision_ocr import box_bounds, prepare_bgr_crop
+            bgr = prepare_bgr_crop(img, color='rgb')
+            if bgr is None:
+                return False
+            words = get_ocr_model().detect_and_ocr(bgr) or []
+            for w in words:
+                if getattr(w, 'score', 0) < 0.75:
+                    continue
+                txt = str(getattr(w, 'ocr_text', '')).replace(' ', '')
+                if txt in ('取消', '暂不下载', '以后再说'):
+                    bounds = box_bounds(getattr(w, 'box', None))
+                    if bounds is None:
+                        continue
+                    _, _, _, _, cx, cy = bounds
+                    if 320 <= cy <= 580 and 300 <= cx <= 700:
+                        logger.info(f'Dismissed collection popup via OCR ({txt}) at ({int(cx)}, {int(cy)})')
+                        self.device.click(x=int(cx), y=int(cy), control_name='关闭图鉴弹窗')
+                        return True
+        except Exception:
+            return False
         return False
 
     def _share_collect(self) -> str:
@@ -342,17 +370,23 @@ class ScriptTask(GameUi, WeeklyTriflesAssets):
         logger.hr('Share collect')
         self.goto_page(page_collection)
         # 一路进去（先判 I_WT_LOGO -> 关「下载插画」弹窗 -> 再判 I_WT_SHARE -> 最后点 I_WT_SHIKIAGMI）
-        enter_timer = Timer(25).start()
+        enter_started = time.monotonic()
+        enter_timer = Timer(40).start()
+        last_ocr_check = 0.0
         while 1:
             self.screenshot()
             if self.appear(self.I_WT_LOGO):
                 break
             if enter_timer.reached():
                 logger.warning('Enter share collect timeout')
-                self._dismiss_collection_popup()
+                self._dismiss_collection_popup(allow_ocr=True)
                 self.goto_page(page_main)
                 return '图鉴超时'
-            if self._dismiss_collection_popup():
+            now = time.monotonic()
+            allow_ocr = (now - enter_started) >= 8.0 and (now - last_ocr_check) >= 4.0
+            if allow_ocr:
+                last_ocr_check = now
+            if self._dismiss_collection_popup(allow_ocr=allow_ocr):
                 continue
             if self.appear_then_click(self.I_WT_SHARE, interval=3):
                 continue
