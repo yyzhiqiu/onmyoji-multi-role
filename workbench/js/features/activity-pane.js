@@ -83,9 +83,11 @@ export function renderActivity() {
         const a2Cls = "a2" + (isErr ? " err" : isWarn ? " abn" : "");
         const dotCls = "act-dot" + (isErr ? " err" : isWarn ? " warn" : isRun ? " run" : "");
         const chipCls = "chip" + (isErr ? " err" : isWarn ? " warn" : isRun ? " run" : "");
-        const shot = (isErr || isWarn) ? findDiagnosticShot(d.diagnostics, e.pid, e.task) : null;
+        const isDokanDone = e.task === "Dokan" && !isRun;
+        const shot = (isErr || isWarn || isDokanDone) ? findDiagnosticShot(d.diagnostics, e.pid, e.task) : null;
+        const isRewardShot = isDokanDone && !isErr && !isWarn;
         const shotBtn = shot
-          ? `<button type="button" class="act-shot-pill" data-open-shot-url="${esc(api.diagShotUrl(e.pid, shot.task, shot.at))}" title="查看保存的异常现场截图">现场图</button>`
+          ? `<button type="button" class="act-shot-pill" data-open-shot-url="${esc(api.diagShotUrl(e.pid, shot.task, shot.at))}" title="${isRewardShot ? "查看道馆收益/结算截图" : "查看保存的异常现场截图"}">${isRewardShot ? "收益图" : "现场图"}</button>`
           : "";
         return (
           `<div class="act-row">` +

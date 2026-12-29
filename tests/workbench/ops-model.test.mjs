@@ -103,5 +103,13 @@ describe("core/ops-model", () => {
     assert.equal(list[0].kb, 215);
     assert.equal(findDiagnosticShot(diagMap, "p1", "AreaBoss").at, 100);
     assert.equal(findDiagnosticShot(diagMap, "p1", "Hunt"), null);
+
+    const dokanDiag = {
+      p1: [
+        { task: "Dokan_R1_Rank", at: 300, size: 120000 },
+        { task: "Dokan_R2_Reward", at: 500, size: 140000 },
+      ],
+    };
+    assert.equal(findDiagnosticShot(dokanDiag, "p1", "Dokan").task, "Dokan_R2_Reward");
   });
 });

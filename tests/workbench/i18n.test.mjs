@@ -23,6 +23,8 @@ describe("core/i18n unified fallback", () => {
     assert.equal(tr({}, "scheduler", "scheduler"), "调度计划");
     assert.equal(tr({}, "welfare_dokan_config", "welfare_dokan_config"), "鑫鑫子福利寮道馆");
     assert.equal(tr({}, "patrol_start_time", "patrol_start_time"), "每日开始巡检时间");
+    assert.equal(tr({}, "Dokan_R1_Reward", "Dokan_R1_Reward"), "道馆1场收益");
+    assert.equal(tr({}, "Dokan_R2_Rank", "Dokan_R2_Rank"), "道馆2场排名");
   });
 
   it("prefers server dict when present and falls back cleanly for unknown keys", () => {

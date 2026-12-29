@@ -191,5 +191,9 @@ export function findDiagnosticShot(diagnosticsMap, pid, task) {
   for (let i = 0; i < list.length; i++) {
     if (list[i].task === task) return list[i];
   }
+  const prefix = `${task}_`;
+  for (let i = 0; i < list.length; i++) {
+    if (list[i].task.startsWith(prefix)) return list[i];
+  }
   return null;
 }

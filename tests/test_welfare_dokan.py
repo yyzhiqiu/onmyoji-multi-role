@@ -5,6 +5,7 @@ from datetime import datetime, time as dt_time
 import importlib.util
 from pathlib import Path
 import sys
+import tempfile
 import types
 import unittest
 
@@ -15,6 +16,7 @@ if str(ROOT) not in sys.path:
 from module.ocr.vision_ocr import OcrToken
 from tasks.Dokan.welfare_logic import (
     WelfareCandidate,
+    build_dokan_record_entry,
     classify_dokan_notice,
     compute_welfare_patrol_next_run,
     find_create_dokan_anchor,
@@ -26,10 +28,12 @@ from tasks.Dokan.welfare_logic import (
     is_vote_already_cast_text,
     parse_card_crop_tokens,
     parse_detail_card,
+    parse_dokan_settlement_summary,
     parse_guild_funds_wan,
     parse_hm,
     parse_remain_attack_count,
     parse_right_panel_bounty_cards,
+    prune_dokan_record_files,
     rank_welfare_candidates,
     should_vote_battle_again,
     viewport_signature,
@@ -261,6 +265,49 @@ class TestWelfareDokanRecognition(unittest.TestCase):
         self.assertTrue(is_vote_already_cast_text([_tok("已投票", 1120, 260)]))
         self.assertTrue(is_vote_already_cast_text([_tok("等待其他成员投票", 1120, 260)]))
         self.assertFalse(is_vote_already_cast_text([_tok("再战道馆", 1120, 260), _tok("保留赏金", 1120, 310)]))
+
+    def test_settlement_summary_record_entry_and_pruning(self):
+        toks = [
+            _tok("突破排名", 200, 110, score=0.98),
+            _tok("赏金321万", 640, 240, score=0.97),
+            _tok("勋章+85", 500, 420, score=0.92),
+            _tok("金币+120000", 720, 420, score=0.94),
+            _tok("噪音", 100, 100, score=0.40),
+        ]
+        summary = parse_dokan_settlement_summary(toks)
+        self.assertEqual(summary["bounty_wan"], [321])
+        self.assertIn("勋章+85", summary["highlights"])
+        self.assertIn("金币+120000", summary["highlights"])
+        self.assertNotIn("噪音", summary["highlights"])
+
+        rec = build_dokan_record_entry(
+            now_dt=datetime(2026, 12, 29, 20, 38, 12),
+            pid="r000000000000000000000001",
+            round_num=1,
+            guild_name="樱途",
+            bounty_wan=321,
+            defense_people=148,
+            challenge_cost_wan=42,
+            outcome="returned_map",
+            shots=[{"stage": "Rank", "archive_file": "a.jpg", "diag_task": "Dokan_R1_Rank"}],
+            ocr_extracts={"Rank": summary},
+        )
+        self.assertEqual(rec["date"], "2026-12-29")
+        self.assertEqual(rec["round"], 1)
+        self.assertEqual(rec["defense_people"], 148)
+        self.assertEqual(rec["shots"][0]["diag_task"], "Dokan_R1_Rank")
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "records.jsonl").write_text("{}\n", encoding="utf-8")
+            for i in range(5):
+                p = root / f"2026-12-2{i}_203000_r1_rank.jpg"
+                p.write_bytes(b"jpg")
+            pruned = prune_dokan_record_files(root, max_files=3)
+            self.assertEqual(pruned, 2)
+            self.assertTrue((root / "records.jsonl").is_file())
+            remaining_jpgs = sorted(p.name for p in root.glob("*.jpg"))
+            self.assertEqual(len(remaining_jpgs), 3)
 
     def test_master_phase_text_detection(self):
         self.assertTrue(is_master_phase_text([_tok("30秒后挑战馆主", 640, 150)]))

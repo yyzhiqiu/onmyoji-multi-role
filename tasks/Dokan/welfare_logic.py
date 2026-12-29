@@ -693,3 +693,107 @@ def is_vote_already_cast_text(tokens: Sequence[OcrToken]) -> bool:
     return False
 
 
+_SETTLEMENT_HINT_KEYWORDS = (
+    "赏金", "金币", "勋章", "功勋", "勾玉", "突破", "击破", "排名", "伤害", "资金", "结界卡", "达摩", "符咒", "万"
+)
+
+
+def parse_dokan_settlement_summary(tokens: Sequence[OcrToken]) -> dict:
+    """Extract preliminary reward/settlement clues from rank/spoils/reward OCR tokens.
+
+    Designed to preserve clean raw highlights alongside basic numeric hints so
+    early runs accumulate labeled training data for future exact reward parsing.
+    """
+    bounty_wan: list[int] = []
+    highlights: list[str] = []
+    seen: set[str] = set()
+    for tok in tokens:
+        if tok.score < 0.55:
+            continue
+        txt = normalize_ocr_text(tok.text)
+        if not txt or len(txt) > 36:
+            continue
+        m_wan = _WAN_SEARCH_RE.search(txt)
+        if m_wan:
+            val = int(m_wan.group(1))
+            if val not in bounty_wan:
+                bounty_wan.append(val)
+        is_interesting = (
+            any(k in txt for k in _SETTLEMENT_HINT_KEYWORDS)
+            or bool(re.search(r"\d", txt))
+        )
+        if is_interesting and txt not in seen:
+            seen.add(txt)
+            highlights.append(txt)
+            if len(highlights) >= 18:
+                break
+    return {
+        "bounty_wan": bounty_wan,
+        "highlights": highlights,
+    }
+
+
+def build_dokan_record_entry(
+    *,
+    now_dt: datetime,
+    pid: str,
+    round_num: int,
+    guild_name: str,
+    bounty_wan: int | None,
+    defense_people: int | None,
+    challenge_cost_wan: int | None,
+    outcome: str,
+    shots: Sequence[dict],
+    ocr_extracts: dict,
+) -> dict:
+    """Build one structured JSONL record for a welfare dokan round."""
+    return {
+        "date": now_dt.strftime("%Y-%m-%d"),
+        "at": now_dt.strftime("%Y-%m-%d %H:%M:%S"),
+        "pid": str(pid or ""),
+        "round": int(round_num),
+        "guild_name": str(guild_name or ""),
+        "bounty_wan": bounty_wan,
+        "defense_people": defense_people,
+        "challenge_cost_wan": challenge_cost_wan,
+        "outcome": str(outcome or ""),
+        "shots": list(shots or []),
+        "ocr_extracts": dict(ocr_extracts or {}),
+    }
+
+
+def prune_dokan_record_files(folder, *, max_files: int = 120) -> int:
+    """Keep at most ``max_files`` newest ``.jpg``/``.png`` files in ``folder``.
+
+    Returns the number of pruned files. Never touches ``records.jsonl``.
+    """
+    from pathlib import Path
+
+    root = Path(folder)
+    if not root.is_dir():
+        return 0
+    keep = max(1, int(max_files))
+    images = []
+    try:
+        for entry in root.iterdir():
+            if entry.is_file() and entry.suffix.lower() in (".jpg", ".png"):
+                try:
+                    images.append((entry.stat().st_mtime, entry.name, entry))
+                except OSError:
+                    continue
+    except OSError:
+        return 0
+    if len(images) <= keep:
+        return 0
+    images.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    removed = 0
+    for _, _, path in images[keep:]:
+        try:
+            path.unlink()
+            removed += 1
+        except OSError:
+            continue
+    return removed
+
+
+
