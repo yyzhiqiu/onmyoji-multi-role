@@ -14,6 +14,7 @@ if str(ROOT) not in sys.path:
 
 from module.ocr.vision_ocr import OcrToken
 from tasks.Dokan.welfare_logic import (
+    WelfareCandidate,
     classify_dokan_notice,
     compute_welfare_patrol_next_run,
     find_create_dokan_anchor,
@@ -28,6 +29,7 @@ from tasks.Dokan.welfare_logic import (
     parse_hm,
     parse_remain_attack_count,
     parse_right_panel_bounty_cards,
+    rank_welfare_candidates,
     should_vote_battle_again,
     viewport_signature,
 )
@@ -316,6 +318,25 @@ class TestWelfareDokanRecognition(unittest.TestCase):
             ])
         )
         self.assertFalse(is_finding_dokan_map_by_ocr([_tok("庭院", 100, 100), _tok("阴阳寮", 500, 500)]))
+
+    def test_rank_welfare_candidates_prefers_most_people_then_bounty(self):
+        cands = [
+            WelfareCandidate("樱途", 321, 148, 42, page_index=0),
+            WelfareCandidate("全职高手", 289, 175, 42, page_index=1),
+            WelfareCandidate("星河", 360, 148, 42, page_index=2),
+            WelfareCandidate("初雪", 210, 96, 30, page_index=0),
+        ]
+        ranked = rank_welfare_candidates(cands)
+        self.assertEqual(
+            [(c.guild_name, c.defense_people, c.bounty_wan) for c in ranked],
+            [
+                ("全职高手", 175, 289),
+                ("星河", 148, 360),
+                ("樱途", 148, 321),
+                ("初雪", 96, 210),
+            ],
+        )
+        self.assertEqual(rank_welfare_candidates([]), [])
 
 
 class TestWelfareDokanScheduleAndVotes(unittest.TestCase):

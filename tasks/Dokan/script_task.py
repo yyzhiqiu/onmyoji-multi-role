@@ -32,6 +32,7 @@ from tasks.Dokan.ex_green_mark import ExtendGreenMark
 from tasks.Dokan.utils import detect_safe_area2
 from tasks.Dokan.welfare_logic import (
     DokanDetailInfo,
+    WelfareCandidate,
     classify_dokan_notice,
     compute_welfare_patrol_next_run,
     find_create_dokan_anchor,
@@ -46,6 +47,7 @@ from tasks.Dokan.welfare_logic import (
     parse_hm,
     parse_remain_attack_count,
     parse_right_panel_bounty_cards,
+    rank_welfare_candidates,
     should_vote_battle_again,
     tokens_from_ocr_words,
     viewport_signature,
@@ -1315,17 +1317,48 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
             self.device.click(x=safe_x, y=safe_y, control_name='道馆_关闭详情卡片')
             sleep(0.7)
 
-    def _swipe_dokan_right_panel(self) -> None:
+    def _swipe_dokan_right_panel(self, direction: str = 'up') -> None:
+        """Scroll right-hand dokan drawer: ``'up'`` shows lower cards, ``'down'`` scrolls back to top."""
         img = self.device.image
         img_h, img_w = img.shape[:2]
         cx = max(200, img_w - 115)
-        self.device.swipe(
-            (cx, int(img_h * 0.72)),
-            (cx, int(img_h * 0.24)),
-            duration=(0.25, 0.45),
-            control_name='道馆_下滑推荐列表',
-        )
-        sleep(1.2)
+        if direction == 'down':
+            p1, p2, cname = (cx, int(img_h * 0.24)), (cx, int(img_h * 0.72)), '道馆_上滑回看推荐列表'
+        else:
+            p1, p2, cname = (cx, int(img_h * 0.72)), (cx, int(img_h * 0.24)), '道馆_下滑推荐列表'
+        self.device.swipe(p1, p2, duration=(0.25, 0.45), control_name=cname)
+        sleep(1.1)
+
+    def _locate_right_panel_card(self, target_name: str, target_bounty: int):
+        """Find a previously verified card on the right drawer by scrolling up then down."""
+        def _match_visible():
+            self.screenshot()
+            img = self.device.image
+            img_w = int(img.shape[1])
+            toks = self._ocr_region_tokens(min_score=0.45)
+            cards = parse_right_panel_bounty_cards(toks, img_width=img_w)
+            for c in cards:
+                if c.bounty_wan == target_bounty and (
+                    not target_name or not c.guild_name or c.guild_name == target_name
+                ):
+                    return c, viewport_signature(cards)
+            return None, viewport_signature(cards)
+
+        found, prev_sig = _match_visible()
+        if found is not None:
+            return found
+
+        self._dismiss_dokan_detail_popup(timeout=2.5)
+        for direction in ('down', 'up'):
+            for _ in range(4):
+                self._swipe_dokan_right_panel(direction=direction)
+                found, sig = _match_visible()
+                if found is not None:
+                    return found
+                if sig == prev_sig:
+                    break
+                prev_sig = sig
+        return None
 
     def _click_refresh_dokan_list(self) -> tuple[bool, str | None]:
         """Click guild-medal refresh (30 medals) once and confirm modal.
@@ -1492,10 +1525,11 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
         return ok, reason, detail
 
     def _find_and_start_welfare_dokan(self, wcfg) -> tuple[str, str]:
-        """Scan recommendation list (+ up to refresh_per_patrol medal refreshes) for strict welfare dokan.
+        """Scan ALL pages of the current list, compare every strict 「鑫」 guild,
+        and challenge the one with the MOST defense members (falling back to #2/#3 if sniped).
 
-        Returns ``(status, detail)`` where status is ``'started'``, ``'not_found'``, or ``'fatal_today'``.
-        NEVER opens a random non-welfare guild when refreshes are exhausted.
+        Refreshes at most ``refresh_per_patrol`` times ONLY when a pass yields no
+        challengeable strict welfare guild. NEVER opens a random non-welfare guild.
         """
         badge_keyword = str(getattr(wcfg, 'badge_keyword', '鑫') or '鑫').strip() or '鑫'
         min_people = int(getattr(wcfg, 'min_people_num', 0) or 0)
@@ -1510,7 +1544,10 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
         while True:
             seen_keys: set[tuple[str, int]] = set()
             prev_sig = None
+            pass_approved: list[WelfareCandidate] = []
+            last_opened_key: tuple[str, int] | None = None
 
+            # Phase 1: Scan all pages of this recommendation pass and collect every strict 「鑫」 candidate
             for swipe_idx in range(4):
                 self.screenshot()
                 in_dokan, cur_scene = self._detect_welfare_scene(allow_ocr=True)
@@ -1558,14 +1595,79 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                     )
                     if reason != 'badge_mismatch':
                         total_xin_seen += 1
-                    if not ok:
+                    if not ok or detail is None or detail.defense_people is None:
                         if reason != 'badge_mismatch':
                             last_reject = f'{card.guild_name or "候选"}:{reason}'
                         continue
 
-                    # Strict match approved! Click challenge and confirm with reactive notice handling.
-                    label = f'{card.guild_name or "福利寮"}({card.bounty_wan}万)'
-                    logger.info(f'[WelfareDokan] 严格命中目标福利寮 {label}，点击开启挑战')
+                    last_opened_key = key
+                    pass_approved.append(
+                        WelfareCandidate(
+                            guild_name=card.guild_name,
+                            bounty_wan=card.bounty_wan,
+                            defense_people=int(detail.defense_people),
+                            challenge_cost_wan=detail.challenge_cost_wan,
+                            page_index=swipe_idx,
+                            card_cx=card.cx,
+                            card_cy=card.cy,
+                        )
+                    )
+
+                if swipe_idx < 3:
+                    # Peek next page to make sure we don't miss a higher-people 「鑫」 guild below
+                    self._dismiss_dokan_detail_popup(timeout=2.0)
+                    last_opened_key = None
+                    self._swipe_dokan_right_panel(direction='up')
+
+            # Phase 2: Rank all verified 「鑫」 guilds in this pass by defense_people DESC (then bounty DESC)
+            if pass_approved:
+                ranked = rank_welfare_candidates(pass_approved)
+                summary_list = [
+                    f'{c.guild_name or "福利寮"}({c.defense_people}人/{c.bounty_wan}万)' for c in ranked
+                ]
+                logger.info(
+                    f'[WelfareDokan] 本轮共核验通过 {len(ranked)} 个「{badge_keyword}」福利寮：'
+                    f'{summary_list}，按防守人数最多优先发起挑战'
+                )
+
+                for rank_idx, cand in enumerate(ranked):
+                    display_cand = cand.guild_name or '福利寮'
+                    label = f'{display_cand}({cand.defense_people}人/{cand.bounty_wan}万)'
+                    cand_key = (cand.guild_name, cand.bounty_wan)
+                    logger.info(f'[WelfareDokan] 尝试第 {rank_idx + 1}/{len(ranked)} 顺位：{label}')
+
+                    # Fast-path if this candidate's detail popup is still open right now; else locate & select it
+                    need_select = not (
+                        last_opened_key == cand_key and self.appear(self.I_CENTER_CHALLENGE)
+                    )
+                    if need_select:
+                        located = self._locate_right_panel_card(cand.guild_name, cand.bounty_wan)
+                        if located is None:
+                            logger.warning(f'[WelfareDokan] 回溯列表未找到 {label}，顺延下一顺位')
+                            last_reject = f'{label}:scroll_missing'
+                            continue
+                        self._dismiss_dokan_detail_popup(timeout=2.5)
+                        self.device.click_record_clear()
+                        sel_deadline = time.monotonic() + 5.5
+                        last_sel_click = 0.0
+                        while time.monotonic() < sel_deadline:
+                            self.screenshot()
+                            if self.appear(self.I_CENTER_CHALLENGE):
+                                break
+                            if time.monotonic() - last_sel_click >= 1.5:
+                                last_sel_click = time.monotonic()
+                                self.device.click(
+                                    x=int(round(located.cx)),
+                                    y=max(20, int(round(located.cy - 8))),
+                                    control_name=f'道馆_选中优选_{cand.guild_name}',
+                                )
+                            sleep(0.5)
+                        if not self.appear(self.I_CENTER_CHALLENGE):
+                            logger.info(f'[WelfareDokan] 优选目标 {label} 已不可挑战（可能已被抢），顺延下一顺位')
+                            last_reject = f'{label}:unavailable'
+                            continue
+
+                    # Confirm challenge with full reactive notice handling
                     for attempt in range(2):
                         confirm_deadline = time.monotonic() + 12.0
                         started = False
@@ -1576,11 +1678,13 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                         while time.monotonic() < confirm_deadline:
                             self.screenshot()
                             _, sc = self._detect_welfare_scene(allow_ocr=False)
-                            if sc != DokanScene.RYOU_DOKAN_SCENE_FINDING_DOKAN and sc != DokanScene.RYOU_DOKAN_SCENE_UNKNOWN:
+                            if (
+                                sc != DokanScene.RYOU_DOKAN_SCENE_FINDING_DOKAN
+                                and sc != DokanScene.RYOU_DOKAN_SCENE_UNKNOWN
+                            ):
                                 started = True
                                 break
 
-                            # Inspect toast / modal alerts reactively so we never hang 12s on known blocks
                             notice_tokens = self._ocr_region_tokens(
                                 roi=(200, 120, 1100, 580), min_score=0.50, offset_global=True
                             )
@@ -1603,7 +1707,7 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                                 fatal_abort = True
                                 break
                             if cat == 'target_taken':
-                                logger.info(f'[WelfareDokan] 目标 {label} 已被抢先挑战或处于保护期（{ntxt}），立即切换下一候选')
+                                logger.info(f'[WelfareDokan] 目标 {label} 已被抢先挑战或处于保护期（{ntxt}），立即顺延下一顺位')
                                 self._click_ocr_keyword(
                                     ('确定', '确认', '知道了'), roi=(420, 340, 960, 580), control_name='道馆_关闭被抢提示'
                                 )
@@ -1650,20 +1754,19 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                         if fatal_abort:
                             return 'fatal_today', abort_reason or '开启道馆失败'
                         if retry_after_create and attempt == 0:
-                            # Re-select the same card after creating our dokan
-                            self.device.click(
-                                x=int(round(card.cx)),
-                                y=max(20, int(round(card.cy - 8))),
-                                control_name=f'道馆_建馆后重选_{label}',
-                            )
-                            sleep(1.0)
-                            continue
+                            located = self._locate_right_panel_card(cand.guild_name, cand.bounty_wan)
+                            if located is not None:
+                                self.device.click(
+                                    x=int(round(located.cx)),
+                                    y=max(20, int(round(located.cy - 8))),
+                                    control_name=f'道馆_建馆后重选_{cand.guild_name}',
+                                )
+                                sleep(1.0)
+                                continue
                         last_reject = abort_reason or f'{label}:open_timeout'
                         break
 
-                if swipe_idx < 3:
-                    self._dismiss_dokan_detail_popup(timeout=2.5)
-                    self._swipe_dokan_right_panel()
+                    last_opened_key = None
 
             if refreshes_done >= max_refreshes:
                 break

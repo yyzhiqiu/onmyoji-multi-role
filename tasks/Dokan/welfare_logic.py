@@ -67,6 +67,29 @@ class DokanDetailInfo:
     all_masks_zero: bool
 
 
+@dataclass(frozen=True)
+class WelfareCandidate:
+    """Strictly verified welfare dokan candidate eligible for ranking."""
+
+    guild_name: str
+    bounty_wan: int
+    defense_people: int
+    challenge_cost_wan: int | None = None
+    page_index: int = 0
+    card_cx: float = 0.0
+    card_cy: float = 0.0
+
+
+def rank_welfare_candidates(
+    candidates: Sequence[WelfareCandidate],
+) -> list[WelfareCandidate]:
+    """Rank strictly verified welfare guilds: most defense_people first, then highest bounty."""
+    return sorted(
+        candidates,
+        key=lambda c: (-int(c.defense_people), -int(c.bounty_wan), int(c.page_index)),
+    )
+
+
 def tokens_from_ocr_words(
     words: Iterable[object] | None,
     *,
