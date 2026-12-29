@@ -19,6 +19,16 @@ _WINS_RE = re.compile(r"(\d+)\s*次?")
 _ZERO_LIKE_CHARS = frozenset({"0", "o", "O", "〇"})
 _ZERO_WINS_RE = re.compile(r"^[0oO〇]次?$")
 _REMAIN_INLINE_RE = re.compile(r"可挑战机会[:：]?(\d+)")
+_DONE_TODAY_MARKERS = (
+    "已挑战成功",
+    "今日道馆已",
+    "已成功突破",
+    "今日已突破",
+    "今日已挑战成功",
+    "挑战已完成",
+    "已攻破今日",
+)
+_VOTED_WAIT_MARKERS = ("已投票", "等待其他", "投票中", "等待成员", "等待寮友")
 _MASTER_MARKERS = ("馆主", "第一阵容", "第二阵容", "挑战馆主")
 
 # Create-dokan button saturation thresholds calibrated from real 2026 screenshot:
@@ -32,7 +42,7 @@ _DOKAN_NOTICE_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("no_permission", ("权限不足", "没有权限", "无权限", "只有会长", "仅会长", "会长或副会长", "副会长才")),
     ("insufficient_funds", ("资金不足", "寮资金不足", "阴阳寮资金不足")),
     ("insufficient_medals", ("勋章不足", "寮勋章不足", "阴阳寮勋章不足")),
-    ("not_open_time", ("未开放", "不在开放", "已过开放", "活动已结束", "今日次数已用完", "挑战次数不足", "没有挑战机会", "机会已用完")),
+    ("not_open_time", ("未开放", "不在开放", "已过开放", "活动已结束", "今日次数已用完", "挑战次数不足", "没有挑战机会", "机会已用完", "已挑战成功", "今日已突破", "已成功突破")),
     ("abandon_wait", ("后才能放弃", "分钟后可放弃", "秒后可放弃", "暂不可放弃")),
     ("cooldown", ("冷却中", "冷却时间", "分钟后再", "稍后再试", "操作过于频繁")),
     ("other_activity_busy", ("其他活动", "活动进行中", "已有道馆正在", "已开启道馆")),
@@ -111,7 +121,7 @@ def parse_remain_attack_count(tokens: Sequence[OcrToken], *, img_height: int = 7
 
     for tok in search_pool:
         txt = normalize_ocr_text(tok.text)
-        if "已挑战成功" in txt or "今日道馆已" in txt:
+        if any(m in txt for m in _DONE_TODAY_MARKERS):
             return 0
         m = _REMAIN_INLINE_RE.search(txt)
         if m:
@@ -672,4 +682,14 @@ def is_finding_dokan_map_by_ocr(tokens: Sequence[OcrToken]) -> bool:
     has_map_hint = any(k in joined for k in ("建立道馆", "防守战报", "我的道馆", "今日可挑战机会"))
     has_drawer_hint = ("推荐" in joined) or ("最强" in joined) or any(_WAN_RE.match(t) for t in texts)
     return bool(has_map_hint and has_drawer_hint)
+
+
+def is_vote_already_cast_text(tokens: Sequence[OcrToken]) -> bool:
+    """Return True when the right-side guild vote box indicates we already voted."""
+    for tok in tokens:
+        txt = normalize_ocr_text(tok.text)
+        if any(marker in txt for marker in _VOTED_WAIT_MARKERS):
+            return True
+    return False
+
 

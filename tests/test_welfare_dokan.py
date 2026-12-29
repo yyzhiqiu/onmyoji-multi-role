@@ -23,6 +23,7 @@ from tasks.Dokan.welfare_logic import (
     is_finding_dokan_map_by_ocr,
     is_master_phase_text,
     is_strict_xin_welfare_dokan,
+    is_vote_already_cast_text,
     parse_card_crop_tokens,
     parse_detail_card,
     parse_guild_funds_wan,
@@ -252,7 +253,14 @@ class TestWelfareDokanRecognition(unittest.TestCase):
             2,
         )
         self.assertEqual(parse_remain_attack_count([_tok("今日道馆已挑战成功", 640, 660)]), 0)
+        self.assertEqual(parse_remain_attack_count([_tok("今日已成功突破", 640, 660)]), 0)
+        self.assertEqual(parse_remain_attack_count([_tok("今日道馆挑战已完成", 640, 660)]), 0)
         self.assertIsNone(parse_remain_attack_count([_tok("无关文字", 640, 660)]))
+
+    def test_vote_already_cast_detection(self):
+        self.assertTrue(is_vote_already_cast_text([_tok("已投票", 1120, 260)]))
+        self.assertTrue(is_vote_already_cast_text([_tok("等待其他成员投票", 1120, 260)]))
+        self.assertFalse(is_vote_already_cast_text([_tok("再战道馆", 1120, 260), _tok("保留赏金", 1120, 310)]))
 
     def test_master_phase_text_detection(self):
         self.assertTrue(is_master_phase_text([_tok("30秒后挑战馆主", 640, 150)]))
