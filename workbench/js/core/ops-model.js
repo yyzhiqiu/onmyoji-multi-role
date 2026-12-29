@@ -185,15 +185,47 @@ export function getRoleDiagnostics(diagnosticsMap, pid) {
     .sort((a, b) => b.at - a.at || a.task.localeCompare(b.task));
 }
 
-export function findDiagnosticShot(diagnosticsMap, pid, task) {
-  if (!task) return null;
+const _DOKAN_STAGE_ORDER = Object.freeze({
+  Dokan_R1_Target: 10,
+  Dokan_R1_Master: 11,
+  Dokan_R1_VoteBefore: 12,
+  Dokan_R1_VoteAfter: 13,
+  Dokan_R1_Rank: 14,
+  Dokan_R1_Reward: 15,
+  Dokan_R2_Target: 20,
+  Dokan_R2_Master: 21,
+  Dokan_R2_VoteBefore: 22,
+  Dokan_R2_VoteAfter: 23,
+  Dokan_R2_Rank: 24,
+  Dokan_R2_Reward: 25,
+  Dokan_Debug: 90,
+});
+
+export function findDiagnosticShots(diagnosticsMap, pid, task) {
+  if (!task) return [];
   const list = getRoleDiagnostics(diagnosticsMap, pid);
-  for (let i = 0; i < list.length; i++) {
-    if (list[i].task === task) return list[i];
-  }
   const prefix = `${task}_`;
-  for (let i = 0; i < list.length; i++) {
-    if (list[i].task.startsWith(prefix)) return list[i];
+  const matched = list.filter((it) => it.task === task || it.task.startsWith(prefix));
+  if (task === "Dokan" && matched.length > 1) {
+    matched.sort((a, b) => {
+      const oa = _DOKAN_STAGE_ORDER[a.task] ?? 50;
+      const ob = _DOKAN_STAGE_ORDER[b.task] ?? 50;
+      return oa - ob || b.at - a.at || a.task.localeCompare(b.task);
+    });
   }
-  return null;
+  return matched;
+}
+
+export function findDiagnosticShot(diagnosticsMap, pid, task) {
+  const matched = findDiagnosticShots(diagnosticsMap, pid, task);
+  if (!matched.length) return null;
+  for (let i = 0; i < matched.length; i++) {
+    if (matched[i].task === task) return matched[i];
+  }
+  // For Dokan multi-stage gallery, prefer newest screenshot as single-shot preview
+  let best = matched[0];
+  for (let i = 1; i < matched.length; i++) {
+    if (matched[i].at > best.at) best = matched[i];
+  }
+  return best;
 }

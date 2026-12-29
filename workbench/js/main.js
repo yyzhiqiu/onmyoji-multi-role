@@ -1,4 +1,6 @@
 import { resolveWorkbenchBackAction } from "./core/back-nav.js";
+import { mdHm } from "./core/format.js";
+import { findDiagnosticShots, getRoleDiagnostics } from "./core/ops-model.js";
 import { hasNotice } from "./core/selectors.js";
 import { closeFilterMenu, initActivityPane, renderActivity } from "./features/activity-pane.js";
 import { configureCtrlCard, initCtrlCard, renderCtrlCard, renderHeartbeat } from "./features/ctrl-card.js";
@@ -61,6 +63,7 @@ import {
   initCheckSheet,
   openCheckSheet,
   openShotFull,
+  openShotGallery,
 } from "./sheets/check-sheet.js";
 import { initCopySheet, openCopySheet } from "./sheets/copy-sheet.js";
 import { initLogSheet, openLogSheet } from "./sheets/log-sheet.js";
@@ -84,6 +87,7 @@ import {
 } from "./sheets/quiet-sheet.js";
 import { initRenameModal, openRenameModal } from "./sheets/rename-modal.js";
 import {
+  api,
   data,
   homeUrl,
   loginUrl,
@@ -91,6 +95,7 @@ import {
   roleById,
   runtime,
   rvState,
+  rvTr,
   state,
 } from "./state/store.js";
 import { $, showAuthExpiredBanner, showErr } from "./ui/dom.js";
@@ -325,6 +330,42 @@ function bindGlobalClicks() {
         if (ch) ch.innerHTML = '<span class="spin-xs"></span>';
       }
       requestAnimationFrame(() => openRoleView(pid, { push: true }));
+      return;
+    }
+
+    const galleryTrigger = e.target.closest("[data-open-shot-gallery]");
+    if (galleryTrigger) {
+      e.stopPropagation();
+      const spec = galleryTrigger.getAttribute("data-open-shot-gallery") || "";
+      const sep = spec.indexOf(":");
+      const gPid = sep > 0 ? spec.slice(0, sep) : "";
+      const gTask = sep > 0 ? spec.slice(sep + 1) : "";
+      const diagMap = data.lastBoard && data.lastBoard.diagnostics;
+      let list = gPid && gTask ? findDiagnosticShots(diagMap, gPid, gTask) : [];
+      let startIdx = 0;
+      if (gPid && gTask && gTask.startsWith("Dokan_")) {
+        const allDokan = findDiagnosticShots(diagMap, gPid, "Dokan");
+        if (allDokan.length) {
+          list = allDokan;
+          const hit = allDokan.findIndex((it) => it.task === gTask);
+          if (hit >= 0) startIdx = hit;
+        }
+      } else if (gPid && !list.length) {
+        list = getRoleDiagnostics(diagMap, gPid);
+      }
+      if (list.length) {
+        openShotGallery(
+          list.map((it) => ({
+            url: api.diagShotUrl(gPid, it.task, it.at),
+            label: rvTr(it.task, it.task),
+            stamp: it.at ? mdHm(it.at) : "",
+          })),
+          startIdx,
+        );
+        return;
+      }
+      const fallbackUrl = galleryTrigger.getAttribute("data-open-shot-url");
+      if (fallbackUrl) openShotFull(fallbackUrl);
       return;
     }
 

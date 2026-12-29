@@ -1,5 +1,5 @@
 import { esc, hm } from "../core/format.js";
-import { findDiagnosticShot } from "../core/ops-model.js";
+import { findDiagnosticShots } from "../core/ops-model.js";
 import { loadBoard } from "../services/poller.js";
 import { api, boardRoleName, data, state } from "../state/store.js";
 import { $, $all, setHtml } from "../ui/dom.js";
@@ -83,12 +83,16 @@ export function renderActivity() {
         const a2Cls = "a2" + (isErr ? " err" : isWarn ? " abn" : "");
         const dotCls = "act-dot" + (isErr ? " err" : isWarn ? " warn" : isRun ? " run" : "");
         const chipCls = "chip" + (isErr ? " err" : isWarn ? " warn" : isRun ? " run" : "");
-        const isDokanDone = e.task === "Dokan" && !isRun;
-        const shot = (isErr || isWarn || isDokanDone) ? findDiagnosticShot(d.diagnostics, e.pid, e.task) : null;
-        const isRewardShot = isDokanDone && !isErr && !isWarn;
-        const shotBtn = shot
-          ? `<button type="button" class="act-shot-pill" data-open-shot-url="${esc(api.diagShotUrl(e.pid, shot.task, shot.at))}" title="${isRewardShot ? "查看道馆收益/结算截图" : "查看保存的异常现场截图"}">${isRewardShot ? "收益图" : "现场图"}</button>`
-          : "";
+        const isDokan = e.task === "Dokan";
+        const shots = (isErr || isWarn || isDokan) ? findDiagnosticShots(d.diagnostics, e.pid, e.task) : [];
+        const isRewardShot = isDokan && !isErr && !isWarn;
+        let shotBtn = "";
+        if (shots.length > 1) {
+          shotBtn = `<button type="button" class="act-shot-pill" data-open-shot-gallery="${esc(e.pid)}:${esc(e.task)}" title="查看全部 ${shots.length} 张道馆过程与收益截图">${isRewardShot ? `道馆图集(${shots.length})` : `现场图集(${shots.length})`}</button>`;
+        } else if (shots.length === 1) {
+          const s0 = shots[0];
+          shotBtn = `<button type="button" class="act-shot-pill" data-open-shot-url="${esc(api.diagShotUrl(e.pid, s0.task, s0.at))}" title="${isRewardShot ? "查看道馆收益/结算截图" : "查看保存的异常现场截图"}">${isRewardShot ? "收益图" : "现场图"}</button>`;
+        }
         return (
           `<div class="act-row">` +
           `<button type="button" class="act" data-act="${idx}">` +

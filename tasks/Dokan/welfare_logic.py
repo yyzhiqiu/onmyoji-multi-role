@@ -28,8 +28,12 @@ _DONE_TODAY_MARKERS = (
     "挑战已完成",
     "已攻破今日",
 )
-_VOTED_WAIT_MARKERS = ("已投票", "等待其他", "投票中", "等待成员", "等待寮友")
+_VOTED_WAIT_MARKERS = ("已投票", "等待其他", "等待成员", "等待寮友")
 _MASTER_MARKERS = ("馆主", "第一阵容", "第二阵容", "挑战馆主")
+_CD_MIN_SEC_RE = re.compile(r"(\d{1,2})\s*分(?:钟)?\s*(\d{1,2})\s*秒")
+_CD_MIN_ONLY_RE = re.compile(r"(\d{1,2})\s*分(?:钟)?")
+_CD_SEC_ONLY_RE = re.compile(r"(\d{1,3})\s*秒")
+_CD_CLOCK_RE = re.compile(r"(?<!\d)(\d{1,2})[:：](\d{2})(?!\d)")
 
 # Create-dokan button saturation thresholds calibrated from real 2026 screenshot:
 # greyed-out (already created): mean_sat ~ 0.097, colorful_ratio ~ 0.006
@@ -44,9 +48,9 @@ _DOKAN_NOTICE_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("insufficient_medals", ("勋章不足", "寮勋章不足", "阴阳寮勋章不足")),
     ("not_open_time", ("未开放", "不在开放", "已过开放", "活动已结束", "今日次数已用完", "挑战次数不足", "没有挑战机会", "机会已用完", "已挑战成功", "今日已突破", "已成功突破")),
     ("abandon_wait", ("后才能放弃", "分钟后可放弃", "秒后可放弃", "暂不可放弃")),
-    ("cooldown", ("冷却中", "冷却时间", "分钟后再", "稍后再试", "操作过于频繁")),
+    ("cooldown", ("冷却", "还需等待", "距离下次", "间隔", "分钟后再", "分钟后可", "秒后再", "稍后再试", "操作过于频繁")),
     ("other_activity_busy", ("其他活动", "活动进行中", "已有道馆正在", "已开启道馆")),
-    ("target_taken", ("正在被其他", "正在被挑战", "已被攻破", "已被其他", "已被挑战", "处于保护", "保护期", "无法挑战", "不可挑战", "已失效")),
+    ("target_taken", ("已被他人", "他人击破", "被他人击破", "击破", "挑战其他道馆", "请尝试挑战其他", "正在被其他", "正在被挑战", "已被攻破", "已被其他", "已被挑战", "处于保护", "保护期", "无法挑战", "不可挑战", "已失效")),
 )
 
 
@@ -559,23 +563,27 @@ def parse_hm(raw: object, default_hm: tuple[int, int]) -> tuple[int, int]:
 def compute_welfare_patrol_next_run(
     now_dt: datetime,
     *,
-    start_hm: tuple[int, int] = (20, 30),
-    end_hm: tuple[int, int] = (21, 0),
+    start_hm: tuple[int, int] = (20, 20),
+    end_hm: tuple[int, int] = (21, 20),
     interval_min: int = 5,
     completed_today: bool = False,
+    round2_grace_min: int = 0,
+    cooldown_seconds: int | None = None,
 ) -> tuple[datetime, bool, str]:
     """Compute the next patrol schedule timestamp for welfare dokan.
 
     Returns ``(next_run_dt, is_in_window_now, reason_code)``.
     - Before ``start_hm``: schedule today ``start_hm`` (``in_window=False``).
-    - At/after ``end_hm`` or ``completed_today``: schedule tomorrow ``start_hm``.
-    - Inside ``[start_hm, end_hm)``: schedule ``now + interval_min`` if strictly
-      before ``end_hm``, otherwise tomorrow ``start_hm``.
+    - At/after ``end_hm + round2_grace_min`` or ``completed_today``: schedule tomorrow ``start_hm``.
+    - Inside ``[start_hm, effective_end)``: schedule ``now + max(interval_min, cooldown+15s)``
+      if strictly before ``effective_end``, otherwise tomorrow ``start_hm``.
     """
     today_start = now_dt.replace(hour=start_hm[0], minute=start_hm[1], second=0, microsecond=0)
     today_end = now_dt.replace(hour=end_hm[0], minute=end_hm[1], second=0, microsecond=0)
     if today_end <= today_start:
         today_end = today_start + timedelta(minutes=30)
+    grace = max(0, int(round2_grace_min or 0))
+    effective_end = today_end + timedelta(minutes=grace)
     tomorrow_start = (now_dt + timedelta(days=1)).replace(
         hour=start_hm[0], minute=start_hm[1], second=0, microsecond=0
     )
@@ -584,12 +592,14 @@ def compute_welfare_patrol_next_run(
         return tomorrow_start, False, "completed_today"
     if now_dt < today_start:
         return today_start, False, "before_window"
-    if now_dt >= today_end:
+    if now_dt >= effective_end:
         return tomorrow_start, False, "after_window"
 
-    step = max(1, int(interval_min or 5))
-    candidate = (now_dt + timedelta(minutes=step)).replace(microsecond=0)
-    if candidate < today_end:
+    step_sec = max(1, int(interval_min or 5)) * 60
+    if cooldown_seconds is not None and int(cooldown_seconds) > 0:
+        step_sec = max(step_sec, min(3600, int(cooldown_seconds) + 15))
+    candidate = (now_dt + timedelta(seconds=step_sec)).replace(microsecond=0)
+    if candidate < effective_end:
         return candidate, True, "next_patrol"
     return tomorrow_start, True, "window_ended_next_patrol"
 
@@ -686,6 +696,35 @@ def classify_dokan_notice(tokens: Sequence[OcrToken]) -> tuple[str | None, str]:
                         return category, raw
                 return category, kw
     return None, ""
+
+
+def parse_cooldown_seconds(tokens: Sequence[OcrToken]) -> int | None:
+    """Parse remaining cooldown duration in seconds from dokan notice OCR tokens.
+
+    Supports ``X分Y秒``, ``X分钟``, ``Y秒``, and ``MM:SS`` forms; returns ``None``
+    when no bounded duration (1..3600s) is present.
+    """
+    texts = [normalize_ocr_text(t.text) for t in tokens if normalize_ocr_text(t.text)]
+    if not texts:
+        return None
+    joined = " ".join(texts)
+    m = _CD_MIN_SEC_RE.search(joined)
+    if m:
+        sec = int(m.group(1)) * 60 + int(m.group(2))
+        return sec if 1 <= sec <= 3600 else None
+    m = _CD_CLOCK_RE.search(joined)
+    if m:
+        sec = int(m.group(1)) * 60 + int(m.group(2))
+        return sec if 1 <= sec <= 3600 else None
+    m = _CD_MIN_ONLY_RE.search(joined)
+    if m:
+        sec = int(m.group(1)) * 60
+        return sec if 1 <= sec <= 3600 else None
+    m = _CD_SEC_ONLY_RE.search(joined)
+    if m:
+        sec = int(m.group(1))
+        return sec if 1 <= sec <= 3600 else None
+    return None
 
 
 def is_finding_dokan_map_by_ocr(tokens: Sequence[OcrToken]) -> bool:

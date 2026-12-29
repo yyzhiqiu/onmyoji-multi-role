@@ -90,15 +90,15 @@ function renderLogDiagBar(pid) {
     return;
   }
   bar.innerHTML =
-    `<span class="ld-lbl">现场截图</span>` +
+    `<span class="ld-lbl">现场与收益截图</span>` +
     `<div class="ld-chips">` +
     shots
-      .slice(0, 6)
+      .slice(0, 16)
       .map((s) => {
         const url = api.diagShotUrl(pid, s.task, s.at);
         const label = rvTr(s.task, s.task);
         const stamp = s.at ? mdHm(s.at) : "";
-        return `<button type="button" class="ld-chip" data-open-shot-url="${esc(url)}" title="${esc(`${label}${stamp ? " · " + stamp : ""}`)}">${esc(label)}${stamp ? ` <span class="num">${esc(stamp)}</span>` : ""}</button>`;
+        return `<button type="button" class="ld-chip" data-open-shot-gallery="${esc(pid)}:${esc(s.task)}" data-open-shot-url="${esc(url)}" title="${esc(`${label}${stamp ? " · " + stamp : ""}`)}">${esc(label)}${stamp ? ` <span class="num">${esc(stamp)}</span>` : ""}</button>`;
       })
       .join("") +
     `</div>`;

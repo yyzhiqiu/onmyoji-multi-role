@@ -457,6 +457,8 @@ class ScriptTask(GameUi, DelegationAssets):
                     dialogue_clicks = 0
                     self._clear_scroll_stuck_guard()
                     last_progress = now
+                    # 每领完一单已完成的委派，为后续长剧情委派续期预算，避免连领多单撞 240s 总上限
+                    deadline = max(deadline, now + 180)
                 point = self.completed_card()
                 if point is None:
                     if quiet_since is None:
@@ -480,7 +482,7 @@ class ScriptTask(GameUi, DelegationAssets):
                 else:
                     if now < next_dialogue_read:
                         continue
-                    next_dialogue_read = now + 3
+                    next_dialogue_read = now + 2.0
                     continue_pt = settlement_continue_point(self)
                     if continue_pt is not None:
                         action, point = '继续委派结算', continue_pt
@@ -538,7 +540,8 @@ class ScriptTask(GameUi, DelegationAssets):
             else:
                 self.click(point)
             last_progress = now
-            previous, attempts, next_input = key, attempts + 1, now + 10
+            retry_gap = 6 if action in ('继续委派对白', '委派剧情选项') else 10
+            previous, attempts, next_input = key, attempts + 1, now + retry_gap
         self._save_reward_stuck_frame('timeout')
         raise GameStuckError('委派奖励页面在限定时间内未回到可核实的列表')
 

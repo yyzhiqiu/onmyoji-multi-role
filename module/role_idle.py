@@ -9,6 +9,7 @@ import json
 import time
 
 WINDOW = 30 * 60
+WELFARE_DOKAN_STAY_ONLINE_WINDOW = 45 * 60
 RETRY = 5 * 60
 STOP_GAME_GAP = 5 * 60
 MAX_ATTEMPTS = 2
@@ -91,12 +92,42 @@ def next_task(plan, current_account=None):
     return best
 
 
+def has_upcoming_welfare_dokan(plan, now, current_account, *, window=WELFARE_DOKAN_STAY_ONLINE_WINDOW):
+    """当前已登录账号在福利寮道馆巡检/冷却窗口内有近期道馆计划时，保持在线不走空闲退出。"""
+    if not current_account or not isinstance(plan, dict):
+        return False
+    from module import role_profiles as profiles
+
+    service = plan.get("service") or {}
+    resume = float(service.get("until", 0))
+    for group in ("ready", "waiting"):
+        for item in plan.get(group, []) or ():
+            if not isinstance(item, dict) or not item.get("welfare_dokan"):
+                continue
+            due_val = item.get("due")
+            if due_val is None:
+                continue
+            pid = item.get("pid")
+            try:
+                account = profiles.get(pid)["account"] if pid else current_account
+            except Exception:
+                account = current_account
+            if account != current_account:
+                continue
+            effective = max(float(due_val), resume)
+            if effective <= float(now) + float(window):
+                return True
+    return False
+
+
 def still_idle(plan, now, current_account):
     """退出过程中的复查，与 candidate() 用同一条判定：只有下一单是当前
-    账号、且 30 分钟内到点，才算不空闲、取消退出；下一单是别的账号、
-    或当前账号 30 分钟外没任务，都继续退。不要用全局 due_soon，否则
-    别的账号的任务会在这里拦住退出（2026-11-24 23:38 实测教训）。
+    账号、且 30 分钟内到点，或当前账号处于福利寮道馆巡检保持在线窗口内，
+    才算不空闲、取消退出；下一单是别的账号、或当前账号 30 分钟外没任务，
+    都继续退。不要用全局 due_soon，否则别的账号的任务会在这里拦住退出。
     """
+    if has_upcoming_welfare_dokan(plan, now, current_account):
+        return False
     nxt = next_task(plan, current_account)
     if nxt is None:
         return True
@@ -139,6 +170,8 @@ def candidate(plan, now=None):
     except KeyError:
         return None
     if row["problem"] or not owner or owner[0] != row["account"] or owner[0] in cooling():
+        return None
+    if has_upcoming_welfare_dokan(plan, now, owner[0]):
         return None
     # 退出判定只看当前账号与下一单归属，不再因别的账号 30 分钟内有任务就留着：
     # 下一单是别的账号 -> 反正下次要切号，现在就退；

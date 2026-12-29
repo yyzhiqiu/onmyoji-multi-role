@@ -273,9 +273,16 @@
   </div>
 </aside>
 
-<div class="shot-full" id="shotFull" role="dialog" aria-modal="true" aria-label="异常现场大图" hidden>
-  <img id="shotFullImg" alt="异常现场截图" />
+<div class="shot-full" id="shotFull" role="dialog" aria-modal="true" aria-label="现场与收益大图" hidden>
+  <div class="sf-head" id="shotFullHead" hidden>
+    <span class="sf-title" id="shotFullTitle"></span>
+    <span class="sf-count num" id="shotFullCount"></span>
+  </div>
+  <img id="shotFullImg" alt="现场截图" />
+  <div class="sf-strip" id="shotFullStrip" hidden></div>
   <div class="sf-actions">
+    <button type="button" id="shotFullPrev" class="sf-nav" hidden>上一张</button>
+    <button type="button" id="shotFullNext" class="sf-nav" hidden>下一张</button>
     <a id="shotFullRaw" target="_blank" rel="noopener">新标签页打开</a>
     <button type="button" id="shotFullClose">关闭</button>
   </div>

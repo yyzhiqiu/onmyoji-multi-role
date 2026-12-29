@@ -175,11 +175,11 @@ class DokanConfig(BaseModel):
 class WelfareDokanConfig(ConfigBase):
     # 开启鑫鑫子福利寮道馆模式：仅开符合严格福利寮条件的道馆，只打成员不打馆主
     enable: bool = Field(default=False, description='welfare_dokan_enable_help')
-    # 每日开始巡检时间（默认 20:30）
-    patrol_start_time: Time = Field(default=time(hour=20, minute=30, second=0),
+    # 每日开始巡检时间（默认 20:20）
+    patrol_start_time: Time = Field(default=time(hour=20, minute=20, second=0),
                                     description='welfare_patrol_start_help')
-    # 每日停止巡检时间（默认 21:00，到点不再新开巡检）
-    patrol_end_time: Time = Field(default=time(hour=21, minute=0, second=0),
+    # 每日停止巡检时间（默认 21:20，到点不再新开巡检；已打第1场等第2场自动宽限）
+    patrol_end_time: Time = Field(default=time(hour=21, minute=20, second=0),
                                   description='welfare_patrol_end_help')
     # 未发现福利寮时的巡检间隔（分钟，默认 5）
     patrol_interval_minutes: int = Field(default=5, description='welfare_patrol_interval_help')

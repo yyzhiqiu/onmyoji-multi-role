@@ -1,4 +1,4 @@
-export const I18N_KEY = "oas-i18n-zh-v9";
+export const I18N_KEY = "oas-i18n-zh-v10";
 export const I18N_TTL_MS = 30 * 60 * 1000;
 
 export const RV_FALLBACK_I18N = {
@@ -144,8 +144,16 @@ export const LOG_TASK_ZH = {
   RealmRaid: "个人突破",
   RyouToppa: "寮突破",
   Dokan: "道馆突破",
+  Dokan_R1_Target: "道馆1场选寮",
+  Dokan_R1_Master: "道馆1场馆主",
+  Dokan_R1_VoteBefore: "道馆1场投票前",
+  Dokan_R1_VoteAfter: "道馆1场投票后",
   Dokan_R1_Rank: "道馆1场排名",
   Dokan_R1_Reward: "道馆1场收益",
+  Dokan_R2_Target: "道馆2场选寮",
+  Dokan_R2_Master: "道馆2场馆主",
+  Dokan_R2_VoteBefore: "道馆2场投票前",
+  Dokan_R2_VoteAfter: "道馆2场投票后",
   Dokan_R2_Rank: "道馆2场排名",
   Dokan_R2_Reward: "道馆2场收益",
   Dokan_Debug: "道馆排障快照",

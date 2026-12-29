@@ -446,7 +446,7 @@
 
 .shot-full img {
   max-width: min(96vw, 960px);
-  max-height: 78dvh;
+  max-height: 70dvh;
   border-radius: 10px;
   object-fit: contain;
   background: #09090b;
@@ -454,6 +454,46 @@
   outline-offset: -1px;
   transform: scale(.96);
   transition: transform .22s var(--ease-out);
+}
+
+.shot-full .sf-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: rgba(255, 255, 255, .92);
+  font-size: 14px;
+  font-weight: 600;
+  max-width: min(96vw, 960px);
+}
+
+.shot-full .sf-count {
+  font-size: 12.5px;
+  color: rgba(255, 255, 255, .65);
+}
+
+.shot-full .sf-strip {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+  max-width: min(96vw, 960px);
+  max-height: 86px;
+  overflow-y: auto;
+}
+
+.shot-full .sf-chip {
+  min-height: 30px;
+  padding: 0 12px;
+  font-size: 12px;
+  font-weight: 500;
+  background: rgba(255, 255, 255, .12);
+  color: rgba(255, 255, 255, .86);
+}
+
+.shot-full .sf-chip.on {
+  background: var(--accent, #2f6fec);
+  color: #fff;
+  font-weight: 600;
 }
 
 .shot-full.show img {

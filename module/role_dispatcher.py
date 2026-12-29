@@ -49,6 +49,9 @@ SOFT_DEFER_MINUTES = {
     'RichMan': 30,
 }
 _NARROW_WINDOW_TASKS = frozenset({'DemonEncounter', 'Hunt', 'Dokan'})
+_NON_PREEMPTABLE_TASKS = frozenset({'Dokan', 'KekkaiActivation', 'RichMan', 'Hunt', 'DemonEncounter'})
+WELFARE_DOKAN_HOLD_WINDOW_SECONDS = 6 * 60
+WELFARE_DOKAN_PREEMPT_DEFER_MINUTES = 15
 TASK_SOFT_FAIL_LIMIT = 2
 
 ENTRY_PAGES = {'title', 'yard', 'login', 'center', 'list', 'role_confirm', 'profile'}
@@ -285,14 +288,28 @@ def _precheck_fixed_window_target(command: str, config, now_dt: datetime) -> tup
         wcfg = getattr(dokan_cfg, 'welfare_dokan_config', None)
         if wcfg is not None and getattr(wcfg, 'enable', False):
             from tasks.Dokan.welfare_logic import compute_welfare_patrol_next_run, parse_hm
-            start_hm = parse_hm(getattr(wcfg, 'patrol_start_time', None), (20, 30))
-            end_hm = parse_hm(getattr(wcfg, 'patrol_end_time', None), (21, 0))
+            start_hm = parse_hm(getattr(wcfg, 'patrol_start_time', None), (20, 20))
+            end_hm = parse_hm(getattr(wcfg, 'patrol_end_time', None), (21, 20))
             interval_min = int(getattr(wcfg, 'patrol_interval_minutes', 5) or 5)
+            daily_max = max(1, min(2, int(getattr(wcfg, 'daily_max_rounds', 2) or 2)))
+            acfg = getattr(dokan_cfg, 'attack_count_config', None)
+            today_str = now_dt.strftime('%Y-%m-%d')
+            r2_grace = (
+                25
+                if (
+                    daily_max >= 2
+                    and acfg is not None
+                    and str(getattr(acfg, 'attack_date', '')) == today_str
+                    and int(getattr(acfg, 'remain_attack_count', 2)) == 1
+                )
+                else 0
+            )
             target, in_window, reason = compute_welfare_patrol_next_run(
                 now_dt,
                 start_hm=start_hm,
                 end_hm=end_hm,
                 interval_min=interval_min,
+                round2_grace_min=r2_grace,
             )
             if not in_window:
                 if reason == 'before_window':
@@ -531,6 +548,69 @@ def _current_verified_yard_pid(account: str | None = None, *, now_epoch: float |
         return ''
 
 
+def _is_welfare_dokan_task(cfg, command: str) -> bool:
+    if command != 'Dokan' or cfg is None:
+        return False
+    dokan_cfg = getattr(getattr(cfg, 'model', None), 'dokan', None)
+    wcfg = getattr(dokan_cfg, 'welfare_dokan_config', None)
+    return bool(wcfg is not None and getattr(wcfg, 'enable', False))
+
+
+def welfare_dokan_hold_seconds(
+    now_epoch: float,
+    plan: dict | None,
+    choice,
+    *,
+    hold_window_seconds: int = WELFARE_DOKAN_HOLD_WINDOW_SECONDS,
+) -> float:
+    """若福利寮道馆即将在短窗口（默认 6 分钟）内到期，暂缓启动其他低优先级任务以防霸占模拟器。"""
+    if not isinstance(plan, dict) or plan.get('service') or hold_window_seconds <= 0:
+        return 0.0
+    if choice is not None:
+        _, _, _, _, choice_pid, choice_cmd = choice
+        # 选中的本身就是福利寮道馆：立刻放行
+        for item in plan.get('ready') or ():
+            if (
+                isinstance(item, dict)
+                and item.get('welfare_dokan')
+                and item.get('pid') == choice_pid
+                and item.get('task') == choice_cmd
+            ):
+                return 0.0
+    best_wait = None
+    for item in plan.get('waiting') or ():
+        if not isinstance(item, dict) or not item.get('welfare_dokan') or item.get('noop_backoff'):
+            continue
+        due_ts = item.get('due')
+        if not isinstance(due_ts, (int, float)):
+            continue
+        wait_sec = float(due_ts) - float(now_epoch)
+        if 0.0 < wait_sec <= float(hold_window_seconds):
+            if best_wait is None or wait_sec < best_wait:
+                best_wait = wait_sec
+    return float(best_wait) if best_wait is not None else 0.0
+
+
+def should_preempt_for_welfare_dokan(
+    running_pid: str,
+    running_cmd: str,
+    live_plan: dict | None,
+    now_epoch: float,
+) -> dict | None:
+    """高优先级福利寮道馆已到期且当前运行的是可安全让路的普通任务时，返回该道馆条目以触发让路。"""
+    if running_cmd in _NON_PREEMPTABLE_TASKS or not isinstance(live_plan, dict) or live_plan.get('service'):
+        return None
+    for item in live_plan.get('ready') or ():
+        if not isinstance(item, dict) or not item.get('welfare_dokan'):
+            continue
+        if item.get('pid') == running_pid and item.get('task') == running_cmd:
+            continue
+        due_ts = item.get('due')
+        if isinstance(due_ts, (int, float)) and float(due_ts) <= float(now_epoch):
+            return item
+    return None
+
+
 def same_role_lookahead_wait_seconds(
     now_epoch: float,
     plan: dict | None,
@@ -607,6 +687,7 @@ def schedule_plan(now, guards, cache, deferred=None, last_account=None, noop_bac
         )
 
     choices = []
+    welfare_choice_keys = set()
     ready = []
     waiting = []
     paused = []
@@ -669,7 +750,11 @@ def schedule_plan(now, guards, cache, deferred=None, last_account=None, noop_bac
             continue
 
         picked_for_role = False
-        for pending, tasks in [(True, cfg.pending_task), (False, cfg.waiting_task)]:
+        ordered_pending = sorted(
+            cfg.pending_task,
+            key=lambda t: 0 if _is_welfare_dokan_task(cfg, t.command) else 1,
+        )
+        for pending, tasks in [(True, ordered_pending), (False, cfg.waiting_task)]:
             for task in tasks:
                 task_due_str = str(task.next_run)
                 if task.command == row['running'] and task_due_str == row['due']:
@@ -699,24 +784,33 @@ def schedule_plan(now, guards, cache, deferred=None, last_account=None, noop_bac
                         ))
                         continue
                 entry = dict(pid=pid, task=task.command, due=eff_ts, raw_due=raw_ts)
+                is_welfare = _is_welfare_dokan_task(cfg, task.command)
+                if is_welfare:
+                    entry['welfare_dokan'] = True
                 if q_deferred:
                     entry['quiet_until'] = eff_ts
                     entry['quiet_label'] = q_label
                 if pending and not picked_for_role and not row['running']:
                     key = (task.next_run, task.priority, row['account'], row['zone'], pid, task.command)
                     choices.append((key, entry))
+                    if is_welfare:
+                        welfare_choice_keys.add((pid, task.command))
                     picked_for_role = True
                 elif pending:
                     ready.append(dict(**entry, behind=True))
+                    if is_welfare:
+                        welfare_choice_keys.add((pid, task.command))
                 else:
                     waiting.append(entry)
         if not row['running'] and not cfg.pending_task and not cfg.waiting_task:
             idle.append(pid)
 
-    if last_account or last_pid:
+    if last_account or last_pid or welfare_choice_keys:
         def sticky_key(pair):
             key, _ = pair
             when, priority, account, zone, pid, command = key
+            # 福利寮道馆拥有最高绝对调度层级（tier=0），压过其他角色的同号粘性与常规任务
+            tier = 0 if (pid, command) in welfare_choice_keys else 1
             if last_pid and pid == last_pid:
                 effective = when - timedelta(seconds=STICKY_SAME_ROLE_BONUS_SECONDS)
             elif last_account and account == last_account:
@@ -725,7 +819,7 @@ def schedule_plan(now, guards, cache, deferred=None, last_account=None, noop_bac
                 effective = when - timedelta(seconds=STICKY_DEMON_ENCOUNTER_BONUS_SECONDS)
             else:
                 effective = when
-            return (effective, priority, account, zone, pid, command)
+            return (tier, effective, priority, account, zone, pid, command)
         # 按虚拟到期时间排序；返回的 choice 元组本身保持原 6 元形状不变。
         choices.sort(key=sticky_key)
     else:
@@ -1715,6 +1809,17 @@ def serve():
                         last_pid=warm_pid or None,
                     )
 
+                dokan_hold_wait = welfare_dokan_hold_seconds(time.time(), plan, choice)
+                if dokan_hold_wait > 0 and choice is not None:
+                    log_token = ('dokan_hold', choice[4], choice[5])
+                    if lookahead_logged != log_token:
+                        lookahead_logged = log_token
+                        logger.info(
+                            f'福利寮道馆优先让路 | 约 {int(round(dokan_hold_wait))}s 后道馆巡检到期，暂缓启动 {choice[5]}，保持模拟器空闲'
+                        )
+                    time.sleep(2)
+                    continue
+
                 if lookahead_wait > 0:
                     log_token = (lookahead_acct, choice[4] if choice else 'idle')
                     if lookahead_logged != log_token:
@@ -1790,6 +1895,7 @@ def serve():
                     oom_before = container_oom_kills()
                     forced_exit = False
                     over_limit = False
+                    preempted_for_dokan = False
                     child = subprocess.Popen([sys.executable, '-m', 'module.role_dispatcher', pid, command, due_str])
                     preview_at = time.monotonic() + 5
                     while child.poll() is None:
@@ -1806,6 +1912,14 @@ def serve():
                                     now_naive_shanghai(), copy.deepcopy(guard), cache, deferred, last_account, noop_backoff
                                 )
                                 board.publish(live_plan)
+                                if should_preempt_for_welfare_dokan(pid, command, live_plan, time.time()) is not None:
+                                    preempted_for_dokan = True
+                                    forced_exit = True
+                                    logger.info(
+                                        f'福利寮道馆抢占让路 | 道馆已到期，平稳中止当前可中断任务 {pid}/{command} 并顺延重排'
+                                    )
+                                    _terminate_and_reap(child)
+                                    break
                             except Exception:
                                 logger.exception('刷新调度看板失败')
                         time.sleep(1)
@@ -1816,7 +1930,30 @@ def serve():
 
                     problem = ''
                     role_still_enabled = _is_role_enabled(pid)
-                    if stopping:
+                    if preempted_for_dokan:
+                        retry_dt = now_naive_shanghai() + timedelta(minutes=WELFARE_DOKAN_PREEMPT_DEFER_MINUTES)
+                        try:
+                            _call_task_delay_target(Config(pid), command, retry_dt)
+                        except Exception:
+                            logger.exception(f'道馆让路后顺延任务失败 | {pid} | {command}')
+                        with database() as db:
+                            phase = board.recent_phase(db, pid)
+                            wrow = db.execute("SELECT account, zone FROM workspace WHERE id=?", (pid,)).fetchone()
+                            if wrow:
+                                db.execute(
+                                    "UPDATE history SET status='允许重试' WHERE task=? AND due=? AND a=? AND zone=? AND status='待核对'",
+                                    (command, due_str, wrow['account'], wrow['zone']),
+                                )
+                            board.add(
+                                db,
+                                pid,
+                                command,
+                                phase,
+                                '信息',
+                                f'为高优先级福利寮道馆让路，已暂停本轮并顺延至 {retry_dt.strftime("%H:%M")}',
+                            )
+                            _mark_emulator_dirty('为高优先级福利寮道馆让路，暂停当前任务', db=db)
+                    elif stopping:
                         with database() as db:
                             phase = board.recent_phase(db, pid)
                             wrow = db.execute("SELECT account, zone FROM workspace WHERE id=?", (pid,)).fetchone()

@@ -27,6 +27,7 @@ from tasks.Dokan.welfare_logic import (
     is_strict_xin_welfare_dokan,
     is_vote_already_cast_text,
     parse_card_crop_tokens,
+    parse_cooldown_seconds,
     parse_detail_card,
     parse_dokan_settlement_summary,
     parse_guild_funds_wan,
@@ -292,6 +293,8 @@ class TestWelfareDokanRecognition(unittest.TestCase):
     def test_vote_already_cast_detection(self):
         self.assertTrue(is_vote_already_cast_text([_tok("已投票", 1120, 260)]))
         self.assertTrue(is_vote_already_cast_text([_tok("等待其他成员投票", 1120, 260)]))
+        # Header text 「投票中」 must NOT suppress clicking active vote buttons
+        self.assertFalse(is_vote_already_cast_text([_tok("投票中", 1120, 200)]))
         self.assertFalse(is_vote_already_cast_text([_tok("再战道馆", 1120, 260), _tok("保留赏金", 1120, 310)]))
 
     def test_settlement_summary_record_entry_and_pruning(self):
@@ -370,12 +373,14 @@ class TestWelfareDokanRecognition(unittest.TestCase):
             ("未建立道馆无法发起挑战", "need_create_dokan"),
             ("权限不足，只有会长或副会长可以开启道馆", "no_permission"),
             ("该道馆正在被其他阴阳寮挑战", "target_taken"),
+            ("您选择的道馆已经被他人击破，请尝试挑战其他道馆。", "target_taken"),
             ("目标道馆处于保护期，暂不可挑战", "target_taken"),
             ("本寮资金不足，无法挑战", "insufficient_funds"),
             ("寮勋章不足，无法刷新", "insufficient_medals"),
             ("今日挑战次数不足", "not_open_time"),
             ("开启3分钟后才能放弃突破", "abandon_wait"),
             ("刷新冷却中，请稍后再试", "cooldown"),
+            ("距离下次开启还需等待3分25秒", "cooldown"),
             ("当前有其他活动进行中", "other_activity_busy"),
         ]
         for text, expected in cases:
@@ -391,6 +396,13 @@ class TestWelfareDokanRecognition(unittest.TestCase):
             _tok("今日可挑战机会：2次", 640, 660),
         ])
         self.assertIsNone(cat_normal)
+
+    def test_parse_cooldown_seconds(self):
+        self.assertEqual(parse_cooldown_seconds([_tok("距离下次开启还需等待3分25秒", 640, 360)]), 205)
+        self.assertEqual(parse_cooldown_seconds([_tok("道馆冷却剩余 04:10", 640, 360)]), 250)
+        self.assertEqual(parse_cooldown_seconds([_tok("请5分钟后再试", 640, 360)]), 300)
+        self.assertEqual(parse_cooldown_seconds([_tok("冷却中，剩余45秒", 640, 360)]), 45)
+        self.assertIsNone(parse_cooldown_seconds([_tok("请稍后再试", 640, 360)]))
 
     def test_ocr_map_fallback_detection(self):
         self.assertTrue(
@@ -424,48 +436,58 @@ class TestWelfareDokanRecognition(unittest.TestCase):
 
 class TestWelfareDokanScheduleAndVotes(unittest.TestCase):
     def test_patrol_window_boundaries(self):
-        # Before 20:30 -> today 20:30
+        # Default window is now 20:20 - 21:20
         nxt, in_win, reason = compute_welfare_patrol_next_run(datetime(2026, 12, 29, 19, 0, 0))
         self.assertFalse(in_win)
         self.assertEqual(reason, "before_window")
-        self.assertEqual(nxt, datetime(2026, 12, 29, 20, 30, 0))
+        self.assertEqual(nxt, datetime(2026, 12, 29, 20, 20, 0))
 
-        # 20:29:59 -> today 20:30
-        nxt, in_win, reason = compute_welfare_patrol_next_run(datetime(2026, 12, 29, 20, 29, 59))
+        # 20:19:59 -> today 20:20
+        nxt, in_win, reason = compute_welfare_patrol_next_run(datetime(2026, 12, 29, 20, 19, 59))
         self.assertFalse(in_win)
-        self.assertEqual(nxt, datetime(2026, 12, 29, 20, 30, 0))
+        self.assertEqual(nxt, datetime(2026, 12, 29, 20, 20, 0))
 
-        # 20:30:00 -> inside window, next patrol 20:35:00
-        nxt, in_win, reason = compute_welfare_patrol_next_run(datetime(2026, 12, 29, 20, 30, 0))
+        # 20:20:00 -> inside window, next patrol 20:25:00
+        nxt, in_win, reason = compute_welfare_patrol_next_run(datetime(2026, 12, 29, 20, 20, 0))
         self.assertTrue(in_win)
         self.assertEqual(reason, "next_patrol")
-        self.assertEqual(nxt, datetime(2026, 12, 29, 20, 35, 0))
+        self.assertEqual(nxt, datetime(2026, 12, 29, 20, 25, 0))
 
-        # 20:54:59 -> inside window, next patrol 20:59:59 (< 21:00)
-        nxt, in_win, reason = compute_welfare_patrol_next_run(datetime(2026, 12, 29, 20, 54, 59))
+        # 21:14:59 -> inside window, next patrol 21:19:59 (< 21:20)
+        nxt, in_win, reason = compute_welfare_patrol_next_run(datetime(2026, 12, 29, 21, 14, 59))
         self.assertTrue(in_win)
         self.assertEqual(reason, "next_patrol")
-        self.assertEqual(nxt, datetime(2026, 12, 29, 20, 59, 59))
+        self.assertEqual(nxt, datetime(2026, 12, 29, 21, 19, 59))
 
-        # 20:55:00 -> inside window now, but +5m = 21:00 -> stops patrolling, tomorrow 20:30
-        nxt, in_win, reason = compute_welfare_patrol_next_run(datetime(2026, 12, 29, 20, 55, 0))
+        # 21:15:00 -> inside window now, but +5m = 21:20 -> stops patrolling, tomorrow 20:20
+        nxt, in_win, reason = compute_welfare_patrol_next_run(datetime(2026, 12, 29, 21, 15, 0))
         self.assertTrue(in_win)
         self.assertEqual(reason, "window_ended_next_patrol")
-        self.assertEqual(nxt, datetime(2026, 12, 30, 20, 30, 0))
+        self.assertEqual(nxt, datetime(2026, 12, 30, 20, 20, 0))
 
-        # 21:00:00 -> outside window, tomorrow 20:30
-        nxt, in_win, reason = compute_welfare_patrol_next_run(datetime(2026, 12, 29, 21, 0, 0))
+        # 21:20:00 -> outside window, tomorrow 20:20
+        nxt, in_win, reason = compute_welfare_patrol_next_run(datetime(2026, 12, 29, 21, 20, 0))
         self.assertFalse(in_win)
         self.assertEqual(reason, "after_window")
-        self.assertEqual(nxt, datetime(2026, 12, 30, 20, 30, 0))
+        self.assertEqual(nxt, datetime(2026, 12, 30, 20, 20, 0))
 
-        # Completed today inside window -> tomorrow 20:30
+        # Round 2 grace window: at 21:22 with round2_grace_min=25 and 420s CD -> stays tonight at 21:29:15!
+        nxt, in_win, reason = compute_welfare_patrol_next_run(
+            datetime(2026, 12, 29, 21, 22, 0),
+            round2_grace_min=25,
+            cooldown_seconds=420,
+        )
+        self.assertTrue(in_win)
+        self.assertEqual(reason, "next_patrol")
+        self.assertEqual(nxt, datetime(2026, 12, 29, 21, 29, 15))
+
+        # Completed today inside window -> tomorrow 20:20
         nxt, in_win, reason = compute_welfare_patrol_next_run(
             datetime(2026, 12, 29, 20, 42, 0), completed_today=True
         )
         self.assertFalse(in_win)
         self.assertEqual(reason, "completed_today")
-        self.assertEqual(nxt, datetime(2026, 12, 30, 20, 30, 0))
+        self.assertEqual(nxt, datetime(2026, 12, 30, 20, 20, 0))
 
     def test_vote_decisions_round1_vs_round2(self):
         # Round 1 with 2 remaining -> vote 再战道馆
@@ -525,6 +547,56 @@ class TestDispatcherDokanPrecheck(unittest.TestCase):
         self.assertIsNone(
             dispatcher._precheck_fixed_window_target("Dokan", cfg_disabled, datetime(2026, 12, 29, 14, 0, 0))
         )
+
+    def test_welfare_dokan_hold_preempt_and_stay_online(self):
+        dispatcher = _load_dispatcher_with_stubs()
+        now_ts = 1_800_000_000.0
+
+        # 1. Hold non-Dokan choice when welfare Dokan is due within 6 minutes
+        plan_hold = {
+            "ready": [{"pid": "r2", "task": "Delegation", "due": now_ts - 5}],
+            "waiting": [{"pid": "r1", "task": "Dokan", "due": now_ts + 180, "welfare_dokan": True}],
+        }
+        other_choice = (datetime(2026, 12, 29, 20, 17, 0), 5, "acct2", "zone2", "r2", "Delegation")
+        self.assertAlmostEqual(dispatcher.welfare_dokan_hold_seconds(now_ts, plan_hold, other_choice), 180.0)
+
+        # Do not hold when choice itself IS the due welfare Dokan
+        plan_ready = {
+            "ready": [{"pid": "r1", "task": "Dokan", "due": now_ts - 1, "welfare_dokan": True}],
+            "waiting": [],
+        }
+        dokan_choice = (datetime(2026, 12, 29, 20, 20, 0), 5, "acct1", "zone1", "r1", "Dokan")
+        self.assertEqual(dispatcher.welfare_dokan_hold_seconds(now_ts, plan_ready, dokan_choice), 0.0)
+
+        # 2. Safe preemption: preempt normal tasks (KekkaiUtilize/Delegation), never sensitive tasks
+        self.assertIsNotNone(dispatcher.should_preempt_for_welfare_dokan("r2", "KekkaiUtilize", plan_ready, now_ts))
+        self.assertIsNotNone(dispatcher.should_preempt_for_welfare_dokan("r2", "Delegation", plan_ready, now_ts))
+        for protected in ("Dokan", "KekkaiActivation", "RichMan", "Hunt", "DemonEncounter"):
+            self.assertIsNone(dispatcher.should_preempt_for_welfare_dokan("r2", protected, plan_ready, now_ts))
+
+        # 3. Stay online during patrol window in role_idle (even when another account has an earlier task)
+        from tests._helpers import isolated_modules
+        import module.role_idle as role_idle
+        fake_profiles = types.SimpleNamespace(get=lambda pid: {"account": "acct1" if pid == "r1" else "acct2"})
+        with isolated_modules({"module.role_profiles": fake_profiles}):
+            plan_patrol = {
+                "ready": [],
+                "waiting": [
+                    {"pid": "r2", "task": "Delegation", "due": now_ts + 60},
+                    {"pid": "r1", "task": "Dokan", "due": now_ts + 300, "welfare_dokan": True},
+                ],
+            }
+            self.assertTrue(role_idle.has_upcoming_welfare_dokan(plan_patrol, now_ts, "acct1"))
+            self.assertFalse(role_idle.still_idle(plan_patrol, now_ts, "acct1"))
+            # Different account should NOT stay online for acct1's Dokan
+            self.assertFalse(role_idle.has_upcoming_welfare_dokan(plan_patrol, now_ts, "acct2"))
+            # Tomorrow's Dokan (> 45m away) allows normal idle logout
+            plan_tomorrow = {
+                "ready": [],
+                "waiting": [{"pid": "r1", "task": "Dokan", "due": now_ts + 86400, "welfare_dokan": True}],
+            }
+            self.assertFalse(role_idle.has_upcoming_welfare_dokan(plan_tomorrow, now_ts, "acct1"))
+            self.assertTrue(role_idle.still_idle(plan_tomorrow, now_ts, "acct1"))
 
 
 if __name__ == "__main__":

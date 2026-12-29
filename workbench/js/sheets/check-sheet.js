@@ -7,6 +7,7 @@ import { closeOverlay, openOverlay, registerOverlay } from "../ui/overlay.js";
 import { toast } from "../ui/toast.js";
 
 let sheetCtx = { role: null, items: [], idx: 0, reloadOnDone: false, busy: false };
+let shotGallery = { items: [], idx: 0 };
 
 const callbacks = {
   openReauth: null,
@@ -18,15 +19,74 @@ export function configureCheckSheet(opts) {
   Object.assign(callbacks, opts);
 }
 
-export function openShotFull(url) {
+function renderShotGalleryFrame() {
+  const items = shotGallery.items;
+  if (!items.length) return;
+  const idx = Math.max(0, Math.min(shotGallery.idx, items.length - 1));
+  shotGallery.idx = idx;
+  const cur = items[idx];
+
   const img = $("shotFullImg");
   const raw = $("shotFullRaw");
-  if (img) img.src = url;
-  if (raw) raw.href = url;
+  const head = $("shotFullHead");
+  const titleEl = $("shotFullTitle");
+  const countEl = $("shotFullCount");
+  const strip = $("shotFullStrip");
+  const prevBtn = $("shotFullPrev");
+  const nextBtn = $("shotFullNext");
+
+  if (img) {
+    img.src = cur.url;
+    img.alt = cur.label || "现场截图";
+  }
+  if (raw) raw.href = cur.url;
+
+  const hasTitle = !!(cur.label || cur.stamp);
+  if (head) head.hidden = !hasTitle && items.length <= 1;
+  if (titleEl) {
+    titleEl.textContent = cur.label
+      ? cur.stamp
+        ? `${cur.label} · ${cur.stamp}`
+        : cur.label
+      : cur.stamp || "";
+  }
+  if (countEl) countEl.textContent = items.length > 1 ? `${idx + 1} / ${items.length}` : "";
+
+  const multi = items.length > 1;
+  if (prevBtn) prevBtn.hidden = !multi;
+  if (nextBtn) nextBtn.hidden = !multi;
+  if (strip) {
+    if (!multi) {
+      strip.hidden = true;
+      strip.replaceChildren();
+    } else {
+      strip.hidden = false;
+      strip.innerHTML = items
+        .map(
+          (it, i) =>
+            `<button type="button" class="sf-chip${i === idx ? " on" : ""}" data-sf-idx="${i}">${esc(it.label || `截图 ${i + 1}`)}</button>`,
+        )
+        .join("");
+    }
+  }
+}
+
+export function openShotGallery(shots, startIndex = 0) {
+  const list = Array.isArray(shots) ? shots.filter((s) => s && s.url) : [];
+  if (!list.length) return;
+  shotGallery.items = list;
+  shotGallery.idx = Math.max(0, Math.min(Number(startIndex) || 0, list.length - 1));
+  renderShotGalleryFrame();
   openOverlay("shotFull", { initialFocusEl: $("shotFullClose") });
 }
 
+export function openShotFull(url, title = "") {
+  if (!url) return;
+  openShotGallery([{ url, label: title || "", stamp: "" }], 0);
+}
+
 export function closeShotFull() {
+  shotGallery = { items: [], idx: 0 };
   closeOverlay("shotFull");
 }
 
@@ -353,10 +413,46 @@ export function initCheckSheet() {
 
   const sfClose = $("shotFullClose");
   if (sfClose) sfClose.addEventListener("click", closeShotFull);
+  const sfPrev = $("shotFullPrev");
+  if (sfPrev) {
+    sfPrev.addEventListener("click", () => {
+      if (shotGallery.items.length > 1) {
+        shotGallery.idx = (shotGallery.idx - 1 + shotGallery.items.length) % shotGallery.items.length;
+        renderShotGalleryFrame();
+      }
+    });
+  }
+  const sfNext = $("shotFullNext");
+  if (sfNext) {
+    sfNext.addEventListener("click", () => {
+      if (shotGallery.items.length > 1) {
+        shotGallery.idx = (shotGallery.idx + 1) % shotGallery.items.length;
+        renderShotGalleryFrame();
+      }
+    });
+  }
   const sf = $("shotFull");
   if (sf) {
     sf.addEventListener("click", (e) => {
+      const chip = e.target.closest("[data-sf-idx]");
+      if (chip) {
+        shotGallery.idx = Number(chip.getAttribute("data-sf-idx")) || 0;
+        renderShotGalleryFrame();
+        return;
+      }
       if (e.target === sf) closeShotFull();
+    });
+    sf.addEventListener("keydown", (e) => {
+      if (shotGallery.items.length <= 1) return;
+      if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        shotGallery.idx = (shotGallery.idx - 1 + shotGallery.items.length) % shotGallery.items.length;
+        renderShotGalleryFrame();
+      } else if (e.key === "ArrowRight") {
+        e.preventDefault();
+        shotGallery.idx = (shotGallery.idx + 1) % shotGallery.items.length;
+        renderShotGalleryFrame();
+      }
     });
   }
 }

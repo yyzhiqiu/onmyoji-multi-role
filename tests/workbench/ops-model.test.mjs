@@ -5,6 +5,7 @@ import {
   buildHealthView,
   buildMatrixView,
   findDiagnosticShot,
+  findDiagnosticShots,
   formatDurationCompact,
   formatShortNextRun,
   getRoleDiagnostics,
@@ -106,10 +107,25 @@ describe("core/ops-model", () => {
 
     const dokanDiag = {
       p1: [
-        { task: "Dokan_R1_Rank", at: 300, size: 120000 },
+        { task: "Dokan_R1_Reward", at: 350, size: 130000 },
+        { task: "Dokan_R1_Target", at: 300, size: 120000 },
+        { task: "Dokan_Debug", at: 600, size: 110000 },
+        { task: "Dokan_R1_VoteAfter", at: 340, size: 125000 },
+        { task: "Dokan_R1_VoteBefore", at: 335, size: 125000 },
         { task: "Dokan_R2_Reward", at: 500, size: 140000 },
       ],
     };
-    assert.equal(findDiagnosticShot(dokanDiag, "p1", "Dokan").task, "Dokan_R2_Reward");
+    assert.equal(findDiagnosticShot(dokanDiag, "p1", "Dokan").task, "Dokan_Debug");
+    assert.deepEqual(
+      findDiagnosticShots(dokanDiag, "p1", "Dokan").map((x) => x.task),
+      [
+        "Dokan_R1_Target",
+        "Dokan_R1_VoteBefore",
+        "Dokan_R1_VoteAfter",
+        "Dokan_R1_Reward",
+        "Dokan_R2_Reward",
+        "Dokan_Debug",
+      ],
+    );
   });
 });
