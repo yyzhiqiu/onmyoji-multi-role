@@ -57,7 +57,7 @@ from tasks.Dokan.welfare_logic import (
     viewport_signature,
 )
 from tasks.GameUi.game_ui import GameUi
-from tasks.GameUi.page import page_shikigami_records, page_guild, page_main, random_click
+from tasks.GameUi.page import page_shikigami_records, page_guild, page_shirin, page_main, random_click
 from tasks.Hyakkiyakou.utils.fast_device import FastDevice
 
 
@@ -555,11 +555,15 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
             if pos == (0, 0, 0, 0):
                 logger.info(f"failed to find {self.O_DOKAN_MAP.keyword}, try RapidOCR fallback")
                 map_tokens = self._ocr_region_tokens(roi=(220, 110, 1040, 560), min_score=0.55, offset_global=True)
-                target_tok = next((t for t in map_tokens if '万' in t.text), None)
+                target_tok = next(
+                    (t for t in map_tokens if any(k in t.text for k in ('前往', '进入', '万'))),
+                    None,
+                )
                 if target_tok is not None:
+                    y_off = 0 if any(k in target_tok.text for k in ('前往', '进入')) else -28
                     self.device.click(
                         x=int(round(target_tok.cx)),
-                        y=max(40, int(round(target_tok.cy - 28))),
+                        y=max(40, int(round(target_tok.cy + y_off))),
                         control_name='道馆_进入已开启道馆',
                     )
             else:
@@ -1221,8 +1225,13 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                 top_tokens = self._ocr_region_tokens(roi=(360, 0, 1180, 230), min_score=0.50)
                 if is_master_phase_text(top_tokens):
                     return True, DokanScene.RYOU_DOKAN_SCENE_BOSS_WAITING
-                if any('开战' in t.text for t in top_tokens):
+                is_gathering_top = any(('开战' in t.text or '集结' in t.text) for t in top_tokens)
+                if is_gathering_top:
                     return True, DokanScene.RYOU_DOKAN_SCENE_GATHERING
+                # Not gathering and not master: check bottom-right for active 「挑战/进攻」 button via OCR
+                br_tokens = self._ocr_region_tokens(roi=(1020, 510, 1280, 690), min_score=0.55, offset_global=True)
+                if any(('挑战' in t.text or '进攻' in t.text) for t in br_tokens):
+                    return True, DokanScene.RYOU_DOKAN_SCENE_START_CHALLENGE
             # Stay anchored inside active dokan lobby rather than timing out as out_of_dokan
             return True, DokanScene.RYOU_DOKAN_SCENE_GATHERING
 
@@ -1233,11 +1242,59 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
 
         return False, scene
 
+    def _capture_dokan_debug_shot(self, tag: str) -> None:
+        """Save a diagnostic snapshot on unexpected timeout/stall (max once per tag per run)."""
+        import os
+        from pathlib import Path
+
+        seen = getattr(self, '_dokan_debug_tags', None)
+        if seen is None:
+            seen = set()
+            self._dokan_debug_tags = seen
+        clean_tag = re.sub(r'[^A-Za-z0-9_]+', '_', str(tag or 'debug')).strip('_') or 'debug'
+        if clean_tag in seen:
+            return
+        seen.add(clean_tag)
+
+        img = getattr(self.device, 'image', None)
+        pid = str(getattr(self.config, 'config_name', '') or '').strip()
+        if img is None or not hasattr(img, 'shape') or not pid:
+            return
+        try:
+            from module import role_profiles as profiles
+            base_dir = Path(profiles.D)
+        except Exception:
+            base_dir = Path('config') / 'rotation'
+        try:
+            bgr = cv2.cvtColor(img, cv2.COLOR_RGB2BGR)
+            ok_enc, buf = cv2.imencode('.jpg', bgr, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
+            if not ok_enc:
+                return
+            jpg_bytes = buf.tobytes()
+            now_sh = now_naive_shanghai()
+            rec_dir = base_dir / 'dokan_records'
+            rec_dir.mkdir(parents=True, exist_ok=True)
+            arch = rec_dir / f'{now_sh.strftime("%Y-%m-%d_%H%M%S")}_{pid}_debug_{clean_tag}.jpg'
+            tmp_a = arch.with_suffix('.jpg.tmp')
+            tmp_a.write_bytes(jpg_bytes)
+            os.replace(tmp_a, arch)
+            prune_dokan_record_files(rec_dir, max_files=120)
+
+            diag_dir = base_dir / 'diagnostics'
+            diag_dir.mkdir(parents=True, exist_ok=True)
+            diag_p = diag_dir / f'{pid}-Dokan_Debug.jpg'
+            tmp_d = diag_p.with_suffix('.jpg.tmp')
+            tmp_d.write_bytes(jpg_bytes)
+            os.replace(tmp_d, diag_p)
+            logger.info(f'[WelfareDokan] 已保存排障快照: {arch.name} (工作台标签=Dokan_Debug)')
+        except Exception as exc:
+            logger.warning(f'[WelfareDokan] 保存排障快照失败: {exc}')
+
     def _goto_dokan_scene_safe(self, timeout: float = 75.0) -> tuple[bool, DokanScene]:
-        """Bounded navigation from yard/anywhere into Dokan scene (clears overnight popups)."""
+        """Bounded navigation from yard/anywhere into Dokan scene via battle-tested page_shirin."""
         self.device.screenshot_interval_set(0.35)
         deadline = time.monotonic() + max(15.0, float(timeout))
-        last_guild_goto = 0.0
+        last_shirin_goto = 0.0
         last_ocr_check = 0.0
         try:
             while time.monotonic() < deadline:
@@ -1258,21 +1315,15 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                     sleep(0.6)
                     continue
 
-                do_ocr = (time.monotonic() - last_ocr_check) >= 4.0
+                do_ocr = (time.monotonic() - last_ocr_check) >= 3.0
                 if do_ocr:
                     last_ocr_check = time.monotonic()
                 in_dokan, cur_scene = self._detect_welfare_scene(allow_ocr=do_ocr)
                 if in_dokan:
                     return True, cur_scene
-                if cur_scene == DokanScene.RYOU_DOKAN_RYOU:
-                    if not self.appear_then_click(self.I_RYOU_SHENSHE, interval=1.8):
-                        self._click_ocr_keyword(
-                            ('神社',), roi=(600, 600, 1180, 720), control_name='道馆_点神社'
-                        )
-                    sleep(0.8)
-                    continue
-                if cur_scene == DokanScene.RYOU_DOKAN_SHENSHE:
-                    # Check if a toast already says today's dokan succeeded / completed
+
+                in_shirin = (cur_scene == DokanScene.RYOU_DOKAN_SHENSHE) or self.appear(self.I_CHECK_SHRIN)
+                if in_shirin:
                     if do_ocr:
                         notice_toks = self._ocr_region_tokens(
                             roi=(220, 140, 1080, 560), min_score=0.55, offset_global=True
@@ -1283,27 +1334,51 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                             return True, DokanScene.RYOU_DOKAN_SCENE_FINISHED
                     if not self.appear_then_click(self.I_RYOU_DOKAN, interval=1.8):
                         self._click_ocr_keyword(
-                            ('道馆',), roi=(320, 110, 980, 420), control_name='道馆_点道馆入口'
+                            ('道馆',), roi=(220, 90, 1060, 520), control_name='道馆_点道馆入口'
                         )
                     sleep(1.0)
                     continue
-                if time.monotonic() - last_guild_goto >= 10.0:
-                    last_guild_goto = time.monotonic()
-                    self.goto_page(page_guild)
+
+                if cur_scene == DokanScene.RYOU_DOKAN_RYOU or self.appear(self.I_CHECK_GUILD):
+                    if not self.appear_then_click(self.I_GUILD_TO_SHRIN, interval=1.8):
+                        if not self.appear_then_click(self.I_RYOU_SHENSHE, interval=1.8):
+                            self._click_ocr_keyword(
+                                ('神社',), roi=(600, 580, 1180, 720), control_name='道馆_点神社'
+                            )
+                    sleep(0.9)
+                    continue
+
+                if time.monotonic() - last_shirin_goto >= 10.0:
+                    last_shirin_goto = time.monotonic()
+                    self.goto_page(page_shirin)
                 else:
                     sleep(0.8)
             self.screenshot()
-            return self._detect_welfare_scene(allow_ocr=True)
+            in_dokan, sc = self._detect_welfare_scene(allow_ocr=True)
+            if not in_dokan:
+                self._capture_dokan_debug_shot('goto_dokan_timeout')
+            return in_dokan, sc
         finally:
             self.device.screenshot_interval_set()
 
     def _goto_main_safe(self, timeout: float = 45.0) -> bool:
-        """Bounded return to yard from any Dokan screen."""
+        """Bounded return to yard (supports night courtyard skin + page_shirin/page_guild)."""
         deadline = time.monotonic() + max(10.0, float(timeout))
         while time.monotonic() < deadline:
             self.screenshot()
-            if self.appear(self.I_CHECK_MAIN):
+            if self.appear(self.I_CHECK_MAIN) or self.ui_page_appear(page_main):
                 return True
+            if self.appear(self.I_CHECK_SHRIN) or self.appear(self.I_CHECK_GUILD):
+                try:
+                    self.goto_page(page_main)
+                    self.screenshot()
+                    if self.appear(self.I_CHECK_MAIN) or self.ui_page_appear(page_main):
+                        return True
+                except Exception as exc:
+                    logger.warning(f'[WelfareDokan] goto_page(page_main) 异常，退回逐步返回: {exc}')
+            if self.ui_reward_appear_click():
+                sleep(0.5)
+                continue
             if self.appear(self.I_RYOU_DOKAN_EXIT_ENSURE):
                 self.click(self.I_RYOU_DOKAN_EXIT_ENSURE, interval=1.8)
                 continue
@@ -1319,6 +1394,9 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
             if self.appear(self.I_RYOU_DOKAN_DOKAN_QUIT):
                 self.click(self.I_RYOU_DOKAN_DOKAN_QUIT, interval=2.2)
                 continue
+            if self.appear(self.I_UI_BACK_YELLOW):
+                self.click(self.I_UI_BACK_YELLOW, interval=2.2)
+                continue
             if self.appear(self.I_UI_BACK_BLUE):
                 self.click(self.I_UI_BACK_BLUE, interval=2.2)
                 continue
@@ -1326,6 +1404,7 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                 self.click(self.I_BACK_Y, interval=2.2)
                 continue
             sleep(0.6)
+        self._capture_dokan_debug_shot('goto_main_timeout')
         logger.warning(f'[WelfareDokan] goto_main_safe timed out after {timeout:.1f}s')
         return False
 
@@ -2189,8 +2268,8 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                 logger.info(f'[WelfareDokan] 暂未到可放弃时间（{ntxt}），原地等待后重试放弃（绝不进攻馆主）')
                 sleep(4.0)
                 continue
-            if any('放弃' in t.text for t in center_tokens) and self._click_ocr_keyword(
-                ('确定', '确认'), roi=(480, 340, 960, 560), control_name='道馆_确认放弃突破'
+            if any(k in t.text for t in center_tokens for k in ('放弃', '再战', '保留', '赏金')) and self._click_ocr_keyword(
+                ('确定', '确认'), roi=(480, 340, 960, 560), control_name='道馆_确认放弃或投票'
             ):
                 sleep(1.0)
                 continue
@@ -2204,7 +2283,9 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                     sleep(0.8)
                     continue
                 if self._click_ocr_keyword(
-                    ('放弃突破', '放弃'), roi=(0, 520, 260, 720), control_name='道馆_点放弃突破'
+                    ('放弃突破',), roi=(0, 0, 420, 720), control_name='道馆_点放弃突破'
+                ) or self._click_ocr_keyword(
+                    ('放弃',), roi=(0, 520, 260, 720), control_name='道馆_点放弃'
                 ):
                     last_abandon_click = time.monotonic()
                     self.device.click_record_clear()
@@ -2212,6 +2293,7 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                     continue
 
             sleep(1.0)
+        self._capture_dokan_debug_shot(f'abandon_timeout_r{round_num}')
         logger.warning('[WelfareDokan] abandon_and_vote_safe reached timeout')
         return 'timeout'
 
@@ -2275,6 +2357,24 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                     self.click(self.I_PREPARE_HIGHLIGHT, interval=1.0)
                 sleep(0.6)
                 continue
+
+            # OCR fallback for bottom-right 「准备」 button if template drifts
+            if do_ocr:
+                br_toks = self._ocr_region_tokens(roi=(1060, 500, 1280, 700), min_score=0.60, offset_global=True)
+                prep_tok = next((t for t in br_toks if '准备' in t.text), None)
+                if prep_tok is not None:
+                    if self._is_master_phase_visible(check_ocr=True):
+                        logger.info('[WelfareDokan] OCR准备界面检测到馆主，立即中止并退出')
+                        self._quit_battle_safe(timeout=25.0)
+                        return 'master'
+                    self.device.click_record_clear()
+                    self.device.click(
+                        x=int(round(prep_tok.cx)),
+                        y=int(round(prep_tok.cy)),
+                        control_name='道馆_OCR点准备',
+                    )
+                    sleep(0.6)
+                    continue
 
             sleep(0.45)
         return 'timeout'
@@ -2392,7 +2492,10 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                 continue
 
             if scene == DokanScene.RYOU_DOKAN_SCENE_START_CHALLENGE:
-                self.click(self.I_RYOU_DOKAN_START_CHALLENGE, interval=1.5)
+                if not self.appear_then_click(self.I_RYOU_DOKAN_START_CHALLENGE, interval=1.5):
+                    self._click_ocr_keyword(
+                        ('挑战', '进攻'), roi=(1020, 510, 1280, 690), control_name='道馆_OCR点挑战成员'
+                    )
                 sleep(0.8)
                 continue
 

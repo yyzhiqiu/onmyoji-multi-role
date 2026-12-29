@@ -148,6 +148,7 @@ export const LOG_TASK_ZH = {
   Dokan_R1_Reward: "道馆1场收益",
   Dokan_R2_Rank: "道馆2场排名",
   Dokan_R2_Reward: "道馆2场收益",
+  Dokan_Debug: "道馆排障快照",
   CollectiveMissions: "集体任务",
   AbyssShadows: "狭间暗域",
   GuildBanquet: "寮宴会",
