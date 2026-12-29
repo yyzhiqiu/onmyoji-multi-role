@@ -21,6 +21,24 @@ _ZERO_WINS_RE = re.compile(r"^[0oO〇]次?$")
 _REMAIN_INLINE_RE = re.compile(r"可挑战机会[:：]?(\d+)")
 _MASTER_MARKERS = ("馆主", "第一阵容", "第二阵容", "挑战馆主")
 
+# Create-dokan button saturation thresholds calibrated from real 2026 screenshot:
+# greyed-out (already created): mean_sat ~ 0.097, colorful_ratio ~ 0.006
+# colored (needs creation):     mean_sat ~ 0.317+, colorful_ratio ~ 0.389+
+CREATE_DOKAN_MIN_MEAN_SAT = 0.18
+CREATE_DOKAN_MIN_COLORFUL_RATIO = 0.14
+
+_DOKAN_NOTICE_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("need_create_dokan", ("未建立道馆", "尚未建立道馆", "先建立道馆", "建立道馆后", "没有建立道馆", "请先建立")),
+    ("no_permission", ("权限不足", "没有权限", "无权限", "只有会长", "仅会长", "会长或副会长", "副会长才")),
+    ("insufficient_funds", ("资金不足", "寮资金不足", "阴阳寮资金不足")),
+    ("insufficient_medals", ("勋章不足", "寮勋章不足", "阴阳寮勋章不足")),
+    ("not_open_time", ("未开放", "不在开放", "已过开放", "活动已结束", "今日次数已用完", "挑战次数不足", "没有挑战机会", "机会已用完")),
+    ("abandon_wait", ("后才能放弃", "分钟后可放弃", "秒后可放弃", "暂不可放弃")),
+    ("cooldown", ("冷却中", "冷却时间", "分钟后再", "稍后再试", "操作过于频繁")),
+    ("other_activity_busy", ("其他活动", "活动进行中", "已有道馆正在", "已开启道馆")),
+    ("target_taken", ("正在被其他", "正在被挑战", "已被攻破", "已被其他", "已被挑战", "处于保护", "保护期", "无法挑战", "不可挑战", "已失效")),
+)
+
 
 @dataclass(frozen=True)
 class RightPanelCard:
@@ -556,3 +574,64 @@ def is_master_phase_text(tokens: Sequence[OcrToken]) -> bool:
         if any(marker in txt for marker in _MASTER_MARKERS):
             return True
     return False
+
+
+def find_create_dokan_anchor(
+    tokens: Sequence[OcrToken],
+    *,
+    img_height: int = 720,
+) -> tuple[float, float] | None:
+    """Locate the bottom-left ``建立道馆`` label center ``(cx, cy)``."""
+    min_y = max(0.0, float(img_height) - 160.0)
+    best: OcrToken | None = None
+    for tok in tokens:
+        if tok.cy < min_y or tok.cx > 640.0:
+            continue
+        txt = normalize_ocr_text(tok.text)
+        if "建立道馆" in txt or ("建立" in txt and "道馆" in txt):
+            if best is None or tok.score > best.score:
+                best = tok
+    if best is None:
+        return None
+    return (best.cx, best.cy)
+
+
+def is_create_dokan_button_active(mean_sat: float, colorful_ratio: float) -> bool:
+    """Return True when the ``建立道馆`` button is colored (guild has NOT built a dokan yet).
+
+    Greyscale/disabled button (already established) yields ``mean_sat ~ 0.10``
+    and ``colorful_ratio ~ 0.006``; colored icons yield ``>= 0.30`` and ``>= 0.38``.
+    """
+    return (
+        float(mean_sat) >= CREATE_DOKAN_MIN_MEAN_SAT
+        and float(colorful_ratio) >= CREATE_DOKAN_MIN_COLORFUL_RATIO
+    )
+
+
+def classify_dokan_notice(tokens: Sequence[OcrToken]) -> tuple[str | None, str]:
+    """Classify any blocking toast or modal text during dokan create/refresh/challenge/abandon.
+
+    Returns ``(category, matched_text)`` or ``(None, "")`` when no known notice is present.
+    """
+    texts = [normalize_ocr_text(t.text) for t in tokens if normalize_ocr_text(t.text)]
+    if not texts:
+        return None, ""
+    joined = "|".join(texts)
+    for category, keywords in _DOKAN_NOTICE_RULES:
+        for kw in keywords:
+            if kw in joined:
+                for raw in texts:
+                    if kw in raw:
+                        return category, raw
+                return category, kw
+    return None, ""
+
+
+def is_finding_dokan_map_by_ocr(tokens: Sequence[OcrToken]) -> bool:
+    """Fallback map detection when template matching misses on alternate resolutions."""
+    texts = [normalize_ocr_text(t.text) for t in tokens]
+    joined = "|".join(texts)
+    has_map_hint = any(k in joined for k in ("建立道馆", "防守战报", "我的道馆", "今日可挑战机会"))
+    has_drawer_hint = ("推荐" in joined) or ("最强" in joined) or any(_WAN_RE.match(t) for t in texts)
+    return bool(has_map_hint and has_drawer_hint)
+

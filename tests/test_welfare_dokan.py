@@ -14,8 +14,12 @@ if str(ROOT) not in sys.path:
 
 from module.ocr.vision_ocr import OcrToken
 from tasks.Dokan.welfare_logic import (
+    classify_dokan_notice,
     compute_welfare_patrol_next_run,
+    find_create_dokan_anchor,
     find_defense_people_anchor,
+    is_create_dokan_button_active,
+    is_finding_dokan_map_by_ocr,
     is_master_phase_text,
     is_strict_xin_welfare_dokan,
     parse_card_crop_tokens,
@@ -253,6 +257,60 @@ class TestWelfareDokanRecognition(unittest.TestCase):
         self.assertTrue(is_master_phase_text([_tok("第一阵容", 1120, 200)]))
         self.assertTrue(is_master_phase_text([_tok("馆主·博", 640, 100)]))
         self.assertFalse(is_master_phase_text([_tok("道馆突破", 640, 40), _tok("防守战报", 120, 660)]))
+
+    def test_create_dokan_button_anchor_and_saturation_gate(self):
+        tokens = [
+            _tok("防守战报", 145, 686),
+            _tok("我的道馆", 255, 686),
+            _tok("建立道馆", 365, 686),
+            _tok("阵容", 475, 686),
+        ]
+        self.assertEqual(find_create_dokan_anchor(tokens, img_height=720), (365.0, 686.0))
+        # Measured greyed-out 「建立道馆」 from live screenshot -> already established (False)
+        self.assertFalse(is_create_dokan_button_active(mean_sat=0.097, colorful_ratio=0.006))
+        # Measured colored icons from live screenshot -> needs creation (True)
+        self.assertTrue(is_create_dokan_button_active(mean_sat=0.317, colorful_ratio=0.389))
+        self.assertTrue(is_create_dokan_button_active(mean_sat=0.333, colorful_ratio=0.453))
+        # Borderline low-saturation noise -> stays False
+        self.assertFalse(is_create_dokan_button_active(mean_sat=0.12, colorful_ratio=0.05))
+
+    def test_dokan_notice_classification_all_edge_cases(self):
+        cases = [
+            ("本寮尚未建立道馆，请先建立道馆", "need_create_dokan"),
+            ("未建立道馆无法发起挑战", "need_create_dokan"),
+            ("权限不足，只有会长或副会长可以开启道馆", "no_permission"),
+            ("该道馆正在被其他阴阳寮挑战", "target_taken"),
+            ("目标道馆处于保护期，暂不可挑战", "target_taken"),
+            ("本寮资金不足，无法挑战", "insufficient_funds"),
+            ("寮勋章不足，无法刷新", "insufficient_medals"),
+            ("今日挑战次数不足", "not_open_time"),
+            ("开启3分钟后才能放弃突破", "abandon_wait"),
+            ("刷新冷却中，请稍后再试", "cooldown"),
+            ("当前有其他活动进行中", "other_activity_busy"),
+        ]
+        for text, expected in cases:
+            cat, matched = classify_dokan_notice([_tok(text, 640, 360)])
+            self.assertEqual(cat, expected, f"failed for {text}")
+            self.assertTrue(matched)
+
+        # Normal bottom-left button label 「建立道馆」 must NOT falsely trigger need_create_dokan
+        cat_normal, _ = classify_dokan_notice([
+            _tok("防守战报", 145, 686),
+            _tok("我的道馆", 255, 686),
+            _tok("建立道馆", 365, 686),
+            _tok("今日可挑战机会：2次", 640, 660),
+        ])
+        self.assertIsNone(cat_normal)
+
+    def test_ocr_map_fallback_detection(self):
+        self.assertTrue(
+            is_finding_dokan_map_by_ocr([
+                _tok("建立道馆", 365, 686),
+                _tok("推荐", 1020, 140),
+                _tok("321万", 1180, 260),
+            ])
+        )
+        self.assertFalse(is_finding_dokan_map_by_ocr([_tok("庭院", 100, 100), _tok("阴阳寮", 500, 500)]))
 
 
 class TestWelfareDokanScheduleAndVotes(unittest.TestCase):
