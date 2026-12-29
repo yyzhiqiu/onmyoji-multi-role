@@ -2085,7 +2085,7 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
         ):
             return True
         if check_ocr:
-            top_tokens = self._ocr_region_tokens(roi=(340, 0, 1270, 260), min_score=0.55)
+            top_tokens = self._ocr_region_tokens(roi=(280, 0, 1270, 380), min_score=0.55)
             if is_master_phase_text(top_tokens):
                 logger.info('[WelfareDokan] OCR 检测到馆主阶段提示，立即触发禁打馆主保护')
                 return True
@@ -2156,7 +2156,7 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
         self,
         *,
         want_second_round: bool,
-        timeout: float = 180.0,
+        timeout: float = 240.0,
         round_num: int = 1,
         recorder: dict | None = None,
     ) -> str:
@@ -2494,7 +2494,7 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
             if scene in (DokanScene.RYOU_DOKAN_SCENE_ABANDON_VOTE, DokanScene.RYOU_DOKAN_SCENE_FAILED_VOTE):
                 ab_res = self._abandon_and_vote_safe(
                     want_second_round=want_second_round,
-                    timeout=180.0,
+                    timeout=240.0,
                     round_num=round_num,
                     recorder=recorder,
                 )
@@ -2539,7 +2539,7 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                     self._quit_battle_safe(timeout=25.0)
                 ab_res = self._abandon_and_vote_safe(
                     want_second_round=want_second_round,
-                    timeout=180.0,
+                    timeout=240.0,
                     round_num=round_num,
                     recorder=recorder,
                 )
@@ -2567,7 +2567,7 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                 if outcome == 'master':
                     ab_res = self._abandon_and_vote_safe(
                         want_second_round=want_second_round,
-                        timeout=180.0,
+                        timeout=240.0,
                         round_num=round_num,
                         recorder=recorder,
                     )
