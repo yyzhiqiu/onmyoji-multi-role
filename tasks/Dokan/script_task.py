@@ -1686,6 +1686,7 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
 
         _STAGE_MAP = {
             'target': 'Target',
+            'daruma': 'Daruma',
             'master': 'Master',
             'votebefore': 'VoteBefore',
             'vote_before': 'VoteBefore',
@@ -2165,12 +2166,45 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                 return True
         return False
 
-    def _quit_battle_safe(self, timeout: float = 25.0) -> bool:
+    def _capture_opened_daruma_if_visible(
+        self,
+        *,
+        round_num: int,
+        recorder: dict | None = None,
+        check_ocr: bool = False,
+    ) -> bool:
+        """Capture the opened Daruma 「获得奖励」 screen (guild medals, realm cards, coins)
+        BEFORE dismissing it, waiting briefly for reward icons to finish animating."""
+        has_ui_reward = self.appear(self.I_UI_REWARD)
+        has_ocr_reward = False
+        if not has_ui_reward and check_ocr:
+            hdr_toks = self._ocr_region_tokens(roi=(360, 60, 920, 260), min_score=0.55)
+            has_ocr_reward = any(('获得奖励' in t.text or '突破奖励' in t.text) for t in hdr_toks)
+        if not (has_ui_reward or has_ocr_reward):
+            return False
+        # Wait briefly so Daruma reward items (medals / realm cards) finish popping open
+        sleep(0.6)
+        self.screenshot()
+        self._capture_dokan_settlement_shot(round_num=round_num, stage='Daruma', recorder=recorder)
+        if not self.ui_reward_appear_click():
+            self.click(self.C_DOKAN_TOPPA_RANK_CLOSE_AREA, interval=1.0)
+        sleep(0.5)
+        return True
+
+    def _quit_battle_safe(
+        self,
+        timeout: float = 25.0,
+        *,
+        round_num: int = 1,
+        recorder: dict | None = None,
+    ) -> bool:
         """Bounded exit from battle/prepare screen back to dokan lobby."""
         logger.info('[WelfareDokan] 退出当前战斗/准备界面...')
         deadline = time.monotonic() + max(8.0, float(timeout))
         while time.monotonic() < deadline:
             self.screenshot()
+            if self._capture_opened_daruma_if_visible(round_num=round_num, recorder=recorder):
+                continue
             if (
                 self.appear(self.I_RYOU_DOKAN_CENTER_TOP)
                 or self.appear(self.I_DOKAN_ABANDONED_TOPPA)
@@ -2194,6 +2228,7 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                 sleep(0.8)
                 continue
             if self.appear(self.I_RYOU_DOKAN_TOPPA_RANK):
+                self._capture_dokan_settlement_shot(round_num=round_num, stage='Rank', recorder=recorder)
                 self.click(self.C_DOKAN_TOPPA_RANK_CLOSE_AREA, interval=1.5)
                 continue
             if (
@@ -2202,7 +2237,10 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                 or self.appear(self.I_RYOU_DOKAN_BATTLE_OVER, threshold=0.65)
                 or self.appear(GeneralBattle.I_REWARD_GOLD)
             ):
+                if self.appear(GeneralBattle.I_REWARD_GOLD) or self.appear(self.I_RYOU_DOKAN_BATTLE_OVER, threshold=0.65):
+                    self._capture_dokan_settlement_shot(round_num=round_num, stage='Reward', recorder=recorder)
                 self.click(self.C_DOKAN_TOPPA_RANK_CLOSE_AREA, interval=1.2)
+                sleep(0.6)
                 continue
             self.click(self.C_DOKAN_BATTLE_QUIT_AREA, interval=2.2)
             sleep(0.5)
@@ -2258,11 +2296,13 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
             self.screenshot()
             self.device.stuck_record_clear()
 
-            # Capture & dismiss reward / victory / spoils / rank popups BEFORE leaving
-            if self.appear(self.I_UI_REWARD) or self.appear(GeneralBattle.I_REWARD_GOLD):
+            # Capture & dismiss opened Daruma / reward / victory / spoils / rank popups BEFORE leaving
+            if self._capture_opened_daruma_if_visible(round_num=round_num, recorder=recorder, check_ocr=True):
+                continue
+            if self.appear(GeneralBattle.I_REWARD_GOLD):
                 self._capture_dokan_settlement_shot(round_num=round_num, stage='Reward', recorder=recorder)
-                self.ui_reward_appear_click()
-                sleep(0.6)
+                self.click(self.C_DOKAN_TOPPA_RANK_CLOSE_AREA, interval=1.2)
+                sleep(0.7)
                 continue
             if self.appear(self.I_RYOU_DOKAN_WIN) or self.appear(self.I_RYOU_DOKAN_SPOILS_OF_DOKAN):
                 saw_victory = True
@@ -2292,13 +2332,17 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                     or self.appear(self.I_RYOU_DOKAN_REMAIN_ATTACK_COUNT_DONE, threshold=0.80)
                 )
             ):
-                # Brief grace check in case post-bounty reward modal finishes animating 1s after lobby
+                # Brief grace check in case post-bounty Daruma / reward modal finishes animating 1s after lobby
                 sleep(1.2)
                 self.screenshot()
-                if self.appear(self.I_UI_REWARD) or self.appear(GeneralBattle.I_REWARD_GOLD) or self.appear(self.I_RYOU_DOKAN_SPOILS_OF_DOKAN):
+                if self._capture_opened_daruma_if_visible(round_num=round_num, recorder=recorder, check_ocr=True):
+                    pass
+                elif self.appear(GeneralBattle.I_REWARD_GOLD) or self.appear(self.I_RYOU_DOKAN_SPOILS_OF_DOKAN):
                     self._capture_dokan_settlement_shot(round_num=round_num, stage='Reward', recorder=recorder)
-                    self.ui_reward_appear_click()
-                    sleep(0.6)
+                    self.click(self.C_DOKAN_TOPPA_RANK_CLOSE_AREA, interval=1.2)
+                    sleep(0.8)
+                    self.screenshot()
+                    self._capture_opened_daruma_if_visible(round_num=round_num, recorder=recorder, check_ocr=True)
                 elif recorder is not None and not recorder.get('shots'):
                     self._capture_dokan_settlement_shot(round_num=round_num, stage='Reward', recorder=recorder)
                 logger.info('[WelfareDokan] 本场道馆已结算完成')
@@ -2462,10 +2506,17 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
         logger.warning('[WelfareDokan] abandon_and_vote_safe reached timeout')
         return 'timeout'
 
-    def _fight_welfare_members_loop(self, round_deadline: float) -> str:
+    def _fight_welfare_members_loop(
+        self,
+        round_deadline: float,
+        *,
+        round_num: int = 1,
+        recorder: dict | None = None,
+    ) -> str:
         """Fight consecutive dokan members using locked default lineup.
 
         NEVER clicks prepare or enters battle once ANY master phase indicator appears.
+        Captures the opened Daruma 「获得奖励」 reward grid before dismissing it!
         """
         logger.info('[WelfareDokan] 进入成员连战循环（使用游戏锁定默认阵容，严格禁打馆主）')
         last_ocr_check = 0.0
@@ -2473,13 +2524,17 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
             self.screenshot()
             self.device.stuck_record_add('BATTLE_STATUS_S')
 
-            # HARD LOCK #1: check master indicators BEFORE any battle click
+            # Capture opened Daruma 「获得奖励」 screen BEFORE checking master/lobby exit!
             do_ocr = (time.monotonic() - last_ocr_check) >= 2.0
             if do_ocr:
                 last_ocr_check = time.monotonic()
+            if self._capture_opened_daruma_if_visible(round_num=round_num, recorder=recorder, check_ocr=do_ocr):
+                continue
+
+            # HARD LOCK #1: check master indicators BEFORE any battle click
             if self._is_master_phase_visible(check_ocr=do_ocr):
                 logger.info('[WelfareDokan] 战斗中检测到馆主阶段，立即退战绝不进攻馆主')
-                self._quit_battle_safe(timeout=25.0)
+                self._quit_battle_safe(timeout=25.0, round_num=round_num, recorder=recorder)
                 return 'master'
 
             if self.appear(self.I_RYOU_DOKAN_CENTER_TOP) or self.appear(self.I_RYOU_DOKAN_FINDING_DOKAN):
@@ -2493,10 +2548,6 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
             ):
                 return 'lobby'
 
-            if self.ui_reward_appear_click():
-                sleep(0.4)
-                continue
-
             if (
                 self.appear(GeneralBattle.I_WIN)
                 or self.appear(GeneralBattle.I_FALSE)
@@ -2505,15 +2556,17 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                 or self.appear(self.I_RYOU_DOKAN_BATTLE_OVER, threshold=0.65)
                 or self.appear(GeneralBattle.I_REWARD_GOLD)
             ):
+                if self.appear(GeneralBattle.I_REWARD_GOLD) or self.appear(self.I_RYOU_DOKAN_SPOILS_OF_DOKAN):
+                    self._capture_dokan_settlement_shot(round_num=round_num, stage='Reward', recorder=recorder)
                 self.click(self.C_DOKAN_TOPPA_RANK_CLOSE_AREA, interval=1.0)
-                sleep(0.4)
+                sleep(0.6)
                 continue
 
             # Ready for next member battle — double-check master via OCR before clicking!
             if self.appear(self.I_RYOU_DOKAN_IN_FIELD) or self.appear(self.I_PREPARE_HIGHLIGHT):
                 if self._is_master_phase_visible(check_ocr=True):
                     logger.info('[WelfareDokan] 准备界面检测到馆主，立即中止并退出')
-                    self._quit_battle_safe(timeout=25.0)
+                    self._quit_battle_safe(timeout=25.0, round_num=round_num, recorder=recorder)
                     return 'master'
                 self.device.click_record_clear()
                 if self.appear(self.I_RYOU_DOKAN_IN_FIELD):
@@ -2530,7 +2583,7 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                 if prep_tok is not None:
                     if self._is_master_phase_visible(check_ocr=True):
                         logger.info('[WelfareDokan] OCR准备界面检测到馆主，立即中止并退出')
-                        self._quit_battle_safe(timeout=25.0)
+                        self._quit_battle_safe(timeout=25.0, round_num=round_num, recorder=recorder)
                         return 'master'
                     self.device.click_record_clear()
                     self.device.click(
@@ -2561,10 +2614,12 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
 
         while time.monotonic() < round_deadline:
             self.screenshot()
-            if self.appear(self.I_UI_REWARD) or self.appear(GeneralBattle.I_REWARD_GOLD):
+            if self._capture_opened_daruma_if_visible(round_num=round_num, recorder=recorder, check_ocr=False):
+                continue
+            if self.appear(GeneralBattle.I_REWARD_GOLD):
                 self._capture_dokan_settlement_shot(round_num=round_num, stage='Reward', recorder=recorder)
-                self.ui_reward_appear_click()
-                sleep(0.5)
+                self.click(self.C_DOKAN_TOPPA_RANK_CLOSE_AREA, interval=1.2)
+                sleep(0.7)
                 continue
 
             do_scene_ocr = (time.monotonic() - last_scene_ocr) >= 3.0
@@ -2638,7 +2693,7 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                     DokanScene.RYOU_DOKAN_SCENE_BATTLE_MASTER_SECOND,
                     DokanScene.RYOU_DOKAN_SCENE_IN_FIELD,
                 ):
-                    self._quit_battle_safe(timeout=25.0)
+                    self._quit_battle_safe(timeout=25.0, round_num=round_num, recorder=recorder)
                 ab_res = self._abandon_and_vote_safe(
                     want_second_round=want_second_round,
                     timeout=240.0,
@@ -2665,7 +2720,9 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                 continue
 
             if scene in (DokanScene.RYOU_DOKAN_SCENE_IN_FIELD, DokanScene.RYOU_DOKAN_SCENE_FIGHTING):
-                outcome = self._fight_welfare_members_loop(round_deadline)
+                outcome = self._fight_welfare_members_loop(
+                    round_deadline, round_num=round_num, recorder=recorder
+                )
                 if outcome == 'master':
                     ab_res = self._abandon_and_vote_safe(
                         want_second_round=want_second_round,
