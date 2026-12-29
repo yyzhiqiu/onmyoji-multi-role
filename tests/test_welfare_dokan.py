@@ -21,7 +21,9 @@ from tasks.Dokan.welfare_logic import (
     compute_welfare_patrol_next_run,
     find_create_dokan_anchor,
     find_defense_people_anchor,
+    has_opened_daruma_basket_colors,
     is_create_dokan_button_active,
+    is_dokan_daruma_basket_screen,
     is_finding_dokan_map_by_ocr,
     is_master_phase_text,
     is_strict_xin_welfare_dokan,
@@ -296,6 +298,70 @@ class TestWelfareDokanRecognition(unittest.TestCase):
         # Header text 「投票中」 must NOT suppress clicking active vote buttons
         self.assertFalse(is_vote_already_cast_text([_tok("投票中", 1120, 200)]))
         self.assertFalse(is_vote_already_cast_text([_tok("再战道馆", 1120, 260), _tok("保留赏金", 1120, 310)]))
+
+    def test_opened_daruma_basket_detection_real_screenshot_and_negatives(self):
+        # Exact OCR tokens & HSV ratios measured on real 2026 post-member opened Daruma basket screenshot
+        real_tokens = [
+            _tok("79", 215, 295, 42, 24, 0.859),
+            _tok("78500", 390, 295, 86, 24, 0.963),
+            _tok("16", 790, 295, 36, 24, 0.996),
+            _tok("49", 955, 295, 36, 24, 0.998),
+            _tok("百鬼", 1090, 230, 38, 42, 0.853),
+            _tok("314", 215, 515, 48, 24, 0.995),
+        ]
+        self.assertTrue(has_opened_daruma_basket_colors(0.5466, 0.2229, 0.3236, 0.0437))
+        self.assertTrue(
+            is_dokan_daruma_basket_screen(
+                real_tokens,
+                warm_ratio=0.5466,
+                red_ratio=0.2229,
+                gold_ratio=0.3236,
+                blue_beads_ratio=0.0437,
+            )
+        )
+        # Smaller 2-item reward (coins + guild medals) still detected cleanly
+        self.assertTrue(
+            is_dokan_daruma_basket_screen(
+                [_tok("35000", 520, 295, 80, 24, 0.95), _tok("180", 720, 295, 48, 24, 0.98)],
+                warm_ratio=0.4501,
+                red_ratio=0.1804,
+                gold_ratio=0.2720,
+                blue_beads_ratio=0.0355,
+            )
+        )
+        # Negative 1: Low HSV ratios (normal battle / lobby / yard) -> rejected
+        self.assertFalse(has_opened_daruma_basket_colors(0.0611, 0.0150, 0.0422, 0.0183))
+        self.assertFalse(
+            is_dokan_daruma_basket_screen(
+                real_tokens, warm_ratio=0.0611, red_ratio=0.0150, gold_ratio=0.0422, blue_beads_ratio=0.0183
+            )
+        )
+        # Negative 2: Missing blue prayer beads (orange skill/background without Daruma beads) -> rejected
+        self.assertFalse(
+            is_dokan_daruma_basket_screen(
+                real_tokens, warm_ratio=0.50, red_ratio=0.20, gold_ratio=0.30, blue_beads_ratio=0.002
+            )
+        )
+        # Negative 3: Closed Daruma (basket colors present, but 0 reward grid badges) -> rejected
+        self.assertFalse(
+            is_dokan_daruma_basket_screen(
+                [_tok("胜利", 440, 120, 120, 60, 0.99)],
+                warm_ratio=0.50,
+                red_ratio=0.22,
+                gold_ratio=0.28,
+                blue_beads_ratio=0.04,
+            )
+        )
+        # Negative 4: Dokan detail popup exclusion text -> rejected even if numbers exist
+        self.assertFalse(
+            is_dokan_daruma_basket_screen(
+                real_tokens + [_tok("防守人数", 520, 412, 72, 22, 0.99)],
+                warm_ratio=0.50,
+                red_ratio=0.22,
+                gold_ratio=0.28,
+                blue_beads_ratio=0.04,
+            )
+        )
 
     def test_settlement_summary_record_entry_and_pruning(self):
         toks = [

@@ -38,7 +38,9 @@ from tasks.Dokan.welfare_logic import (
     compute_welfare_patrol_next_run,
     find_create_dokan_anchor,
     find_defense_people_anchor,
+    has_opened_daruma_basket_colors,
     is_create_dokan_button_active,
+    is_dokan_daruma_basket_screen,
     is_finding_dokan_map_by_ocr,
     is_master_phase_text,
     is_strict_xin_welfare_dokan,
@@ -2166,6 +2168,31 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                 return True
         return False
 
+    def _compute_daruma_basket_ratios(self) -> tuple[float, float, float, float]:
+        """Measure ``(warm, red, gold, blue_beads)`` HSV ratios on the bottom-center Daruma basket ROI."""
+        img = getattr(self.device, 'image', None)
+        if img is None or not hasattr(img, 'shape') or len(img.shape) < 3:
+            return 0.0, 0.0, 0.0, 0.0
+        img_h, img_w = int(img.shape[0]), int(img.shape[1])
+        if img_h < 100 or img_w < 100:
+            return 0.0, 0.0, 0.0, 0.0
+        x1 = max(0, int(img_w * 460 / 1280))
+        x2 = min(img_w, int(img_w * 820 / 1280))
+        y1 = max(0, int(img_h * 520 / 720))
+        y2 = img_h
+        crop = img[y1:y2, x1:x2]
+        if crop is None or getattr(crop, 'size', 0) == 0:
+            return 0.0, 0.0, 0.0, 0.0
+        hsv = cv2.cvtColor(crop, cv2.COLOR_RGB2HSV)
+        h_ch = hsv[:, :, 0]
+        s_ch = hsv[:, :, 1]
+        v_ch = hsv[:, :, 2]
+        warm = float(np.mean(((h_ch <= 30) | (h_ch >= 165)) & (s_ch >= 110) & (v_ch >= 120)))
+        red = float(np.mean(((h_ch <= 12) | (h_ch >= 168)) & (s_ch >= 110) & (v_ch >= 110)))
+        gold = float(np.mean((h_ch >= 13) & (h_ch <= 32) & (s_ch >= 110) & (v_ch >= 130)))
+        blue = float(np.mean((h_ch >= 90) & (h_ch <= 120) & (s_ch >= 110) & (v_ch >= 120)))
+        return warm, red, gold, blue
+
     def _capture_opened_daruma_if_visible(
         self,
         *,
@@ -2173,23 +2200,83 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
         recorder: dict | None = None,
         check_ocr: bool = False,
     ) -> bool:
-        """Capture the opened Daruma 「获得奖励」 screen (guild medals, realm cards, coins)
-        BEFORE dismissing it, waiting briefly for reward icons to finish animating."""
+        """Capture the opened Daruma reward screen (either classic 「获得奖励」 banner OR
+        post-member opened red/gold/cyan Daruma basket reward grid) BEFORE dismissing it."""
         has_ui_reward = self.appear(self.I_UI_REWARD)
         has_ocr_reward = False
+        has_daruma_basket = False
         if not has_ui_reward and check_ocr:
             hdr_toks = self._ocr_region_tokens(roi=(360, 60, 920, 260), min_score=0.55)
             has_ocr_reward = any(('获得奖励' in t.text or '突破奖励' in t.text) for t in hdr_toks)
+
         if not (has_ui_reward or has_ocr_reward):
+            # Ultra-fast (~0.4ms) bottom-center HSV gate for the opened Daruma basket grid;
+            # excludes map, lobby, prepare, active battle, rank modal, and closed Daruma.
+            if not (
+                self.appear(self.I_RYOU_DOKAN_FINDING_DOKAN)
+                or self.appear(self.I_RYOU_DOKAN_CENTER_TOP)
+                or self.appear(self.I_RYOU_DOKAN_IN_FIELD)
+                or self.appear(self.I_PREPARE_HIGHLIGHT)
+                or self.appear(self.I_RYOU_DOKAN_FIGHTING, threshold=0.75)
+                or self.appear(self.I_RYOU_DOKAN_TOPPA_RANK)
+                or self.appear(GeneralBattle.I_REWARD)
+                or self.appear(self.I_RYOU_DOKAN_BATTLE_OVER, threshold=0.65)
+            ):
+                warm, red, gold, blue = self._compute_daruma_basket_ratios()
+                if has_opened_daruma_basket_colors(warm, red, gold, blue):
+                    img = getattr(self.device, 'image', None)
+                    img_h, img_w = int(img.shape[0]), int(img.shape[1])
+                    grid_roi = (
+                        int(img_w * 90 / 1280),
+                        int(img_h * 110 / 720),
+                        int(img_w * 1190 / 1280),
+                        int(img_h * 570 / 720),
+                    )
+                    grid_toks = self._ocr_region_tokens(roi=grid_roi, min_score=0.55, offset_global=True)
+                    has_daruma_basket = is_dokan_daruma_basket_screen(
+                        grid_toks,
+                        warm_ratio=warm,
+                        red_ratio=red,
+                        gold_ratio=gold,
+                        blue_beads_ratio=blue,
+                        img_width=img_w,
+                        img_height=img_h,
+                    )
+                    if has_daruma_basket:
+                        logger.info(
+                            f'[WelfareDokan] 检测到开盖达摩奖励页 '
+                            f'(warm={warm:.2f}, red={red:.2f}, gold={gold:.2f}, blue={blue:.3f}, '
+                            f'数值={[t.text for t in grid_toks[:8]]})'
+                        )
+
+        if not (has_ui_reward or has_ocr_reward or has_daruma_basket):
             return False
-        # Wait briefly so Daruma reward items (medals / realm cards) finish popping open
-        sleep(0.6)
-        self.screenshot()
-        self._capture_dokan_settlement_shot(round_num=round_num, stage='Daruma', recorder=recorder)
-        if not self.ui_reward_appear_click():
+
+        already_saved = bool(recorder is not None and 'Daruma' in recorder.get('captured_stages', ()))
+        if not already_saved:
+            # Wait briefly so 2nd-row Daruma reward cards (e.g. guild medals) finish popping open
+            sleep(0.7)
+            self.screenshot()
+            self._capture_dokan_settlement_shot(round_num=round_num, stage='Daruma', recorder=recorder)
+        if not (has_ui_reward and self.ui_reward_appear_click()):
             self.click(self.C_DOKAN_TOPPA_RANK_CLOSE_AREA, interval=1.0)
-        sleep(0.5)
+        sleep(0.6)
         return True
+
+    def _advance_victory_or_closed_daruma(
+        self,
+        *,
+        round_num: int,
+        recorder: dict | None = None,
+        capture_reward_first: bool = False,
+    ) -> None:
+        """Click past victory / closed-Daruma screen and immediately check for the opened Daruma basket."""
+        if capture_reward_first:
+            self._capture_dokan_settlement_shot(round_num=round_num, stage='Reward', recorder=recorder)
+        self.click(self.C_DOKAN_TOPPA_RANK_CLOSE_AREA, interval=1.0)
+        sleep(1.1)
+        self.screenshot()
+        self._capture_opened_daruma_if_visible(round_num=round_num, recorder=recorder, check_ocr=True)
 
     def _quit_battle_safe(
         self,
@@ -2234,13 +2321,19 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
             if (
                 self.appear(GeneralBattle.I_WIN)
                 or self.appear(GeneralBattle.I_FALSE)
+                or self.appear(GeneralBattle.I_REWARD)
+                or self.appear(self.I_RYOU_DOKAN_WIN)
                 or self.appear(self.I_RYOU_DOKAN_BATTLE_OVER, threshold=0.65)
                 or self.appear(GeneralBattle.I_REWARD_GOLD)
             ):
-                if self.appear(GeneralBattle.I_REWARD_GOLD) or self.appear(self.I_RYOU_DOKAN_BATTLE_OVER, threshold=0.65):
-                    self._capture_dokan_settlement_shot(round_num=round_num, stage='Reward', recorder=recorder)
-                self.click(self.C_DOKAN_TOPPA_RANK_CLOSE_AREA, interval=1.2)
-                sleep(0.6)
+                self._advance_victory_or_closed_daruma(
+                    round_num=round_num,
+                    recorder=recorder,
+                    capture_reward_first=bool(
+                        self.appear(GeneralBattle.I_REWARD_GOLD)
+                        or self.appear(self.I_RYOU_DOKAN_WIN)
+                    ),
+                )
                 continue
             self.click(self.C_DOKAN_BATTLE_QUIT_AREA, interval=2.2)
             sleep(0.5)
@@ -2300,25 +2393,26 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
             if self._capture_opened_daruma_if_visible(round_num=round_num, recorder=recorder, check_ocr=True):
                 continue
             if self.appear(GeneralBattle.I_REWARD_GOLD):
-                self._capture_dokan_settlement_shot(round_num=round_num, stage='Reward', recorder=recorder)
-                self.click(self.C_DOKAN_TOPPA_RANK_CLOSE_AREA, interval=1.2)
-                sleep(0.7)
+                self._advance_victory_or_closed_daruma(
+                    round_num=round_num, recorder=recorder, capture_reward_first=True
+                )
                 continue
             if self.appear(self.I_RYOU_DOKAN_WIN) or self.appear(self.I_RYOU_DOKAN_SPOILS_OF_DOKAN):
                 saw_victory = True
-                self._capture_dokan_settlement_shot(round_num=round_num, stage='Reward', recorder=recorder)
                 logger.info('[WelfareDokan] 检测到本场道馆已突破成功，正在清理结算界面')
-                self.click(self.C_DOKAN_TOPPA_RANK_CLOSE_AREA, interval=1.5)
-                sleep(0.6)
+                self._advance_victory_or_closed_daruma(
+                    round_num=round_num, recorder=recorder, capture_reward_first=True
+                )
                 continue
             if self.appear(self.I_RYOU_DOKAN_TOPPA_RANK):
                 self._capture_dokan_settlement_shot(round_num=round_num, stage='Rank', recorder=recorder)
                 self.click(self.C_DOKAN_TOPPA_RANK_CLOSE_AREA, interval=1.5)
                 sleep(0.6)
                 continue
-            if self.appear(self.I_RYOU_DOKAN_BATTLE_OVER, threshold=0.65):
-                self.click(self.C_DOKAN_TOPPA_RANK_CLOSE_AREA, interval=1.5)
-                sleep(0.6)
+            if self.appear(GeneralBattle.I_REWARD) or self.appear(self.I_RYOU_DOKAN_BATTLE_OVER, threshold=0.65):
+                self._advance_victory_or_closed_daruma(
+                    round_num=round_num, recorder=recorder, capture_reward_first=False
+                )
                 continue
 
             if self.appear(self.I_RYOU_DOKAN_FINDING_DOKAN):
@@ -2551,15 +2645,21 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
             if (
                 self.appear(GeneralBattle.I_WIN)
                 or self.appear(GeneralBattle.I_FALSE)
+                or self.appear(GeneralBattle.I_REWARD)
                 or self.appear(self.I_RYOU_DOKAN_WIN)
                 or self.appear(self.I_RYOU_DOKAN_SPOILS_OF_DOKAN)
                 or self.appear(self.I_RYOU_DOKAN_BATTLE_OVER, threshold=0.65)
                 or self.appear(GeneralBattle.I_REWARD_GOLD)
             ):
-                if self.appear(GeneralBattle.I_REWARD_GOLD) or self.appear(self.I_RYOU_DOKAN_SPOILS_OF_DOKAN):
-                    self._capture_dokan_settlement_shot(round_num=round_num, stage='Reward', recorder=recorder)
-                self.click(self.C_DOKAN_TOPPA_RANK_CLOSE_AREA, interval=1.0)
-                sleep(0.6)
+                self._advance_victory_or_closed_daruma(
+                    round_num=round_num,
+                    recorder=recorder,
+                    capture_reward_first=bool(
+                        self.appear(GeneralBattle.I_REWARD_GOLD)
+                        or self.appear(self.I_RYOU_DOKAN_SPOILS_OF_DOKAN)
+                        or self.appear(self.I_RYOU_DOKAN_WIN)
+                    ),
+                )
                 continue
 
             # Ready for next member battle — double-check master via OCR before clicking!
@@ -2617,9 +2717,14 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
             if self._capture_opened_daruma_if_visible(round_num=round_num, recorder=recorder, check_ocr=False):
                 continue
             if self.appear(GeneralBattle.I_REWARD_GOLD):
-                self._capture_dokan_settlement_shot(round_num=round_num, stage='Reward', recorder=recorder)
-                self.click(self.C_DOKAN_TOPPA_RANK_CLOSE_AREA, interval=1.2)
-                sleep(0.7)
+                self._advance_victory_or_closed_daruma(
+                    round_num=round_num, recorder=recorder, capture_reward_first=True
+                )
+                continue
+            if self.appear(GeneralBattle.I_REWARD):
+                self._advance_victory_or_closed_daruma(
+                    round_num=round_num, recorder=recorder, capture_reward_first=False
+                )
                 continue
 
             do_scene_ocr = (time.monotonic() - last_scene_ocr) >= 3.0
@@ -2661,10 +2766,10 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
 
             if scene == DokanScene.RYOU_DOKAN_SCENE_WIN:
                 saw_victory = True
-                self._capture_dokan_settlement_shot(round_num=round_num, stage='Reward', recorder=recorder)
                 logger.info('[WelfareDokan] 检测到道馆突破胜利/战利品界面，点击继续结算')
-                self.click(self.C_DOKAN_TOPPA_RANK_CLOSE_AREA, interval=1.5)
-                sleep(0.6)
+                self._advance_victory_or_closed_daruma(
+                    round_num=round_num, recorder=recorder, capture_reward_first=True
+                )
                 continue
 
             if scene == DokanScene.RYOU_DOKAN_SCENE_TOPPA_RANK:
@@ -2674,8 +2779,9 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                 continue
 
             if scene == DokanScene.RYOU_DOKAN_SCENE_BATTLE_OVER:
-                self.click(self.C_DOKAN_TOPPA_RANK_CLOSE_AREA, interval=1.5)
-                sleep(0.6)
+                self._advance_victory_or_closed_daruma(
+                    round_num=round_num, recorder=recorder, capture_reward_first=False
+                )
                 continue
 
             # HARD NO-MASTER CHECK in lobby/battle before any offensive click

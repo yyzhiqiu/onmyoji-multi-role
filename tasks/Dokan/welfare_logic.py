@@ -41,6 +41,17 @@ _CD_CLOCK_RE = re.compile(r"(?<!\d)(\d{1,2})[:：](\d{2})(?!\d)")
 CREATE_DOKAN_MIN_MEAN_SAT = 0.18
 CREATE_DOKAN_MIN_COLORFUL_RATIO = 0.14
 
+# Opened Daruma reward basket bottom-center HSV thresholds calibrated on real
+# 2026 Dokan post-member reward screenshot (16:9 1280x720 + direct + wide):
+#   positive: warm=0.445..0.547, red=0.180..0.223, gold=0.267..0.324, blue_beads=0.035..0.044
+#   negative: warm=0.005..0.061, red=0.000..0.015, gold=0.005..0.042, blue_beads=0.000..0.018
+DARUMA_BASKET_MIN_WARM_RATIO = 0.22
+DARUMA_BASKET_MIN_RED_RATIO = 0.07
+DARUMA_BASKET_MIN_GOLD_RATIO = 0.08
+DARUMA_BASKET_MIN_BLUE_RATIO = 0.014
+_REWARD_COUNT_TOKEN_RE = re.compile(r"^(?:\d{1,7}|\d{1,4}万)$")
+_DARUMA_BASKET_EXCLUDE_MARKERS = ("今日可挑战机会", "防守人数", "防守成功")
+
 _DOKAN_NOTICE_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("need_create_dokan", ("未建立道馆", "尚未建立道馆", "先建立道馆", "建立道馆后", "没有建立道馆", "请先建立")),
     ("no_permission", ("权限不足", "没有权限", "无权限", "只有会长", "仅会长", "会长或副会长", "副会长才")),
@@ -743,6 +754,60 @@ def is_vote_already_cast_text(tokens: Sequence[OcrToken]) -> bool:
         if any(marker in txt for marker in _VOTED_WAIT_MARKERS):
             return True
     return False
+
+
+def has_opened_daruma_basket_colors(
+    warm_ratio: float,
+    red_ratio: float,
+    gold_ratio: float,
+    blue_beads_ratio: float,
+) -> bool:
+    """Fast HSV gate for the bottom-center opened red/gold/cyan-beads Daruma reward basket."""
+    return (
+        float(warm_ratio) >= DARUMA_BASKET_MIN_WARM_RATIO
+        and float(red_ratio) >= DARUMA_BASKET_MIN_RED_RATIO
+        and float(gold_ratio) >= DARUMA_BASKET_MIN_GOLD_RATIO
+        and float(blue_beads_ratio) >= DARUMA_BASKET_MIN_BLUE_RATIO
+    )
+
+
+def is_dokan_daruma_basket_screen(
+    tokens: Sequence[OcrToken],
+    *,
+    warm_ratio: float,
+    red_ratio: float,
+    gold_ratio: float,
+    blue_beads_ratio: float,
+    img_width: int = 1280,
+    img_height: int = 720,
+) -> bool:
+    """Detect the post-member opened Daruma reward grid (no 「获得奖励」 banner).
+
+    Requires BOTH:
+    1. Bottom-center tricolor opened Daruma basket signature (red body + gold treasures + cyan beads).
+    2. At least 2 pure-integer / ``X万`` reward quantity badges inside the middle reward grid,
+       with no dokan-map / detail-card exclusion text.
+    """
+    if not has_opened_daruma_basket_colors(warm_ratio, red_ratio, gold_ratio, blue_beads_ratio):
+        return False
+    min_x = float(img_width) * 0.07
+    max_x = float(img_width) * 0.93
+    min_y = float(img_height) * 0.15
+    max_y = float(img_height) * 0.80
+    count_badges = 0
+    for tok in tokens:
+        txt = normalize_ocr_text(tok.text)
+        if not txt:
+            continue
+        if any(m in txt for m in _DARUMA_BASKET_EXCLUDE_MARKERS):
+            return False
+        if tok.score < 0.60:
+            continue
+        if not (min_x <= tok.cx <= max_x and min_y <= tok.cy <= max_y):
+            continue
+        if _REWARD_COUNT_TOKEN_RE.match(txt):
+            count_badges += 1
+    return count_badges >= 2
 
 
 _SETTLEMENT_HINT_KEYWORDS = (
