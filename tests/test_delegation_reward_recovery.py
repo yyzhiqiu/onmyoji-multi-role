@@ -97,6 +97,7 @@ def _load_delegation_script():
         "tasks.Delegation.reward_screen",
         result_buttons=lambda task: task._next_buttons(),
         dialogue_text=fake_dialogue_text,
+        dialogue_choice=lambda task: task._next_choice() if hasattr(task, "_next_choice") else None,
         raw_dialogue_ocr=lambda task: "raw-text",
     )
 
@@ -216,6 +217,82 @@ class TestDelegationRewardRecovery(unittest.TestCase):
 
         self.assertEqual(len(task.saved_paths), 1)
         self.assertIn("delegation-stuck-no_progress-", task.saved_paths[0])
+
+    def test_generic_dialogue_choice_clicks_bubble_before_dialogue_fallback(self):
+        task = self._base_task()
+        step = {"n": 0}
+        now_t = {"v": 100.0}
+
+        def fake_mono():
+            now_t["v"] += 4.0
+            return now_t["v"]
+
+        task.screenshot = lambda: step.__setitem__("n", step["n"] + 1)
+        task.completed_card = lambda: (1024, 186) if step["n"] == 1 else None
+        task.appear = lambda target: (target == "check_delegation" and (step["n"] == 1 or step["n"] >= 6))
+        task._next_buttons = lambda: ((1058, 332), (1003, 441)) if step["n"] == 5 else None
+
+        def fake_choice():
+            if step["n"] == 3:
+                return ((864, 434), "为什么要这么说")
+            return None
+
+        def fake_dialogue(*, min_cjk=4, allow_ellipsis=False):
+            if step["n"] in (2, 3):
+                return "身为妖怪还想追寻家的温暖真是愚蠢" if min_cjk == 4 else None
+            if step["n"] == 4:
+                return "多谢你的回答" if min_cjk == 4 else None
+            return None
+
+        task._next_choice = fake_choice
+        task._next_dialogue = fake_dialogue
+
+        orig_mono = self.mod.time.monotonic
+        self.mod.time.monotonic = fake_mono
+        try:
+            claimed = task.check_reward()
+        finally:
+            self.mod.time.monotonic = orig_mono
+
+        self.assertEqual(claimed, 1)
+        self.assertEqual(
+            task.clicks,
+            [
+                ("打开已完成委派", 1024, 186),
+                ("继续委派对白", 950, 650),
+                ("委派剧情选项", 864, 434),
+                ("继续委派对白", 950, 650),
+                ("完成任务", 1058, 332),
+            ],
+        )
+
+    def test_stuck_on_same_generic_choice_still_triggers_no_effect_guard(self):
+        task = self._base_task()
+        step = {"n": 0}
+        now_t = {"v": 100.0}
+
+        def fake_mono():
+            now_t["v"] += 12.0
+            return now_t["v"]
+
+        task.screenshot = lambda: step.__setitem__("n", step["n"] + 1)
+        task.completed_card = lambda: (1024, 186) if step["n"] == 1 else None
+        task.appear = lambda target: (target == "check_delegation" and step["n"] == 1)
+        task._next_buttons = lambda: None
+        task._next_choice = lambda: ((864, 434), "为什么要这么说") if step["n"] >= 2 else None
+        task._next_dialogue = lambda **k: "身为妖怪还想追寻家的温暖真是愚蠢"
+
+        orig_mono = self.mod.time.monotonic
+        self.mod.time.monotonic = fake_mono
+        try:
+            with self.assertRaises(self.GameStuckError):
+                task.check_reward()
+        finally:
+            self.mod.time.monotonic = orig_mono
+
+        self.assertEqual(task.clicks.count(("委派剧情选项", 864, 434)), 2)
+        self.assertEqual(len(task.saved_paths), 1)
+        self.assertIn("delegation-stuck-no_effect-", task.saved_paths[0])
 
     def test_reward_recheck_minutes_escalates_and_resets(self):
         con = sqlite3.connect(":memory:")

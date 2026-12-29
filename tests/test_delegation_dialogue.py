@@ -234,5 +234,140 @@ class TestDelegationButtons(unittest.TestCase):
         self.assertEqual(rs.detail_back(task), (1003, 441))
 
 
+class _FakeParchmentCanvas:
+    """Pure-Python 720x1280 RGB canvas for testing choice bubble detection without numpy."""
+
+    def __init__(self, rects=(), panel_fill=5):
+        self.shape = (720, 1280, 3)
+        self.ndim = 3
+        self._rects = list(rects)
+        self._panel_fill = panel_fill
+
+    def rgb_at(self, x, y):
+        for x1, y1, x2, y2, rgb in self._rects:
+            if x1 <= x < x2 and y1 <= y < y2:
+                return rgb
+        return (40, 38, 30)
+
+    def __getitem__(self, item):
+        # Support image[600:690, 300:960] -> bright/dark panel stub, and crop slice
+        if isinstance(item, tuple) and len(item) >= 2 and isinstance(item[0], slice):
+            if item[0].start == 600 and item[0].stop == 690:
+                return _PanelStub(self._panel_fill)
+        return self
+
+
+class _PanelStub:
+    def __init__(self, fill):
+        self._fill = fill
+        self.size = 100
+
+    def max(self, axis=None):
+        if _FAKE_NP is not None:
+            return self
+        return np.full((90, 660), self._fill, dtype="uint8")
+
+
+class TestDelegationChoiceBubble(unittest.TestCase):
+    PARCHMENT = (223, 204, 168)
+
+    def setUp(self):
+        self._saved_modules = dict(sys.modules)
+
+    def tearDown(self):
+        for name in list(sys.modules):
+            if name not in self._saved_modules:
+                sys.modules.pop(name, None)
+        for name, mod in self._saved_modules.items():
+            if sys.modules.get(name) is not mod:
+                sys.modules[name] = mod
+
+    def _make_canvas(self, rects=(), panel_fill=5):
+        if _FAKE_NP is None:
+            img = np.full((720, 1280, 3), 40, dtype="uint8")
+            img[600:690, 300:960] = panel_fill
+            for x1, y1, x2, y2, rgb in rects:
+                img[y1:y2, x1:x2] = rgb
+            return img
+        return _FakeParchmentCanvas(rects=rects, panel_fill=panel_fill)
+
+    def _make_task(self, image, assets_cls, *, chat=True, done=False, back=False):
+        def appear(target):
+            if target is assets_cls.I_REWARDS_CHAT:
+                return chat
+            if target is assets_cls.I_REWARDS_DONE:
+                return done
+            if target is assets_cls.I_D_BACK:
+                return back
+            return False
+
+        return types.SimpleNamespace(
+            device=types.SimpleNamespace(image=image),
+            appear=appear,
+        )
+
+    def test_detects_horizontal_choice_bubble_before_tilted_bubble(self):
+        # Bubble 1 (top, taller/tilted aspect) and Bubble 2 (bottom, flatter horizontal aspect)
+        rects = [
+            (804, 190, 1216, 350, self.PARCHMENT),
+            (660, 374, 1076, 510, self.PARCHMENT),
+        ]
+        words_b2 = [_StubWord("……为什么要这么说？", 0.934, [(110, 55), (300, 55), (300, 88), (110, 88)])]
+        words_b1 = [_StubWord("你也曾经追寻过「家」的温暖吗？", 0.99, [(60, 60), (350, 60), (350, 110), (60, 110)])]
+        rs, assets_cls = _load_reward_screen(detect_results=[words_b2, words_b1])
+        img = self._make_canvas(rects=rects)
+
+        found = rs.find_choice_bubble_rects(img)
+        self.assertEqual(len(found), 2)
+        # Bubble 2 (horizontal) is ordered first
+        self.assertLess(found[0][0], found[1][0])
+
+        choice = rs.dialogue_choice(self._make_task(img, assets_cls))
+        self.assertIsNotNone(choice)
+        (cx, cy), label = choice
+        self.assertEqual(label, "为什么要这么说")
+        self.assertTrue(660 <= cx <= 1076 and 374 <= cy <= 510)
+
+    def test_falls_back_to_second_bubble_when_first_fails_ocr(self):
+        rects = [
+            (804, 190, 1216, 350, self.PARCHMENT),
+            (660, 374, 1076, 510, self.PARCHMENT),
+        ]
+        words_b2 = [_StubWord("低置信噪声", 0.45)]
+        words_b1 = [_StubWord("你也曾经追寻过家的温暖吗", 0.98, [(70, 65), (330, 65), (330, 105), (70, 105)])]
+        rs, assets_cls = _load_reward_screen(detect_results=[words_b2, words_b1])
+        img = self._make_canvas(rects=rects)
+
+        choice = rs.dialogue_choice(self._make_task(img, assets_cls))
+        self.assertIsNotNone(choice)
+        (cx, cy), label = choice
+        self.assertEqual(label, "你也曾经追寻过家的温暖吗")
+        self.assertTrue(804 <= cx <= 1216 and 190 <= cy <= 350)
+
+    def test_rejects_forbidden_fee_and_action_keywords(self):
+        rects = [(660, 370, 1076, 510, self.PARCHMENT)]
+        for forbidden in ("完成任务", "30勾玉完成", "返回", "召回式神", "取消"):
+            rs, assets_cls = _load_reward_screen(detect_results=[[_StubWord(forbidden, 0.99)]])
+            img = self._make_canvas(rects=rects)
+            self.assertIsNone(rs.dialogue_choice(self._make_task(img, assets_cls)), forbidden)
+
+    def test_safety_gates_and_small_button_rejection(self):
+        rects = [(660, 370, 1076, 510, self.PARCHMENT)]
+        words = [_StubWord("为什么要这么说", 0.95)]
+        rs, assets_cls = _load_reward_screen(detect_results=[words, words, words, words, words])
+        img = self._make_canvas(rects=rects)
+
+        self.assertIsNone(rs.dialogue_choice(self._make_task(img, assets_cls, chat=False)))
+        self.assertIsNone(rs.dialogue_choice(self._make_task(img, assets_cls, done=True)))
+        self.assertIsNone(rs.dialogue_choice(self._make_task(img, assets_cls, back=True)))
+        bright_img = self._make_canvas(rects=rects, panel_fill=120)
+        self.assertIsNone(rs.dialogue_choice(self._make_task(bright_img, assets_cls)))
+
+        # Small parchment button (138x51 like I_D_BACK) must be filtered out before OCR
+        small_btn_img = self._make_canvas(rects=[(940, 415, 1078, 466, self.PARCHMENT)])
+        self.assertEqual(rs.find_choice_bubble_rects(small_btn_img), [])
+        self.assertIsNone(rs.dialogue_choice(self._make_task(small_btn_img, assets_cls)))
+
+
 if __name__ == "__main__":
     unittest.main()

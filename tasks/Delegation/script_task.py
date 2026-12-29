@@ -19,6 +19,11 @@ try:
 except ImportError:
     def settlement_continue_point(_task):
         return None
+try:
+    from tasks.Delegation.reward_screen import dialogue_choice
+except ImportError:
+    def dialogue_choice(_task):
+        return None
 from module.base.timer import Timer
 
 from tasks.GameUi.game_ui import GameUi
@@ -428,6 +433,7 @@ class ScriptTask(GameUi, DelegationAssets):
                 return claimed
             now = time.monotonic()
             dialogue = None
+            choice_label = None
             buttons = result_buttons(self)
             if buttons:
                 if not opened_from_completed:
@@ -479,23 +485,33 @@ class ScriptTask(GameUi, DelegationAssets):
                     if continue_pt is not None:
                         action, point = '继续委派结算', continue_pt
                     else:
-                        dialogue = dialogue_text(self)
-                        if not dialogue and dialogue_clicks >= 1:
-                            dialogue = dialogue_text(self, min_cjk=1, allow_ellipsis=True)
-                        if not dialogue:
-                            quiet_since = None
-                            continue
-                        action, point = '继续委派对白', (950, 650)
+                        choice = dialogue_choice(self)
+                        if choice is not None:
+                            point, choice_label = choice
+                            action = '委派剧情选项'
+                        else:
+                            dialogue = dialogue_text(self)
+                            if not dialogue and dialogue_clicks >= 1:
+                                dialogue = dialogue_text(self, min_cjk=1, allow_ellipsis=True)
+                            if not dialogue:
+                                quiet_since = None
+                                continue
+                            action, point = '继续委派对白', (950, 650)
             else:
                 quiet_since = None
                 continue
             quiet_since = None
-            key = (action, dialogue if dialogue else (point[1] // 32 if isinstance(point,tuple) else point.name))
+            if dialogue:
+                key = (action, dialogue)
+            elif choice_label:
+                key = (action, choice_label)
+            else:
+                key = (action, point[1] // 32 if isinstance(point, tuple) else point.name)
             if key != previous:
                 attempts, next_input = 0, 0
-                if action == '继续委派对白':
-                    # 对白文字已推进到新一句：重置设备连点记录，避免连领多单委派时误触连点保护。
-                    # 同一句卡死仍由 attempts >= 2 与单次 dialogue_clicks >= 16 双重守住。
+                if action in ('继续委派对白', '委派剧情选项'):
+                    # 对白或选项已推进到新一步：重置设备连点记录，避免连领多单委派时误触连点保护。
+                    # 同一步卡死仍由 attempts >= 2 与单次 dialogue_clicks >= 16 双重守住。
                     self._clear_scroll_stuck_guard()
             if now < next_input:
                 continue
@@ -508,6 +524,12 @@ class ScriptTask(GameUi, DelegationAssets):
                     raise GameStuckError('委派对白已达到本轮推进上限，停止重复操作')
                 dialogue_clicks += 1
                 logger.info(f'继续委派对白：{dialogue}')
+            elif choice_label:
+                if dialogue_clicks >= 16:
+                    self._save_reward_stuck_frame('dialogue_limit')
+                    raise GameStuckError('委派对白已达到本轮推进上限，停止重复操作')
+                dialogue_clicks += 1
+                logger.info(f'选择委派剧情选项：{choice_label}')
             if action == '完成任务' and attempts == 0:
                 logger.info('已核实免费的「完成任务」按钮，处理已完成委派')
                 confirming = True
