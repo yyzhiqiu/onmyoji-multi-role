@@ -513,20 +513,32 @@ class TestWelfareDokanScheduleAndVotes(unittest.TestCase):
         self.assertFalse(in_win)
         self.assertEqual(nxt, datetime(2026, 12, 29, 20, 20, 0))
 
-        # 20:20:00 -> inside window, next patrol 20:25:00
+        # 20:20:00 -> pre-peak (5m), next patrol 20:25:00
         nxt, in_win, reason = compute_welfare_patrol_next_run(datetime(2026, 12, 29, 20, 20, 0))
         self.assertTrue(in_win)
         self.assertEqual(reason, "next_patrol")
         self.assertEqual(nxt, datetime(2026, 12, 29, 20, 25, 0))
 
-        # 21:14:59 -> inside window, next patrol 21:19:59 (< 21:20)
-        nxt, in_win, reason = compute_welfare_patrol_next_run(datetime(2026, 12, 29, 21, 14, 59))
+        # 20:27:00 -> crossing into 20:30 peak snaps cleanly to 20:30:00
+        nxt, in_win, reason = compute_welfare_patrol_next_run(datetime(2026, 12, 29, 20, 27, 0))
+        self.assertTrue(in_win)
+        self.assertEqual(reason, "next_patrol")
+        self.assertEqual(nxt, datetime(2026, 12, 29, 20, 30, 0))
+
+        # 20:30:00 -> high-frequency peak (>= 20:30 uses 2m interval)
+        nxt, in_win, reason = compute_welfare_patrol_next_run(datetime(2026, 12, 29, 20, 30, 0))
+        self.assertTrue(in_win)
+        self.assertEqual(reason, "next_patrol")
+        self.assertEqual(nxt, datetime(2026, 12, 29, 20, 32, 0))
+
+        # 21:17:59 -> inside window, next patrol 21:19:59 (< 21:20)
+        nxt, in_win, reason = compute_welfare_patrol_next_run(datetime(2026, 12, 29, 21, 17, 59))
         self.assertTrue(in_win)
         self.assertEqual(reason, "next_patrol")
         self.assertEqual(nxt, datetime(2026, 12, 29, 21, 19, 59))
 
-        # 21:15:00 -> inside window now, but +5m = 21:20 -> stops patrolling, tomorrow 20:20
-        nxt, in_win, reason = compute_welfare_patrol_next_run(datetime(2026, 12, 29, 21, 15, 0))
+        # 21:18:00 -> inside window now, but +2m = 21:20 -> stops patrolling, tomorrow 20:20
+        nxt, in_win, reason = compute_welfare_patrol_next_run(datetime(2026, 12, 29, 21, 18, 0))
         self.assertTrue(in_win)
         self.assertEqual(reason, "window_ended_next_patrol")
         self.assertEqual(nxt, datetime(2026, 12, 30, 20, 20, 0))

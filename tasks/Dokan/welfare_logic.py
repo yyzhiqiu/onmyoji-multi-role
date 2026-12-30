@@ -577,6 +577,8 @@ def compute_welfare_patrol_next_run(
     start_hm: tuple[int, int] = (20, 20),
     end_hm: tuple[int, int] = (21, 20),
     interval_min: int = 5,
+    peak_start_hm: tuple[int, int] | None = (20, 30),
+    peak_interval_min: int | None = 2,
     completed_today: bool = False,
     round2_grace_min: int = 0,
     cooldown_seconds: int | None = None,
@@ -586,8 +588,12 @@ def compute_welfare_patrol_next_run(
     Returns ``(next_run_dt, is_in_window_now, reason_code)``.
     - Before ``start_hm``: schedule today ``start_hm`` (``in_window=False``).
     - At/after ``end_hm + round2_grace_min`` or ``completed_today``: schedule tomorrow ``start_hm``.
-    - Inside ``[start_hm, effective_end)``: schedule ``now + max(interval_min, cooldown+15s)``
-      if strictly before ``effective_end``, otherwise tomorrow ``start_hm``.
+    - Inside ``[start_hm, effective_end)``:
+      - Before ``peak_start_hm`` (default ``20:30``): use ``interval_min`` (default 5m), snapping
+        cleanly to ``peak_start_hm`` if the step would overshoot it.
+      - At/after ``peak_start_hm``: tighten to ``min(interval_min, peak_interval_min)`` (default 2m)
+        for high-frequency welfare guild drops.
+      - Always honors ``cooldown_seconds + 15s`` when longer.
     """
     today_start = now_dt.replace(hour=start_hm[0], minute=start_hm[1], second=0, microsecond=0)
     today_end = now_dt.replace(hour=end_hm[0], minute=end_hm[1], second=0, microsecond=0)
@@ -606,10 +612,23 @@ def compute_welfare_patrol_next_run(
     if now_dt >= effective_end:
         return tomorrow_start, False, "after_window"
 
-    step_sec = max(1, int(interval_min or 5)) * 60
-    if cooldown_seconds is not None and int(cooldown_seconds) > 0:
+    base_min = max(1, int(interval_min or 5))
+    today_peak: datetime | None = None
+    if peak_start_hm is not None and peak_interval_min is not None:
+        today_peak = now_dt.replace(
+            hour=peak_start_hm[0], minute=peak_start_hm[1], second=0, microsecond=0
+        )
+        eff_min = min(base_min, max(1, int(peak_interval_min))) if now_dt >= today_peak else base_min
+    else:
+        eff_min = base_min
+
+    step_sec = eff_min * 60
+    has_cd = cooldown_seconds is not None and int(cooldown_seconds) > 0
+    if has_cd:
         step_sec = max(step_sec, min(3600, int(cooldown_seconds) + 15))
     candidate = (now_dt + timedelta(seconds=step_sec)).replace(microsecond=0)
+    if today_peak is not None and not has_cd and now_dt < today_peak < candidate:
+        candidate = today_peak
     if candidate < effective_end:
         return candidate, True, "next_patrol"
     return tomorrow_start, True, "window_ended_next_patrol"
