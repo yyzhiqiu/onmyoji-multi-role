@@ -1584,10 +1584,21 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
         card_has_xin, _, crop_name = parse_card_crop_tokens(
             card_tokens, badge_keyword=badge_keyword, min_badge_score=0.70
         )
+        badge_hint = [t.text for t in card_tokens if not t.text.endswith('万') and t.text != (card.guild_name or crop_name)][:2]
+        if not card_has_xin and (not badge_hint or any(c in ''.join(badge_hint) for c in ('金', '全', '鑫'))):
+            # Retry at 2x scale ONLY when 1x missed the crest or saw a lookalike (e.g. 金/全/low-score 鑫)
+            card_tokens_2x = self._ocr_region_tokens(roi=crop_roi, scale=2.0, min_score=0.45)
+            card_has_xin, _, crop_name_2x = parse_card_crop_tokens(
+                card_tokens_2x, badge_keyword=badge_keyword, min_badge_score=0.65
+            )
+            if not crop_name and crop_name_2x:
+                crop_name = crop_name_2x
+            if card_has_xin:
+                card_tokens = card_tokens_2x
         display_name = card.guild_name or crop_name or '未知寮'
         if not card_has_xin:
             logger.info(
-                f'[WelfareDokan] 跳过非「{badge_keyword}」寮徽：{display_name} ({card.bounty_wan}万)'
+                f'[WelfareDokan] 跳过非「{badge_keyword}」寮徽：{display_name} ({card.bounty_wan}万) 徽={badge_hint}'
             )
             return False, 'badge_mismatch', None
 
@@ -1659,6 +1670,50 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
             full_scale=0.5,
             mask_crop_size=(mask_w, mask_h),
         )
+        # If any of the 4 mask quadrants was unread (None) and no nonzero mask was seen,
+        # re-read missing quadrant(s) individually at 3x upscale on the digit-right sub-box!
+        if clamped_mask and not detail.any_mask_nonzero and not detail.all_masks_zero:
+            mx1, my1, mx2, my2 = clamped_mask
+            mw_i = max(2, mx2 - mx1)
+            mh_i = max(2, my2 - my1)
+            extra_raw = list(mask_raw_tokens)
+            from module.ocr.vision_ocr import OcrToken
+            for q_idx, slot_val in enumerate(detail.mask_slots):
+                if slot_val is not None:
+                    continue
+                qx1 = mx1 + (mw_i // 2 if (q_idx % 2 == 1) else 0)
+                qx2 = mx2 if (q_idx % 2 == 1) else (mx1 + mw_i // 2 + 6)
+                qy1 = my1 + (mh_i // 2 if (q_idx >= 2) else 0)
+                qy2 = my2 if (q_idx >= 2) else (my1 + mh_i // 2 + 6)
+                # Shift onto the right 65% of the quadrant where the count digit sits beside the mask icon
+                q_digit_x1 = qx1 + int((qx2 - qx1) * 0.30)
+                q_toks = self._ocr_region_tokens(roi=(q_digit_x1, qy1, qx2, qy2), scale=3.0, min_score=0.35)
+                if not q_toks:
+                    q_toks = self._ocr_region_tokens(roi=(qx1, qy1, qx2, qy2), scale=3.0, min_score=0.35)
+                q_cx = (mw_i * 0.75) if (q_idx % 2 == 1) else (mw_i * 0.25)
+                q_cy = (mh_i * 0.75) if (q_idx >= 2) else (mh_i * 0.25)
+                for qt in q_toks:
+                    extra_raw.append(
+                        OcrToken(
+                            text=qt.text,
+                            score=qt.score,
+                            cx=q_cx,
+                            cy=q_cy,
+                            left=q_cx - 5.0,
+                            top=q_cy - 5.0,
+                            right=q_cx + 5.0,
+                            bottom=q_cy + 5.0,
+                        )
+                    )
+            detail = parse_detail_card(
+                full_detail_tokens,
+                extra_raw,
+                mask_up2_tokens,
+                anchor_x=ax,
+                anchor_y=ay,
+                full_scale=0.5,
+                mask_crop_size=(mask_w, mask_h),
+            )
         ok, reason = is_strict_xin_welfare_dokan(
             card_has_xin=True,
             detail=detail,
@@ -1840,8 +1895,8 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
             pass_approved: list[WelfareCandidate] = []
             last_opened_key: tuple[str, int] | None = None
 
-            # Phase 1: Scan all pages of this recommendation pass and collect every strict 「鑫」 candidate
-            for swipe_idx in range(4):
+            # Phase 1: Scan all pages of this recommendation pass (auto-stops at drawer bottom via sig==prev_sig)
+            for swipe_idx in range(8):
                 self.screenshot()
                 in_dokan, cur_scene = self._detect_welfare_scene(allow_ocr=True)
                 if not in_dokan or cur_scene != DokanScene.RYOU_DOKAN_SCENE_FINDING_DOKAN:
@@ -1924,7 +1979,7 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                         )
                     )
 
-                if swipe_idx < 3:
+                if swipe_idx < 7:
                     # Peek next page to make sure we don't miss a higher-people 「鑫」 guild below
                     self._dismiss_dokan_detail_popup(timeout=2.0)
                     last_opened_key = None

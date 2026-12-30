@@ -524,19 +524,16 @@ def is_strict_xin_welfare_dokan(
 
     Requires ALL of:
     1. Guild crest contains ``鑫`` (from isolated right-panel card crop).
-    2. ``防守成功 == 0次``.
-    3. All 4 barrier mask tiers strictly equal ``0`` (no unread or nonzero tier).
-    4. Defense people readable and >= ``max(1, min_people)``.
-    5. When both guild funds and challenge cost are readable, funds >= cost.
+    2. All 4 barrier mask tiers strictly equal ``0`` (no unread or nonzero tier).
+       Note: ``防守成功`` is NOT required to be 0 because every guild that farms
+       a welfare dokan and abandons at the master increments ``防守成功`` (+1).
+    3. Defense people readable and >= ``max(1, min_people)``.
+    4. When both guild funds and challenge cost are readable, funds >= cost.
     """
     if not card_has_xin:
         return False, "badge_mismatch"
     if detail is None:
         return False, "detail_missing"
-    if detail.defense_wins is None:
-        return False, "defense_wins_unreadable"
-    if detail.defense_wins != 0:
-        return False, f"defense_wins={detail.defense_wins}"
     if detail.any_mask_nonzero:
         return False, f"mask_nonzero={detail.mask_slots}"
     if not detail.all_masks_zero:

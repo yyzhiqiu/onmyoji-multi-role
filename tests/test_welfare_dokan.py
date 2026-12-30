@@ -229,17 +229,19 @@ class TestWelfareDokanRecognition(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("mask_incomplete", reason)
 
-        # 3. Defense wins > 0 -> rejected!
+        # 3. Real welfare guilds farmed by other guilds (abandoning at master) have defense_wins > 0
+        #    (e.g. 6次 / 13次) while keeping all 4 masks strictly 0 -> MUST be APPROVED!
         wins_detail_2x = [
             _tok("防守人数", 470, 44, 130, 34, 0.99),
-            _tok("120人", 470, 96, 90, 32, 0.99),
+            _tok("168人", 470, 96, 90, 32, 0.99),
             _tok("防守成功", 470, 174, 130, 34, 0.99),
-            _tok("1次", 470, 224, 60, 30, 0.99),
+            _tok("13次", 470, 224, 60, 30, 0.99),
+            _tok("54万", 610, 286, 80, 32, 0.99),
         ]
         d_wins = parse_detail_card(wins_detail_2x, all_zero_raw, [], anchor_x=500, anchor_y=400)
-        ok, reason = is_strict_xin_welfare_dokan(True, d_wins, guild_funds_wan=200)
-        self.assertFalse(ok)
-        self.assertEqual(reason, "defense_wins=1")
+        ok, reason = is_strict_xin_welfare_dokan(True, d_wins, guild_funds_wan=435)
+        self.assertTrue(ok)
+        self.assertEqual(reason, "ok")
 
         # 4. Insufficient guild funds -> rejected!
         d_ok = parse_detail_card(base_detail_2x, all_zero_raw, [], anchor_x=500, anchor_y=400)
