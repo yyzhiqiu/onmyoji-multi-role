@@ -1346,6 +1346,7 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
 
                 in_shirin = (cur_scene == DokanScene.RYOU_DOKAN_SHENSHE) or self.appear(self.I_CHECK_SHRIN)
                 if in_shirin:
+                    last_shirin_goto = time.monotonic()
                     if do_ocr:
                         notice_toks = self._ocr_region_tokens(
                             roi=(220, 140, 1080, 560), min_score=0.55, offset_global=True
@@ -1358,21 +1359,24 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                         self._click_ocr_keyword(
                             ('道馆',), roi=(220, 90, 1060, 520), control_name='道馆_点道馆入口'
                         )
-                    sleep(1.0)
+                    # Give Dokan map transition full 12s to finish loading before ever retrying goto_page(page_shirin)
+                    last_shirin_goto = time.monotonic()
+                    sleep(1.5)
                     continue
 
                 if cur_scene == DokanScene.RYOU_DOKAN_RYOU or self.appear(self.I_CHECK_GUILD):
+                    last_shirin_goto = time.monotonic()
                     if not self.appear_then_click(self.I_GUILD_TO_SHRIN, interval=1.8):
                         if not self.appear_then_click(self.I_RYOU_SHENSHE, interval=1.8):
                             self._click_ocr_keyword(
                                 ('神社',), roi=(600, 580, 1180, 720), control_name='道馆_点神社'
                             )
-                    sleep(0.9)
+                    sleep(1.0)
                     continue
 
-                if time.monotonic() - last_shirin_goto >= 10.0:
-                    last_shirin_goto = time.monotonic()
+                if time.monotonic() - last_shirin_goto >= 12.0:
                     self.goto_page(page_shirin)
+                    last_shirin_goto = time.monotonic()
                 else:
                     sleep(0.8)
             self.screenshot()
