@@ -210,18 +210,49 @@ class TestWelfareDokanRecognition(unittest.TestCase):
             _tok("0", 145, 75, 14, 14, 0.9),
         ]
 
-        # 1. Nonzero mask in up2 overrides 0 in raw (fail-closed!)
+        # 1. Welfare guilds with 1-4 stray barrier masters (sum < 5) are APPROVED;
+        #    total >= 5 (e.g. 5 or normal guild's 11) is REJECTED fail-closed!
+        d_stray_1 = parse_detail_card(
+            base_detail_2x, all_zero_raw, [_tok("1", 100, 150, 24, 24, 0.8)], anchor_x=500, anchor_y=400
+        )
+        ok, reason = is_strict_xin_welfare_dokan(True, d_stray_1, guild_funds_wan=200)
+        self.assertTrue(ok)
+        self.assertEqual(reason, "ok")
+
+        d_stray_4 = parse_detail_card(
+            base_detail_2x,
+            [_tok("1", 50, 25), _tok("1", 145, 25), _tok("1", 50, 75), _tok("1", 145, 75)],
+            [],
+            anchor_x=500,
+            anchor_y=400,
+        )
+        ok, reason = is_strict_xin_welfare_dokan(True, d_stray_4, guild_funds_wan=200)
+        self.assertTrue(ok)
+        self.assertEqual(reason, "ok")
+
+        d_five = parse_detail_card(
+            base_detail_2x,
+            [_tok("0", 50, 25), _tok("0", 145, 25), _tok("2", 50, 75), _tok("3", 145, 75)],
+            [],
+            anchor_x=500,
+            anchor_y=400,
+        )
+        ok, reason = is_strict_xin_welfare_dokan(True, d_five, guild_funds_wan=200)
+        self.assertFalse(ok)
+        self.assertIn("mask_total=5>4", reason)
+
+        # Single high-count quadrant in up2 (e.g. 5) overrides 0 in raw -> rejected
         for slot_idx, (ux, uy) in enumerate([(100, 50), (290, 50), (100, 150), (290, 150)]):
             d = parse_detail_card(
                 base_detail_2x,
                 all_zero_raw,
-                [_tok("1", ux, uy, 24, 24, 0.8)],
+                [_tok("5", ux, uy, 24, 24, 0.8)],
                 anchor_x=500,
                 anchor_y=400,
             )
             ok, reason = is_strict_xin_welfare_dokan(True, d, guild_funds_wan=200)
-            self.assertFalse(ok, f"slot {slot_idx} nonzero must be rejected")
-            self.assertIn("mask_nonzero", reason)
+            self.assertFalse(ok, f"slot {slot_idx} total=5 must be rejected")
+            self.assertIn("mask_total=5>4", reason)
 
         # 2. Incomplete mask reading (only 3 of 4 quadrants) -> rejected fail-closed!
         d_incomplete = parse_detail_card(base_detail_2x, all_zero_raw[:3], [], anchor_x=500, anchor_y=400)

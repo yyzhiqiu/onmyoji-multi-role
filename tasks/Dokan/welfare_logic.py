@@ -40,6 +40,8 @@ _CD_CLOCK_RE = re.compile(r"(?<!\d)(\d{1,2})[:：](\d{2})(?!\d)")
 # colored (needs creation):     mean_sat ~ 0.317+, colorful_ratio ~ 0.389+
 CREATE_DOKAN_MIN_MEAN_SAT = 0.18
 CREATE_DOKAN_MIN_COLORFUL_RATIO = 0.14
+# Welfare guilds occasionally have 1-4 stray barrier masters; require total of all 4 masks < 5 (<= 4)
+MAX_WELFARE_MASK_TOTAL = 4
 
 # Opened Daruma reward basket bottom-center HSV thresholds calibrated on real
 # 2026 Dokan post-member reward screenshot (16:9 1280x720 + direct + wide):
@@ -519,12 +521,15 @@ def is_strict_xin_welfare_dokan(
     *,
     min_people: int = 0,
     guild_funds_wan: int | None = None,
+    max_mask_total: int = MAX_WELFARE_MASK_TOTAL,
 ) -> tuple[bool, str]:
-    """Strict fail-closed gate for 鑫鑫子福利寮道馆.
+    """Fail-closed gate for 鑫鑫子福利寮道馆.
 
     Requires ALL of:
     1. Guild crest contains ``鑫`` (from isolated right-panel card crop).
-    2. All 4 barrier mask tiers strictly equal ``0`` (no unread or nonzero tier).
+    2. All 4 barrier mask tiers readable and their sum <= ``max_mask_total``
+       (default 4, i.e. strictly < 5, allowing 1-4 stray barrier masters while
+       still blocking normal guilds).
        Note: ``防守成功`` is NOT required to be 0 because every guild that farms
        a welfare dokan and abandons at the master increments ``防守成功`` (+1).
     3. Defense people readable and >= ``max(1, min_people)``.
@@ -534,9 +539,11 @@ def is_strict_xin_welfare_dokan(
         return False, "badge_mismatch"
     if detail is None:
         return False, "detail_missing"
-    if detail.any_mask_nonzero:
-        return False, f"mask_nonzero={detail.mask_slots}"
-    if not detail.all_masks_zero:
+    limit = max(0, int(max_mask_total))
+    known_total = sum(int(v) for v in detail.mask_slots if v is not None)
+    if known_total > limit:
+        return False, f"mask_total={known_total}>{limit}({detail.mask_slots})"
+    if any(v is None for v in detail.mask_slots):
         return False, f"mask_incomplete={detail.mask_slots}"
     if detail.defense_people is None:
         return False, "defense_people_unreadable"

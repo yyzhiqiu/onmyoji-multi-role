@@ -1670,9 +1670,10 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
             full_scale=0.5,
             mask_crop_size=(mask_w, mask_h),
         )
-        # If any of the 4 mask quadrants was unread (None) and no nonzero mask was seen,
+        # If any of the 4 mask quadrants was unread (None) and known total is still within limit (<= 4),
         # re-read missing quadrant(s) individually at 3x upscale on the digit-right sub-box!
-        if clamped_mask and not detail.any_mask_nonzero and not detail.all_masks_zero:
+        known_mask_total = sum(int(v) for v in detail.mask_slots if v is not None)
+        if clamped_mask and any(v is None for v in detail.mask_slots) and known_mask_total <= 4:
             mx1, my1, mx2, my2 = clamped_mask
             mw_i = max(2, mx2 - mx1)
             mh_i = max(2, my2 - my1)
@@ -2760,7 +2761,7 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
         self,
         *,
         want_second_round: bool,
-        timeout: float = 22 * 60,
+        timeout: float = 30 * 60,
         round_num: int = 1,
         recorder: dict | None = None,
     ) -> str:
