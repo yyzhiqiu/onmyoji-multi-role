@@ -21,9 +21,12 @@ from tasks.Dokan.welfare_logic import (
     compute_welfare_patrol_next_run,
     find_create_dokan_anchor,
     find_defense_people_anchor,
+    find_vote_button_ocr_center,
+    has_my_vote_registered,
     has_opened_daruma_basket_colors,
     is_create_dokan_button_active,
     is_dokan_daruma_basket_screen,
+    is_dokan_vote_box_active,
     is_finding_dokan_map_by_ocr,
     is_master_phase_text,
     is_strict_xin_welfare_dokan,
@@ -32,6 +35,7 @@ from tasks.Dokan.welfare_logic import (
     parse_cooldown_seconds,
     parse_detail_card,
     parse_dokan_settlement_summary,
+    parse_dokan_vote_tallies,
     parse_guild_funds_wan,
     parse_hm,
     parse_remain_attack_count,
@@ -331,6 +335,62 @@ class TestWelfareDokanRecognition(unittest.TestCase):
         # Header text 「投票中」 must NOT suppress clicking active vote buttons
         self.assertFalse(is_vote_already_cast_text([_tok("投票中", 1120, 200)]))
         self.assertFalse(is_vote_already_cast_text([_tok("再战道馆", 1120, 260), _tok("保留赏金", 1120, 310)]))
+
+    def test_live_vote_box_tallies_active_gate_and_bullseye_ocr_center(self):
+        """Replays exact 2026-12-30 live VoteBefore/VoteAfter OCR tokens (1280x720)."""
+        before_tokens = [
+            _tok("赏金", 1109.5, 194.5, 42, 22, 0.99),
+            _tok("175万", 1201.5, 195.0, 56, 22, 0.99),
+            _tok("保留0", 1090.5, 227.5, 52, 22, 0.98),
+            _tok("再战0", 1211.5, 228.0, 52, 22, 0.98),
+            _tok("保留", 1095.0, 269.0, 42, 22, 0.99),
+            _tok("赏金", 1096.0, 293.5, 42, 22, 0.99),
+            _tok("再战", 1212.5, 267.5, 42, 22, 0.99),
+            _tok("道馆", 1211.0, 293.0, 42, 22, 0.99),
+        ]
+        self.assertEqual(parse_dokan_vote_tallies(before_tokens), (0, 0))
+        self.assertTrue(is_dokan_vote_box_active(before_tokens))
+        self.assertFalse(has_my_vote_registered(before_tokens, want_second_round=True, baseline_target_votes=0))
+        self.assertFalse(has_my_vote_registered(before_tokens, want_second_round=False, baseline_target_votes=0))
+
+        # OCR center MUST target the diamond button (~y=280), NOT the header/tally row (y=195/228)!
+        self.assertEqual(find_vote_button_ocr_center(before_tokens, button="battle_again"), (1212, 280))
+        self.assertEqual(find_vote_button_ocr_center(before_tokens, button="keep_bounty"), (1096, 281))
+
+        # After clicking 再战道馆 -> tally flips 保留0 / 再战1 -> confirmed for Round 1, NOT Round 2!
+        after_again_tokens = [
+            _tok("赏金", 1109.5, 194.5, 42, 22, 0.99),
+            _tok("175万", 1201.5, 195.0, 56, 22, 0.99),
+            _tok("保留0", 1090.5, 227.5, 52, 22, 0.98),
+            _tok("再战1", 1211.5, 228.0, 52, 22, 0.98),
+            _tok("保留", 1095.0, 269.0, 42, 22, 0.99),
+            _tok("赏金", 1096.0, 293.5, 42, 22, 0.99),
+            _tok("再战", 1212.5, 267.5, 42, 22, 0.99),
+            _tok("道馆", 1211.0, 293.0, 42, 22, 0.99),
+        ]
+        self.assertEqual(parse_dokan_vote_tallies(after_again_tokens), (0, 1))
+        self.assertTrue(is_dokan_vote_box_active(after_again_tokens))
+        self.assertTrue(has_my_vote_registered(after_again_tokens, want_second_round=True, baseline_target_votes=0))
+        self.assertFalse(has_my_vote_registered(after_again_tokens, want_second_round=False, baseline_target_votes=0))
+
+        # Multi-member guild: a teammate already voted 再战1 -> baseline=1 requires tally >= 2 to confirm ours
+        self.assertFalse(has_my_vote_registered(after_again_tokens, want_second_round=True, baseline_target_votes=1))
+        after_teammate_tokens = [_tok("保留0", 1090.5, 227.5), _tok("再战2", 1211.5, 228.0)]
+        self.assertTrue(has_my_vote_registered(after_teammate_tokens, want_second_round=True, baseline_target_votes=1))
+
+        # Round 2 keep-bounty vote + split same-row OCR tokens ("保留" + "1")
+        split_keep_tokens = [
+            _tok("保留", 1075.0, 227.5, 36, 20, 0.98),
+            _tok("1", 1102.0, 227.5, 14, 20, 0.98),
+            _tok("再战", 1195.0, 228.0, 36, 20, 0.98),
+            _tok("o", 1222.0, 228.0, 14, 20, 0.85),
+        ]
+        self.assertEqual(parse_dokan_vote_tallies(split_keep_tokens), (1, 0))
+        self.assertTrue(has_my_vote_registered(split_keep_tokens, want_second_round=False, baseline_target_votes=0))
+
+        # Empty/non-vote right region -> vote box is inactive (safe to settle)
+        self.assertEqual(parse_dokan_vote_tallies([_tok("道馆突破", 640, 40)]), (None, None))
+        self.assertFalse(is_dokan_vote_box_active([_tok("道馆突破", 640, 40)]))
 
     def test_opened_daruma_basket_detection_real_screenshot_and_negatives(self):
         # Exact OCR tokens & HSV ratios measured on real 2026 post-member opened Daruma basket screenshot

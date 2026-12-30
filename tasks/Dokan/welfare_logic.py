@@ -29,6 +29,11 @@ _DONE_TODAY_MARKERS = (
     "已攻破今日",
 )
 _VOTED_WAIT_MARKERS = ("已投票", "等待其他", "等待成员", "等待寮友")
+_KEEP_VOTE_TALLY_RE = re.compile(r"保留[:：\s]*(\d+)")
+_AGAIN_VOTE_TALLY_RE = re.compile(r"再战[:：\s]*(\d+)")
+_KEEP_VOTE_ZERO_RE = re.compile(r"保留[:：\s]*[oO〇]$")
+_AGAIN_VOTE_ZERO_RE = re.compile(r"再战[:：\s]*[oO〇]$")
+_PURE_DIGIT_RE = re.compile(r"^(\d+)$")
 _MASTER_MARKERS = ("馆主", "第一阵容", "第二阵容", "挑战馆主")
 _CD_MIN_SEC_RE = re.compile(r"(\d{1,2})\s*分(?:钟)?\s*(\d{1,2})\s*秒")
 _CD_MIN_ONLY_RE = re.compile(r"(\d{1,2})\s*分(?:钟)?")
@@ -777,6 +782,145 @@ def is_vote_already_cast_text(tokens: Sequence[OcrToken]) -> bool:
         if any(marker in txt for marker in _VOTED_WAIT_MARKERS):
             return True
     return False
+
+
+def parse_dokan_vote_tallies(tokens: Sequence[OcrToken]) -> tuple[int | None, int | None]:
+    """Parse ``(keep_bounty_votes, battle_again_votes)`` from right-side vote box OCR tokens.
+
+    Handles both combined tokens (``保留0``, ``再战1``) and split same-row tokens
+    (``保留`` + ``0``, ``再战`` + ``1``) while ignoring bounty totals (``175万``)
+    and button labels (``保留``/``赏金``, ``再战``/``道馆``).
+    """
+    keep_votes: int | None = None
+    again_votes: int | None = None
+
+    def _adjacent_digit(anchor: OcrToken) -> int | None:
+        best_dx = 999.0
+        best_val: int | None = None
+        for other in tokens:
+            if other is anchor:
+                continue
+            if abs(other.cy - anchor.cy) > 18.0:
+                continue
+            dx = other.left - anchor.right
+            if not (-6.0 <= dx <= 40.0):
+                continue
+            otxt = normalize_ocr_text(other.text)
+            m_d = _PURE_DIGIT_RE.match(otxt)
+            if m_d and dx < best_dx:
+                best_dx = dx
+                best_val = int(m_d.group(1))
+            elif otxt in _ZERO_LIKE_CHARS and dx < best_dx:
+                best_dx = dx
+                best_val = 0
+        return best_val
+
+    for tok in tokens:
+        txt = normalize_ocr_text(tok.text)
+        if not txt:
+            continue
+        m_k = _KEEP_VOTE_TALLY_RE.search(txt)
+        if m_k:
+            val = int(m_k.group(1))
+            keep_votes = val if keep_votes is None else max(keep_votes, val)
+        elif _KEEP_VOTE_ZERO_RE.search(txt):
+            keep_votes = 0 if keep_votes is None else keep_votes
+        elif txt in ("保留", "保留:", "保留："):
+            adj = _adjacent_digit(tok)
+            if adj is not None:
+                keep_votes = adj if keep_votes is None else max(keep_votes, adj)
+
+        m_a = _AGAIN_VOTE_TALLY_RE.search(txt)
+        if m_a:
+            val = int(m_a.group(1))
+            again_votes = val if again_votes is None else max(again_votes, val)
+        elif _AGAIN_VOTE_ZERO_RE.search(txt):
+            again_votes = 0 if again_votes is None else again_votes
+        elif txt in ("再战", "再战:", "再战："):
+            adj = _adjacent_digit(tok)
+            if adj is not None:
+                again_votes = adj if again_votes is None else max(again_votes, adj)
+
+    return keep_votes, again_votes
+
+
+def is_dokan_vote_box_active(tokens: Sequence[OcrToken]) -> bool:
+    """Return True when the right-side guild vote box is still visible/active.
+
+    In 2026 Onmyoji UI, ``今日可挑战机会：1次`` appears at the bottom bar WHILE
+    the right-side post-abandon vote box (``保留0 / 再战0``, ``保留赏金 / 再战道馆``)
+    is still counting down. Callers must NOT treat the round as settled until
+    the vote box closes.
+    """
+    keep_votes, again_votes = parse_dokan_vote_tallies(tokens)
+    if keep_votes is not None or again_votes is not None:
+        return True
+    if is_vote_already_cast_text(tokens):
+        return True
+    joined = "|".join(normalize_ocr_text(t.text) for t in tokens if normalize_ocr_text(t.text))
+    if not joined:
+        return False
+    has_post_abandon_vote = ("再战" in joined and ("道馆" in joined or "保留" in joined)) or (
+        "保留" in joined and "赏金" in joined
+    )
+    has_abandon_vote = "放弃" in joined and "继续" in joined
+    return bool(has_post_abandon_vote or has_abandon_vote)
+
+
+def has_my_vote_registered(
+    tokens: Sequence[OcrToken],
+    *,
+    want_second_round: bool,
+    baseline_target_votes: int | None = None,
+) -> bool:
+    """Return True once the post-abandon vote box confirms our vote took effect."""
+    if is_vote_already_cast_text(tokens):
+        return True
+    keep_votes, again_votes = parse_dokan_vote_tallies(tokens)
+    target_votes = again_votes if want_second_round else keep_votes
+    if target_votes is None:
+        return False
+    if baseline_target_votes is None:
+        return target_votes >= 1
+    return target_votes > int(baseline_target_votes)
+
+
+def find_vote_button_ocr_center(
+    tokens: Sequence[OcrToken],
+    *,
+    button: str,
+    min_button_y: float = 245.0,
+) -> tuple[int, int] | None:
+    """Locate the diamond vote button center from right-side vote box OCR tokens.
+
+    Strictly ignores top-header (``赏金 175万``) and tally labels (``保留0``, ``再战0``)
+    above ``min_button_y`` or containing digits.
+    """
+    if button == "battle_again":
+        keywords = ("再战", "道馆")
+    elif button == "keep_bounty":
+        keywords = ("保留", "赏金")
+    elif button == "abandon":
+        keywords = ("放弃",)
+    else:
+        return None
+
+    matched: list[OcrToken] = []
+    for tok in tokens:
+        if tok.cy < float(min_button_y):
+            continue
+        txt = normalize_ocr_text(tok.text)
+        if not txt or re.search(r"\d", txt):
+            continue
+        if button == "abandon" and "继续" in txt:
+            continue
+        if any(kw in txt for kw in keywords):
+            matched.append(tok)
+    if not matched:
+        return None
+    cx = sum(t.cx for t in matched) / float(len(matched))
+    cy = sum(t.cy for t in matched) / float(len(matched))
+    return int(round(cx)), int(round(cy))
 
 
 def has_opened_daruma_basket_colors(

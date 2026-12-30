@@ -38,9 +38,12 @@ from tasks.Dokan.welfare_logic import (
     compute_welfare_patrol_next_run,
     find_create_dokan_anchor,
     find_defense_people_anchor,
+    find_vote_button_ocr_center,
+    has_my_vote_registered,
     has_opened_daruma_basket_colors,
     is_create_dokan_button_active,
     is_dokan_daruma_basket_screen,
+    is_dokan_vote_box_active,
     is_finding_dokan_map_by_ocr,
     is_master_phase_text,
     is_strict_xin_welfare_dokan,
@@ -49,6 +52,7 @@ from tasks.Dokan.welfare_logic import (
     parse_card_crop_tokens,
     parse_detail_card,
     parse_dokan_settlement_summary,
+    parse_dokan_vote_tallies,
     parse_guild_funds_wan,
     parse_hm,
     parse_remain_attack_count,
@@ -1203,8 +1207,22 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
 
     def _detect_welfare_scene(self, allow_ocr: bool = False) -> tuple[bool, DokanScene]:
         """Enhanced scene detector that fixes upstream gathering/fighting/lobby/finished blind spots."""
-        # CRITICAL: Check FINISHED before upstream get_current_scene()!
-        # After abandoning at BOSS_WAITING and voting 再战道馆/保留赏金, I_DOKAN_BOSS_WAITING
+        # CRITICAL #1: Active vote boxes take absolute precedence over FINISHED!
+        # In 2026 Onmyoji UI, 「今日可挑战机会：1次」 appears at the bottom bar WHILE
+        # the right-side post-abandon vote box (保留赏金 / 再战道馆) is still counting down.
+        if (
+            self.appear(self.I_RYOU_DOKAN_FAILED_VOTE_BATTLE_AGAIN)
+            or self.appear(self.I_RYOU_DOKAN_FAILED_VOTE_KEEP_BOUNTY)
+        ):
+            return True, DokanScene.RYOU_DOKAN_SCENE_FAILED_VOTE
+        if (
+            self.appear(self.I_RYOU_DOKAN_ABANDONED_TOPPA_ABANDONED)
+            or self.appear(self.I_RYOU_DOKAN_ABANDONED_TOPPA_CONTINUE)
+        ):
+            return True, DokanScene.RYOU_DOKAN_SCENE_ABANDON_VOTE
+
+        # CRITICAL #2: Check FINISHED before upstream get_current_scene() once no vote box is active!
+        # After abandoning at BOSS_WAITING and finishing the vote countdown, I_DOKAN_BOSS_WAITING
         # can remain visible alongside I_RYOU_DOKAN_TODAY_ATTACK_COUNT in the settled lobby.
         if (
             self.appear(self.I_RYOU_DOKAN_CENTER_TOP)
@@ -1213,6 +1231,12 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                 or self.appear(self.I_RYOU_DOKAN_REMAIN_ATTACK_COUNT_DONE, threshold=0.80)
             )
         ):
+            if allow_ocr:
+                vote_toks = self._ocr_region_tokens(
+                    roi=(920, 140, 1280, 420), min_score=0.50, offset_global=True
+                )
+                if is_dokan_vote_box_active(vote_toks):
+                    return True, DokanScene.RYOU_DOKAN_SCENE_FAILED_VOTE
             return True, DokanScene.RYOU_DOKAN_SCENE_FINISHED
 
         in_dokan, scene = self.get_current_scene(True)
@@ -1231,10 +1255,21 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                 self.appear(self.I_RYOU_DOKAN_TODAY_ATTACK_COUNT, threshold=0.78)
                 or self.appear(self.I_RYOU_DOKAN_REMAIN_ATTACK_COUNT_DONE, threshold=0.80)
             ):
+                if allow_ocr:
+                    vote_toks = self._ocr_region_tokens(
+                        roi=(920, 140, 1280, 420), min_score=0.50, offset_global=True
+                    )
+                    if is_dokan_vote_box_active(vote_toks):
+                        return True, DokanScene.RYOU_DOKAN_SCENE_FAILED_VOTE
                 return True, DokanScene.RYOU_DOKAN_SCENE_FINISHED
             if self.appear(self.I_DOKAN_BOSS_WAITING) or self.appear(self.I_RYOU_DOKAN_MASTER_BATTLE):
                 return True, DokanScene.RYOU_DOKAN_SCENE_BOSS_WAITING
             if allow_ocr:
+                vote_toks = self._ocr_region_tokens(
+                    roi=(920, 140, 1280, 420), min_score=0.50, offset_global=True
+                )
+                if is_dokan_vote_box_active(vote_toks):
+                    return True, DokanScene.RYOU_DOKAN_SCENE_FAILED_VOTE
                 img = getattr(self.device, 'image', None)
                 img_h = int(img.shape[0]) if img is not None and hasattr(img, 'shape') else 720
                 bottom_tokens = self._ocr_region_tokens(
@@ -1388,8 +1423,9 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
             self.device.screenshot_interval_set()
 
     def _goto_main_safe(self, timeout: float = 45.0) -> bool:
-        """Bounded return to yard (supports night courtyard skin + page_shirin/page_guild)."""
+        """Bounded return to yard (supports night courtyard skin + battle-prepare + page_shirin/page_guild)."""
         deadline = time.monotonic() + max(10.0, float(timeout))
+        clicked_dokan_quit = False
         while time.monotonic() < deadline:
             self.screenshot()
             if self.appear(self.I_CHECK_MAIN) or self.match_page_once(page_main):
@@ -1402,15 +1438,37 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                         return True
                 except Exception as exc:
                     logger.warning(f'[WelfareDokan] goto_page(page_main) 异常，退回逐步返回: {exc}')
+            # If we timed out mid-battle / battle-prepare, exit battle cleanly first so
+            # we never spam I_RYOU_DOKAN_DOKAN_QUIT on the battle back arrow!
+            if (
+                self.appear(self.I_RYOU_DOKAN_IN_FIELD)
+                or self.appear(self.I_PREPARE_HIGHLIGHT)
+                or self.appear(self.I_RYOU_DOKAN_FIGHTING, threshold=0.75)
+            ):
+                self._quit_battle_safe(timeout=min(20.0, max(8.0, deadline - time.monotonic())))
+                clicked_dokan_quit = False
+                continue
             if self.ui_reward_appear_click():
                 sleep(0.5)
                 continue
             if self.appear(self.I_RYOU_DOKAN_EXIT_ENSURE):
                 self.click(self.I_RYOU_DOKAN_EXIT_ENSURE, interval=1.8)
+                clicked_dokan_quit = False
                 continue
             if self.appear(self.I_RYOU_DOKAN_QUIT_BATTLE_ENSURE):
                 self.click(self.I_RYOU_DOKAN_QUIT_BATTLE_ENSURE, interval=1.8)
+                clicked_dokan_quit = False
                 continue
+            if clicked_dokan_quit:
+                center_toks = self._ocr_region_tokens(
+                    roi=(260, 180, 1020, 560), min_score=0.50, offset_global=True
+                )
+                if any('退出' in t.text for t in center_toks) and self._click_ocr_keyword(
+                    ('确定', '确认'), roi=(480, 340, 960, 560), control_name='道馆_确认退出回庭院'
+                ):
+                    clicked_dokan_quit = False
+                    sleep(0.8)
+                    continue
             if self.appear(self.I_RYOU_DOKAN_TOPPA_RANK):
                 self.click(self.C_DOKAN_TOPPA_RANK_CLOSE_AREA, interval=1.5)
                 continue
@@ -1419,6 +1477,8 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                 continue
             if self.appear(self.I_RYOU_DOKAN_DOKAN_QUIT):
                 self.click(self.I_RYOU_DOKAN_DOKAN_QUIT, interval=2.2)
+                clicked_dokan_quit = True
+                sleep(0.6)
                 continue
             if self.appear(self.I_UI_BACK_YELLOW):
                 self.click(self.I_UI_BACK_YELLOW, interval=2.2)
@@ -1735,8 +1795,9 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
         round_num: int,
         stage: str,
         recorder: dict | None = None,
+        overwrite: bool = False,
     ) -> None:
-        """Save current RGB frame for Dokan settlement/reward review (once per round+stage).
+        """Save current RGB frame for Dokan settlement/reward review (once per round+stage unless overwrite=True).
 
         Writes BOTH:
         1. Timestamped archive JPEG under ``config/rotation/dokan_records/`` (auto-pruned).
@@ -1761,7 +1822,7 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
         stage_key = _STAGE_MAP.get(raw_stage, 'Rank' if raw_stage.startswith('rank') else 'Reward')
         if recorder is not None:
             captured = recorder.setdefault('captured_stages', set())
-            if stage_key in captured:
+            if not overwrite and stage_key in captured:
                 return
             captured.add(stage_key)
 
@@ -2417,6 +2478,25 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
             sleep(0.4)
         return False
 
+    def _click_rule_image_bullseye(
+        self,
+        target: RuleImage,
+        *,
+        control_name: str,
+        jitter: int = 4,
+    ) -> tuple[int, int]:
+        """Click the exact center (+/- jitter px) of a matched RuleImage.
+
+        Required for 45-degree rotated diamond buttons (e.g. 再战道馆 / 保留赏金)
+        whose rectangular roi_front corners fall outside the clickable diamond hitbox.
+        """
+        cx, cy = target.front_center()
+        dx = random.randint(-jitter, jitter) if jitter > 0 else 0
+        dy = random.randint(-jitter, jitter) if jitter > 0 else 0
+        px, py = int(cx + dx), int(cy + dy)
+        self.device.click(x=px, y=py, control_name=control_name)
+        return px, py
+
     def _abandon_and_vote_safe(
         self,
         *,
@@ -2427,9 +2507,10 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
     ) -> str:
         """Abandon dokan at master phase and vote 再战道馆 (R1) or 保留赏金 (R2).
 
-        Uses single bounded clicks (never unbounded ui_click_until_disappear) and
-        respects 「已投票」 countdowns so multi-member votes never trigger click-limit errors.
-        Captures Rank & Reward settlement screenshots right before dismissing them.
+        Uses bullseye clicks on rotated diamond vote buttons, verifies vote tally
+        progression (e.g. ``再战0 -> 再战1``) before stopping retries, and NEVER
+        exits early on bottom-bar ``今日可挑战机会：1次`` while the right-side vote
+        box is still active.
         Returns one of: ``'returned_map'``, ``'finished'``, ``'won'``, ``'no_permission'``, ``'timeout'``.
         """
         vote_label = '再战道馆' if want_second_round else '保留赏金'
@@ -2444,6 +2525,11 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
         last_vote_click = 0.0
         last_finished_ocr = 0.0
         last_vote_ocr_sig = ''
+        baseline_target_votes: int | None = None
+        post_vote_clicks = 0
+        abandon_vote_clicks = 0
+        logged_vote_confirmed = False
+        logged_vote_cap = False
 
         while time.monotonic() < deadline:
             self.screenshot()
@@ -2479,16 +2565,209 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                 logger.info('[WelfareDokan] 已返回道馆地图界面')
                 return 'returned_map'
 
-            if (
+            # Confirm modal popups FIRST (in case a confirm modal overlays an active right-side vote box)
+            if self.appear(self.I_DOKAN_ABANDONED_TOPPA_ENSURE) or self.appear(self.I_RYOU_DOKAN_EXIT_ENSURE):
+                btn = (
+                    self.I_DOKAN_ABANDONED_TOPPA_ENSURE
+                    if self.appear(self.I_DOKAN_ABANDONED_TOPPA_ENSURE)
+                    else self.I_RYOU_DOKAN_EXIT_ENSURE
+                )
+                self.click(btn, interval=1.2)
+                sleep(1.0)
+                continue
+
+            # CRITICAL: Inspect right-side vote box BEFORE checking I_RYOU_DOKAN_TODAY_ATTACK_COUNT!
+            # Bottom-bar 「今日可挑战机会：1次」 appears immediately after abandon while the 60s
+            # post-abandon vote box (保留0 / 再战0) is STILL active on the right.
+            vote_tokens = self._ocr_region_tokens(roi=(920, 140, 1280, 420), min_score=0.50, offset_global=True)
+            vote_sig = '|'.join(t.text for t in vote_tokens)
+            if vote_sig and vote_sig != last_vote_ocr_sig:
+                last_vote_ocr_sig = vote_sig
+                logger.info(f'[WelfareDokan] 投票区 OCR: {vote_sig}')
+
+            has_battle_again = self.appear(self.I_RYOU_DOKAN_FAILED_VOTE_BATTLE_AGAIN)
+            has_keep_bounty = self.appear(self.I_RYOU_DOKAN_FAILED_VOTE_KEEP_BOUNTY)
+            has_abandon_vote_btn = self.appear(self.I_RYOU_DOKAN_ABANDONED_TOPPA_ABANDONED)
+            has_continue_vote_btn = self.appear(self.I_RYOU_DOKAN_ABANDONED_TOPPA_CONTINUE)
+            keep_votes, again_votes = parse_dokan_vote_tallies(vote_tokens)
+            ocr_again_pt = find_vote_button_ocr_center(vote_tokens, button='battle_again')
+            ocr_keep_pt = find_vote_button_ocr_center(vote_tokens, button='keep_bounty')
+            ocr_abandon_pt = find_vote_button_ocr_center(vote_tokens, button='abandon')
+            vote_box_active = bool(
+                has_battle_again
+                or has_keep_bounty
+                or has_abandon_vote_btn
+                or has_continue_vote_btn
+                or is_dokan_vote_box_active(vote_tokens)
+            )
+
+            # Step E: Post-abandon vote (再战道馆 vs 保留赏金)
+            is_post_abandon_vote = bool(
+                has_battle_again
+                or has_keep_bounty
+                or ocr_again_pt is not None
+                or ocr_keep_pt is not None
+                or keep_votes is not None
+                or again_votes is not None
+            )
+            if is_post_abandon_vote:
+                if post_vote_clicks == 0 and baseline_target_votes is None:
+                    baseline_target_votes = again_votes if want_second_round else keep_votes
+
+                vote_confirmed_now = (
+                    has_my_vote_registered(
+                        vote_tokens,
+                        want_second_round=want_second_round,
+                        baseline_target_votes=baseline_target_votes,
+                    )
+                    if post_vote_clicks > 0
+                    else is_vote_already_cast_text(vote_tokens)
+                )
+                if vote_confirmed_now:
+                    if not logged_vote_confirmed:
+                        logged_vote_confirmed = True
+                        voted_post_abandon = True
+                        logger.info(
+                            f'[WelfareDokan] 已确认投票生效（{vote_label}，保留={keep_votes}，'
+                            f'再战={again_votes}），等待投票倒计时结束'
+                        )
+                        self._capture_dokan_settlement_shot(
+                            round_num=round_num, stage='VoteAfter', recorder=recorder, overwrite=True
+                        )
+                    sleep(1.5)
+                    continue
+
+                # If a previous vote click opened a center confirmation dialog, confirm it first
+                if post_vote_clicks > 0:
+                    center_toks = self._ocr_region_tokens(
+                        roi=(260, 140, 1040, 560), min_score=0.50, offset_global=True
+                    )
+                    if any(k in t.text for t in center_toks for k in ('再战', '保留', '赏金', '放弃')) and self._click_ocr_keyword(
+                        ('确定', '确认'), roi=(480, 340, 960, 560), control_name='道馆_确认投票弹窗'
+                    ):
+                        sleep(1.0)
+                        continue
+
+                max_post_clicks = 6 if (baseline_target_votes in (None, 0)) else 2
+                if post_vote_clicks < max_post_clicks and (time.monotonic() - last_vote_click) >= 1.8:
+                    self._capture_dokan_settlement_shot(round_num=round_num, stage='VoteBefore', recorder=recorder)
+                    last_vote_click = time.monotonic()
+                    self.device.click_record_clear()
+                    clicked_pt: tuple[int, int] | None = None
+                    chosen_label = vote_label
+                    if want_second_round:
+                        if has_battle_again:
+                            clicked_pt = self._click_rule_image_bullseye(
+                                self.I_RYOU_DOKAN_FAILED_VOTE_BATTLE_AGAIN, control_name='道馆_再战道馆'
+                            )
+                        elif ocr_again_pt is not None:
+                            clicked_pt = ocr_again_pt
+                            self.device.click(x=clicked_pt[0], y=clicked_pt[1], control_name='道馆_OCR再战道馆')
+                        elif has_keep_bounty:
+                            chosen_label = '保留赏金(仅见保留按钮)'
+                            clicked_pt = self._click_rule_image_bullseye(
+                                self.I_RYOU_DOKAN_FAILED_VOTE_KEEP_BOUNTY, control_name='道馆_保留赏金'
+                            )
+                        elif ocr_keep_pt is not None:
+                            chosen_label = '保留赏金(OCR兜底)'
+                            clicked_pt = ocr_keep_pt
+                            self.device.click(x=clicked_pt[0], y=clicked_pt[1], control_name='道馆_OCR保留赏金')
+                    else:
+                        if has_keep_bounty:
+                            clicked_pt = self._click_rule_image_bullseye(
+                                self.I_RYOU_DOKAN_FAILED_VOTE_KEEP_BOUNTY, control_name='道馆_保留赏金'
+                            )
+                        elif ocr_keep_pt is not None:
+                            clicked_pt = ocr_keep_pt
+                            self.device.click(x=clicked_pt[0], y=clicked_pt[1], control_name='道馆_OCR保留赏金')
+                    if clicked_pt is not None:
+                        post_vote_clicks += 1
+                        voted_post_abandon = True
+                        logger.info(
+                            f'[WelfareDokan] 投票选择：{chosen_label}（第 {post_vote_clicks}/{max_post_clicks} 次，'
+                            f'靶心坐标={clicked_pt}，当前票数 保留={keep_votes}/再战={again_votes}）'
+                        )
+                        sleep(1.3)
+                        continue
+                elif post_vote_clicks >= max_post_clicks and not logged_vote_cap:
+                    logged_vote_cap = True
+                    self._capture_dokan_settlement_shot(round_num=round_num, stage='VoteAfter', recorder=recorder)
+                    logger.info(
+                        f'[WelfareDokan] 已完成 {post_vote_clicks} 次投票点击（保留={keep_votes}，'
+                        f'再战={again_votes}），原地等待投票倒计时结束'
+                    )
+                sleep(1.0)
+                continue
+
+            # Step D: Abandon vote (放弃突破 vs 继续突破)
+            if has_abandon_vote_btn or (ocr_abandon_pt is not None and not voted_post_abandon):
+                if abandon_vote_clicks < 5 and (time.monotonic() - last_vote_click) >= 1.8:
+                    last_vote_click = time.monotonic()
+                    self.device.click_record_clear()
+                    if has_abandon_vote_btn:
+                        pt = self._click_rule_image_bullseye(
+                            self.I_RYOU_DOKAN_ABANDONED_TOPPA_ABANDONED, control_name='道馆_投票放弃'
+                        )
+                    else:
+                        pt = ocr_abandon_pt
+                        self.device.click(x=pt[0], y=pt[1], control_name='道馆_OCR投票放弃')
+                    abandon_vote_clicks += 1
+                    voted_abandon = True
+                    logger.info(f'[WelfareDokan] 放弃投票选择：放弃突破（第 {abandon_vote_clicks} 次，坐标={pt}）')
+                sleep(1.0)
+                continue
+
+            # Vote box still visible (e.g. waiting after voting): stay put until countdown ends
+            if vote_box_active:
+                sleep(1.2)
+                continue
+
+            # Settled lobby checks — ONLY allowed when right-side vote box is completely closed!
+            settled_by_template = bool(
                 self.appear(self.I_RYOU_DOKAN_CENTER_TOP)
                 and (
                     self.appear(self.I_RYOU_DOKAN_TODAY_ATTACK_COUNT, threshold=0.78)
                     or self.appear(self.I_RYOU_DOKAN_REMAIN_ATTACK_COUNT_DONE, threshold=0.80)
                 )
+            )
+            settled_by_ocr = False
+            settled_won_text = False
+            settled_rem: int | None = None
+            if (
+                not settled_by_template
+                and self.appear(self.I_RYOU_DOKAN_CENTER_TOP)
+                and (time.monotonic() - last_finished_ocr) >= 3.0
             ):
-                # Brief grace check in case post-bounty Daruma / reward modal finishes animating 1s after lobby
+                last_finished_ocr = time.monotonic()
+                img = getattr(self.device, 'image', None)
+                img_h = int(img.shape[0]) if img is not None and hasattr(img, 'shape') else 720
+                bottom_toks = self._ocr_region_tokens(
+                    roi=(240, max(0, img_h - 140), 1060, img_h), min_score=0.50, offset_global=True
+                )
+                settled_rem = parse_remain_attack_count(bottom_toks, img_height=img_h)
+                if settled_rem is not None:
+                    settled_by_ocr = True
+                    settled_won_text = any(
+                        k in t.text for t in bottom_toks for k in ('已挑战成功', '已成功突破', '今日已突破')
+                    )
+
+            if settled_by_template or settled_by_ocr:
+                # 2-frame clean confirmation: guard against 1-frame flicker during active vote
+                # AND give post-bounty Daruma / reward modal 1.2s to finish animating!
                 sleep(1.2)
                 self.screenshot()
+                recheck_vote_toks = self._ocr_region_tokens(
+                    roi=(920, 140, 1280, 420), min_score=0.50, offset_global=True
+                )
+                if (
+                    self.appear(self.I_RYOU_DOKAN_FAILED_VOTE_BATTLE_AGAIN)
+                    or self.appear(self.I_RYOU_DOKAN_FAILED_VOTE_KEEP_BOUNTY)
+                    or self.appear(self.I_RYOU_DOKAN_ABANDONED_TOPPA_ABANDONED)
+                    or self.appear(self.I_RYOU_DOKAN_ABANDONED_TOPPA_CONTINUE)
+                    or is_dokan_vote_box_active(recheck_vote_toks)
+                ):
+                    logger.info('[WelfareDokan] 二次复核发现投票区仍在倒计时，继续等待结算')
+                    continue
                 if self._capture_opened_daruma_if_visible(round_num=round_num, recorder=recorder, check_ocr=True):
                     pass
                 elif self.appear(GeneralBattle.I_REWARD_GOLD) or self.appear(self.I_RYOU_DOKAN_SPOILS_OF_DOKAN):
@@ -2499,124 +2778,15 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                     self._capture_opened_daruma_if_visible(round_num=round_num, recorder=recorder, check_ocr=True)
                 elif recorder is not None and not recorder.get('shots'):
                     self._capture_dokan_settlement_shot(round_num=round_num, stage='Reward', recorder=recorder)
-                logger.info('[WelfareDokan] 本场道馆已结算完成')
-                return 'won' if saw_victory else 'finished'
-
-            # Periodic bottom-bar OCR check so victory/settlement never stalls if template misses
-            if self.appear(self.I_RYOU_DOKAN_CENTER_TOP) and (time.monotonic() - last_finished_ocr) >= 3.0:
-                last_finished_ocr = time.monotonic()
-                img = getattr(self.device, 'image', None)
-                img_h = int(img.shape[0]) if img is not None and hasattr(img, 'shape') else 720
-                bottom_toks = self._ocr_region_tokens(
-                    roi=(240, max(0, img_h - 140), 1060, img_h), min_score=0.50, offset_global=True
-                )
-                rem = parse_remain_attack_count(bottom_toks, img_height=img_h)
-                if rem is not None:
-                    logger.info(f'[WelfareDokan] 底部栏确认本场结算（剩余机会={rem}）')
-                    won_text = any(k in t.text for t in bottom_toks for k in ('已挑战成功', '已成功突破', '今日已突破'))
-                    return 'won' if (saw_victory or won_text) else 'finished'
-
-            # Inspect right-side vote box: log tokens & check live buttons BEFORE already-voted text!
-            vote_tokens = self._ocr_region_tokens(roi=(920, 140, 1280, 420), min_score=0.50, offset_global=True)
-            vote_sig = '|'.join(t.text for t in vote_tokens)
-            if vote_sig and vote_sig != last_vote_ocr_sig:
-                last_vote_ocr_sig = vote_sig
-                logger.info(f'[WelfareDokan] 投票区 OCR: {vote_sig}')
-
-            has_battle_again = self.appear(self.I_RYOU_DOKAN_FAILED_VOTE_BATTLE_AGAIN)
-            has_keep_bounty = self.appear(self.I_RYOU_DOKAN_FAILED_VOTE_KEEP_BOUNTY)
-            has_abandon_vote_btn = self.appear(self.I_RYOU_DOKAN_ABANDONED_TOPPA_ABANDONED)
-
-            # Only treat as already-cast when NO clickable vote button remains visible
-            if (
-                not has_battle_again
-                and not has_keep_bounty
-                and not has_abandon_vote_btn
-                and is_vote_already_cast_text(vote_tokens)
-            ):
-                sleep(1.2)
-                continue
-
-            # Step E: Post-abandon vote (再战道馆 vs 保留赏金) — retry every 1.4s until button disappears
-            if has_battle_again or has_keep_bounty:
-                if time.monotonic() - last_vote_click >= 1.4:
-                    self._capture_dokan_settlement_shot(round_num=round_num, stage='VoteBefore', recorder=recorder)
-                    last_vote_click = time.monotonic()
-                    self.device.click_record_clear()
-                    if want_second_round and has_battle_again:
-                        logger.info('[WelfareDokan] 投票选择：再战道馆')
-                        self.click(self.I_RYOU_DOKAN_FAILED_VOTE_BATTLE_AGAIN, interval=0.8)
-                        voted_post_abandon = True
-                    elif has_keep_bounty:
-                        logger.info('[WelfareDokan] 投票选择：保留赏金')
-                        self.click(self.I_RYOU_DOKAN_FAILED_VOTE_KEEP_BOUNTY, interval=0.8)
-                        voted_post_abandon = True
-                    sleep(1.3)
-                    self.screenshot()
+                if voted_post_abandon:
                     self._capture_dokan_settlement_shot(round_num=round_num, stage='VoteAfter', recorder=recorder)
-                    continue
-                sleep(0.5)
-                continue
+                if settled_by_ocr:
+                    logger.info(f'[WelfareDokan] 底部栏确认本场结算（剩余机会={settled_rem}）')
+                else:
+                    logger.info('[WelfareDokan] 本场道馆已结算完成')
+                return 'won' if (saw_victory or settled_won_text) else 'finished'
 
-            # Step D: Abandon vote (放弃突破 vs 继续突破)
-            if has_abandon_vote_btn:
-                if time.monotonic() - last_vote_click >= 1.4:
-                    last_vote_click = time.monotonic()
-                    self.device.click_record_clear()
-                    logger.info('[WelfareDokan] 放弃投票选择：放弃突破')
-                    self.click(self.I_RYOU_DOKAN_ABANDONED_TOPPA_ABANDONED, interval=0.8)
-                    voted_abandon = True
-                sleep(1.0)
-                continue
-
-            # OCR fallback for right-side vote buttons
-            if vote_tokens and time.monotonic() - last_vote_click >= 1.4:
-                clicked_ocr_vote = False
-                if want_second_round:
-                    for tok in vote_tokens:
-                        if '再战' in tok.text:
-                            self._capture_dokan_settlement_shot(round_num=round_num, stage='VoteBefore', recorder=recorder)
-                            logger.info('[WelfareDokan] OCR 投票选择：再战道馆')
-                            self.device.click(x=int(round(tok.cx)), y=int(round(tok.cy)), control_name='道馆_再战道馆')
-                            voted_post_abandon = True
-                            clicked_ocr_vote = True
-                            break
-                if not clicked_ocr_vote:
-                    for tok in vote_tokens:
-                        if '保留' in tok.text or '赏金' in tok.text:
-                            self._capture_dokan_settlement_shot(round_num=round_num, stage='VoteBefore', recorder=recorder)
-                            logger.info('[WelfareDokan] OCR 投票选择：保留赏金')
-                            self.device.click(x=int(round(tok.cx)), y=int(round(tok.cy)), control_name='道馆_保留赏金')
-                            voted_post_abandon = True
-                            clicked_ocr_vote = True
-                            break
-                if not clicked_ocr_vote and not voted_post_abandon:
-                    for tok in vote_tokens:
-                        if '放弃' in tok.text and '继续' not in tok.text:
-                            logger.info('[WelfareDokan] OCR 放弃投票选择：放弃突破')
-                            self.device.click(x=int(round(tok.cx)), y=int(round(tok.cy)), control_name='道馆_投票放弃')
-                            voted_abandon = True
-                            clicked_ocr_vote = True
-                            break
-                if clicked_ocr_vote:
-                    last_vote_click = time.monotonic()
-                    self.device.click_record_clear()
-                    sleep(1.3)
-                    self.screenshot()
-                    if voted_post_abandon:
-                        self._capture_dokan_settlement_shot(round_num=round_num, stage='VoteAfter', recorder=recorder)
-                    continue
-
-            # Step B: Confirm abandon popup (template + 2026 yellow confirm + OCR fallback)
-            if self.appear(self.I_DOKAN_ABANDONED_TOPPA_ENSURE) or self.appear(self.I_RYOU_DOKAN_EXIT_ENSURE):
-                btn = (
-                    self.I_DOKAN_ABANDONED_TOPPA_ENSURE
-                    if self.appear(self.I_DOKAN_ABANDONED_TOPPA_ENSURE)
-                    else self.I_RYOU_DOKAN_EXIT_ENSURE
-                )
-                self.click(btn, interval=1.2)
-                sleep(1.0)
-                continue
+            # Step B: Confirm abandon popup / check blocking notices via OCR
             center_tokens = self._ocr_region_tokens(
                 roi=(260, 140, 1040, 560), min_score=0.50, offset_global=True
             )
@@ -3073,13 +3243,20 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                 continue
 
             # Already inside an active dokan (e.g. recovered mid-round or opened by officer)
+            saved_remain = (
+                int(getattr(cfg.attack_count_config, 'remain_attack_count', 2))
+                if str(getattr(cfg.attack_count_config, 'attack_date', '')) == today_str
+                else None
+            )
+            # Opening Round 1 decremented remain 2 -> 1; opening Round 2 decremented 1 -> 0.
+            inferred_remain_before = (saved_remain + 1) if saved_remain is not None else None
             want_second = should_vote_battle_again(
-                remain_before_round=None,
+                remain_before_round=inferred_remain_before,
                 rounds_completed_before=rounds_completed,
                 daily_max_rounds=daily_max_rounds,
             )
             opened_guilds.append('进行中道馆')
-            round_num = rounds_completed + 1
+            round_num = 2 if (saved_remain == 0 or rounds_completed >= 1) else 1
             recorder = {'captured_stages': set(), 'shots': [], 'ocr_extracts': {}}
             round_outcome = self._run_welfare_dokan_round(
                 want_second_round=want_second,
