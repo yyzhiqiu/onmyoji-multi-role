@@ -121,6 +121,55 @@ class TestExpansionDownloadNotice(unittest.TestCase):
         self.assertTrue(handled)
         self.assertEqual(taps, [(640, 424)])
 
+    def test_login_notices_dismisses_courtyard_buff_panel_via_ocr(self):
+        self.words = [
+            _Word("觉醒副本掉落额外的觉醒材料", 580, 155),
+            _Word("八岐大蛇掉落额外的御魂材料", 580, 225),
+            _Word("战斗胜利获得的经验增加100%", 580, 295),
+            _Word("祈愿获得额外20%勋章", 580, 445),
+        ]
+        notices = self.ln_mod.LoginNotices()
+        taps = []
+        handled = notices.handle(_FakeImg(), lambda x, y: taps.append((x, y)))
+        self.assertTrue(handled)
+        self.assertEqual(taps, [(140, 260)])
+
+    def test_general_buff_close_buff_clicks_outside_and_never_toggles_icon(self):
+        # Load GeneralBuff with minimal stubs and verify idempotent outside tap + 2 clean frames
+        stub_mod = lambda name, **attrs: sys.modules.__setitem__(
+            name, type(sys.modules["module"])(name)
+        ) or [setattr(sys.modules[name], k, v) for k, v in attrs.items()]
+        for pkg in ("tasks", "tasks.Component", "tasks.Component.GeneralBuff"):
+            stub_mod(pkg, __path__=[])
+        stub_mod("module.atom", __path__=[])
+        stub_mod("module.atom.ocr", RuleOcr=object)
+        stub_mod("module.atom.image", RuleImage=object)
+        stub_mod("tasks.base_task", BaseTask=type("BaseTask", (), {}))
+        stub_mod(
+            "tasks.Component.GeneralBuff.assets",
+            GeneralBuffAssets=type("GBA", (), {"I_CLOUD": "CLOUD", "I_BUFF_1": "BUFF_TOGGLE"}),
+        )
+        gb_mod = _load_module(
+            "tasks.Component.GeneralBuff.general_buff",
+            os.path.join(SRC, "tasks", "Component", "GeneralBuff", "general_buff.py"),
+        )
+        gb = object.__new__(gb_mod.GeneralBuff)
+        gb.I_CLOUD = "CLOUD"
+        gb.I_BUFF_1 = "BUFF_TOGGLE"
+        cloud_states = iter([True, False, False])
+        taps = []
+        gb.device = types.SimpleNamespace(click=lambda **kw: taps.append((kw.get("x"), kw.get("y"))))
+        gb.screenshot = lambda: None
+        gb.appear = lambda target: next(cloud_states, False) if target == "CLOUD" else False
+        gb.appear_then_click = lambda *a, **k: self.fail("close_buff must not toggle I_BUFF_1")
+        orig_sleep = gb_mod.time.sleep
+        gb_mod.time.sleep = lambda *a: None
+        try:
+            gb.close_buff()
+        finally:
+            gb_mod.time.sleep = orig_sleep
+        self.assertEqual(taps, [(140, 260)])
+
 
 class TestDailyCheckinExpansionPopup(unittest.TestCase):
     def setUp(self):

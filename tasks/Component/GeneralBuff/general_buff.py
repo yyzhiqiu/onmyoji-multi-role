@@ -38,16 +38,31 @@ class GeneralBuff(BaseTask, GeneralBuffAssets):
 
     def close_buff(self):
         """
-        关闭buff的总界面, 但是要确保buff界面已经打开了
+        关闭buff的总界面：点击面板外左侧空白区域 (140, 260)（幂等操作，绝不会因慢帧
+        二次点到左上角「加成」开关按钮而把面板重新弹开），并连续确认两帧已关闭。
         :return:
         """
         logger.info('Close buff')
-        while 1:
+        deadline = time.monotonic() + 15.0
+        clean_frames = 0
+        last_click = 0.0
+        while time.monotonic() < deadline:
             self.screenshot()
             if not self.appear(self.I_CLOUD):
-                break
-            if self.appear_then_click(self.I_BUFF_1, interval=2):
+                clean_frames += 1
+                if clean_frames >= 2:
+                    return
+                time.sleep(0.4)
                 continue
+            clean_frames = 0
+            now = time.monotonic()
+            if now - last_click >= 2.0:
+                last_click = now
+                self.device.click(x=140, y=260, control_name='关闭加成面板空白处')
+                time.sleep(0.6)
+            else:
+                time.sleep(0.3)
+        logger.warning('Close buff timed out after 15s')
 
     def get_area(self, buff: RuleOcr) -> tuple:
         """

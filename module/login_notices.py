@@ -81,6 +81,11 @@ def _notice(im):
     actions_menu = _courtyard_actions_menu(im)
     if actions_menu is not None:
         return actions_menu
+    # 庭院「加成」开关面板（觉醒/御魂/经验/金币加成弹窗）遮挡庭院中心导致切号与空闲退出
+    # 识别不到 page_main；点击左侧面板外空白天空 (140, 260) 即可一次安全收起。
+    buff_panel = _courtyard_buff_panel(im)
+    if buff_panel is not None:
+        return buff_panel
     left = im[580:638, 369:577]
     right = im[580:638, 704:912]
     # 先核对左右按钮的颜色，再识别标题和关闭推荐的文字，不能误点右侧「确认」。
@@ -120,6 +125,29 @@ def _courtyard_actions_menu(im):
         view = SimpleNamespace(device=SimpleNamespace(image=rgb))
         if courtyard_actions(view):
             return '庭院人物操作菜单（点空白处收起）', (250, 200)
+    except Exception:
+        return None
+    return None
+
+
+def _courtyard_buff_panel(im):
+    """庭院「加成」面板（觉醒/御魂/金币/经验开关弹层）：同时匹配底部云纹与任一加成项图标，
+    点击面板外左侧空白天空 (140, 260) 即可幂等收起，避免遮挡 page_main 导致交接卡死。"""
+    try:
+        from tasks.Component.GeneralBuff.assets import GeneralBuffAssets as gba
+        rgb = np.ascontiguousarray(im[:, :, ::-1])
+        if not gba.I_CLOUD.match(rgb):
+            return None
+        for icon in (
+            gba.I_AWAKE,
+            gba.I_SOUL,
+            gba.I_GOLD_50,
+            gba.I_GOLD_100,
+            gba.I_EXP_50,
+            gba.I_EXP_100,
+        ):
+            if icon.match(rgb):
+                return '庭院加成面板（点空白处收起）', (140, 260)
     except Exception:
         return None
     return None
@@ -222,6 +250,23 @@ class LoginNotices:
             self.next_ocr_scan = time.monotonic() + 5
             return kept
         return self._scan_words(image)
+
+    def _buff_panel_ocr(self, image):
+        """庭院「加成」面板 OCR 兜底：若皮肤/滚动导致模板未命中，识别至少 2 条加成说明后点空白处收起。"""
+        kept = self._get_ocr_words_for_detector(image)
+        if kept is None:
+            return None
+        text = ''.join(w.ocr_text.replace(' ', '') for w in kept)
+        markers = (
+            '觉醒副本掉落',
+            '八岐大蛇掉落',
+            '战斗胜利获得的经验增加',
+            '战斗胜利获得的金币增加',
+            '祈愿获得额外',
+        )
+        if sum(1 for m in markers if m in text) >= 2:
+            return '庭院加成面板（点空白处收起）', (140, 260)
+        return None
 
     def _fortune_slip(self, image):
         """运签面板（每日一签）：出现时点面板外空白处关掉。
@@ -378,6 +423,7 @@ class LoginNotices:
                         self._unfinished_battle,
                         self._auto_bonus_off,
                         self._server_busy,
+                        self._buff_panel_ocr,
                         self._fortune_slip,
                     ):
                         notice = detector(image)
