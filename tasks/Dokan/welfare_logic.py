@@ -643,6 +643,54 @@ def compute_welfare_patrol_next_run(
     return tomorrow_start, True, "window_ended_next_patrol"
 
 
+def compute_welfare_wave_wait(
+    now_dt: datetime,
+    *,
+    refresh_start_hm: tuple[int, int] = (20, 30),
+    end_hm: tuple[int, int] = (21, 20),
+    wave_pause_min: int = 2,
+    round2_grace_min: int = 0,
+    cooldown_seconds: int | None = None,
+    after_wave: bool = False,
+) -> tuple[datetime | None, str]:
+    """Compute in-place wait target on the Dokan map for pre-stage or between-wave pauses.
+
+    Returns ``(wait_until_dt, action)`` where ``action`` is one of:
+    - ``'prestage_wait'``: before ``refresh_start_hm`` (e.g. 20:25..20:30) — stay on map
+      until ``refresh_start_hm`` sharp without spending medals, then start refreshing.
+    - ``'wave_now'``: ready to scan/refresh immediately.
+    - ``'wave_pause'``: after an unsuccessful wave — stay on map for ``max(wave_pause_min*60, cd+15)``
+      and run the next 3-refresh wave if still before ``effective_end``.
+    - ``'stop_window_ended'``: past ``effective_end`` (or next wave would land at/after ``effective_end``).
+    """
+    today_refresh = now_dt.replace(
+        hour=refresh_start_hm[0], minute=refresh_start_hm[1], second=0, microsecond=0
+    )
+    today_end = now_dt.replace(hour=end_hm[0], minute=end_hm[1], second=0, microsecond=0)
+    if today_end <= today_refresh:
+        today_end = today_refresh + timedelta(minutes=30)
+    grace = max(0, int(round2_grace_min or 0))
+    effective_end = today_end + timedelta(minutes=grace)
+
+    if now_dt >= effective_end:
+        return None, "stop_window_ended"
+
+    if not after_wave:
+        if now_dt < today_refresh:
+            return today_refresh, "prestage_wait"
+        return None, "wave_now"
+
+    step_sec = max(1, int(wave_pause_min or 2)) * 60
+    if cooldown_seconds is not None and int(cooldown_seconds) > 0:
+        step_sec = max(step_sec, min(3600, int(cooldown_seconds) + 15))
+    candidate = (now_dt + timedelta(seconds=step_sec)).replace(microsecond=0)
+    if candidate < today_refresh:
+        candidate = today_refresh
+    if candidate < effective_end:
+        return candidate, "wave_pause"
+    return None, "stop_window_ended"
+
+
 def should_vote_battle_again(
     *,
     remain_before_round: int | None,

@@ -36,6 +36,7 @@ from tasks.Dokan.welfare_logic import (
     build_dokan_record_entry,
     classify_dokan_notice,
     compute_welfare_patrol_next_run,
+    compute_welfare_wave_wait,
     find_create_dokan_anchor,
     find_defense_people_anchor,
     find_vote_button_ocr_center,
@@ -1347,7 +1348,13 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
         except Exception as exc:
             logger.warning(f'[WelfareDokan] 保存排障快照失败: {exc}')
 
-    def _goto_dokan_scene_safe(self, timeout: float = 75.0) -> tuple[bool, DokanScene]:
+    def _goto_dokan_scene_safe(
+        self,
+        timeout: float = 75.0,
+        *,
+        round_num: int = 1,
+        recorder: dict | None = None,
+    ) -> tuple[bool, DokanScene]:
         """Bounded navigation from yard/anywhere into Dokan scene via battle-tested page_shirin."""
         self.device.screenshot_interval_set(0.35)
         deadline = time.monotonic() + max(15.0, float(timeout))
@@ -1356,18 +1363,22 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
         try:
             while time.monotonic() < deadline:
                 self.screenshot()
-                # Clear overnight settlement / bounty reward / dokan-info popups on entry
-                if self.ui_reward_appear_click():
-                    sleep(0.6)
+                # Capture opened Daruma / reward popup BEFORE dismissing so rewards are never lost
+                if self._capture_opened_daruma_if_visible(
+                    round_num=round_num, recorder=recorder, check_ocr=False
+                ):
                     continue
                 if self.appear(self.I_RYOU_DOKAN_DOKAN_INFO_CLOSE):
                     self.click(self.I_RYOU_DOKAN_DOKAN_INFO_CLOSE, interval=1.5)
                     sleep(0.6)
                     continue
-                if (
-                    self.appear(self.I_RYOU_DOKAN_TOPPA_RANK)
-                    or self.appear(self.I_RYOU_DOKAN_SPOILS_OF_DOKAN)
-                ):
+                if self.appear(self.I_RYOU_DOKAN_TOPPA_RANK):
+                    self._capture_dokan_settlement_shot(round_num=round_num, stage='Rank', recorder=recorder)
+                    self.click(self.C_DOKAN_TOPPA_RANK_CLOSE_AREA, interval=1.5)
+                    sleep(0.6)
+                    continue
+                if self.appear(self.I_RYOU_DOKAN_SPOILS_OF_DOKAN):
+                    self._capture_dokan_settlement_shot(round_num=round_num, stage='Reward', recorder=recorder)
                     self.click(self.C_DOKAN_TOPPA_RANK_CLOSE_AREA, interval=1.5)
                     sleep(0.6)
                     continue
@@ -1541,7 +1552,7 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
 
         self._dismiss_dokan_detail_popup(timeout=2.5)
         for direction in ('down', 'up'):
-            for _ in range(4):
+            for _ in range(8):
                 self._swipe_dokan_right_panel(direction=direction)
                 found, sig = _match_visible()
                 if found is not None:
@@ -1932,24 +1943,39 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
         *,
         round_num: int = 1,
         recorder: dict | None = None,
+        start_with_refresh: bool = False,
+        own_dokan_ready: bool = False,
     ) -> tuple[str, str]:
         """Scan ALL pages of the current list, compare every strict 「鑫」 guild,
         and challenge the one with the MOST defense members (falling back to #2/#3 if sniped).
 
-        Refreshes at most ``refresh_per_patrol`` times ONLY when a pass yields no
-        challengeable strict welfare guild. NEVER opens a random non-welfare guild.
+        When ``start_with_refresh=True`` (e.g. waking up at 20:30:00 sharp after pre-staging
+        or after a 2-minute between-wave pause), refreshes IMMEDIATELY first so zero seconds
+        are wasted scanning a stale pre-drop list, performing exactly ``refresh_per_patrol``
+        fresh refreshes in this wave. NEVER opens a random non-welfare guild.
         """
         badge_keyword = str(getattr(wcfg, 'badge_keyword', '鑫') or '鑫').strip() or '鑫'
         min_people = int(getattr(wcfg, 'min_people_num', 0) or 0)
-        max_refreshes = max(0, int(getattr(wcfg, 'refresh_per_patrol', 1) or 0))
+        max_refreshes = max(0, int(getattr(wcfg, 'refresh_per_patrol', 3) or 0))
         refreshes_done = 0
         total_candidates = 0
         total_xin_seen = 0
         last_reject = ''
-        own_dokan_checked = False
+        own_dokan_checked = bool(own_dokan_ready)
         own_dokan_retry_done = False
         short_cd_waited = False
         self._last_cooldown_seconds = None
+
+        if start_with_refresh and max_refreshes > 0:
+            refreshed, ref_cat = self._click_refresh_dokan_list()
+            if ref_cat == 'no_permission':
+                return 'fatal_today', '当前账号无刷新/开启道馆权限'
+            if ref_cat == 'insufficient_medals':
+                return 'no_medals', '寮勋章不足，停止刷新'
+            if refreshed:
+                refreshes_done = 1
+            elif ref_cat == 'cooldown':
+                return 'cooldown', '刷新冷却中'
 
         while True:
             seen_keys: set[tuple[str, int]] = set()
@@ -2259,9 +2285,11 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
             refreshed, ref_cat = self._click_refresh_dokan_list()
             if ref_cat == 'no_permission':
                 return 'fatal_today', '当前账号无刷新/开启道馆权限'
+            if ref_cat == 'insufficient_medals':
+                return 'no_medals', '寮勋章不足，停止刷新'
             if not refreshed:
-                if ref_cat == 'insufficient_medals':
-                    last_reject = (last_reject + '; ' if last_reject else '') + '寮勋章不足未刷新'
+                if ref_cat == 'cooldown':
+                    return 'cooldown', '刷新冷却中'
                 break
             refreshes_done += 1
 
@@ -2830,6 +2858,63 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
         logger.warning('[WelfareDokan] abandon_and_vote_safe reached timeout')
         return 'timeout'
 
+    def _wait_on_dokan_map_until(
+        self,
+        target_dt: datetime,
+        *,
+        label: str,
+        round_num: int = 1,
+        recorder: dict | None = None,
+    ) -> bool:
+        """Stay idle right on the Dokan map until ``target_dt`` (Shanghai clock) without spending medals.
+
+        Keeps the game session & OAS stuck watchdog healthy and wakes within <= 0.5s
+        of ``target_dt`` so 20:30:00 sharp refreshes fire on time.
+        """
+        last_probe = 0.0
+        while True:
+            now_sh = now_naive_shanghai()
+            remain_sec = (target_dt - now_sh).total_seconds()
+            if remain_sec <= 0.0:
+                break
+            self.device.stuck_record_clear()
+            self.device.click_record_clear()
+            if (time.monotonic() - last_probe) >= 10.0:
+                last_probe = time.monotonic()
+                self.screenshot()
+                if self._capture_opened_daruma_if_visible(
+                    round_num=round_num, recorder=recorder, check_ocr=False
+                ):
+                    continue
+                if self.appear(self.I_RYOU_DOKAN_DOKAN_INFO_CLOSE):
+                    self.click(self.I_RYOU_DOKAN_DOKAN_INFO_CLOSE, interval=1.5)
+                    sleep(0.5)
+                    continue
+                in_dokan, sc = self._detect_welfare_scene(allow_ocr=False)
+                if not in_dokan or sc != DokanScene.RYOU_DOKAN_SCENE_FINDING_DOKAN:
+                    in_dokan_ocr, sc_ocr = self._detect_welfare_scene(allow_ocr=True)
+                    if not in_dokan_ocr:
+                        logger.warning(f'[WelfareDokan] 原地等待「{label}」期间偏离道馆地图，尝试重新进图')
+                        ok_back, sc_back = self._goto_dokan_scene_safe(
+                            timeout=45.0, round_num=round_num, recorder=recorder
+                        )
+                        if not ok_back:
+                            return False
+                        if sc_back != DokanScene.RYOU_DOKAN_SCENE_FINDING_DOKAN:
+                            return True
+                    elif sc_ocr != DokanScene.RYOU_DOKAN_SCENE_FINDING_DOKAN:
+                        # An officer or teammate opened a dokan while we waited: return immediately!
+                        logger.info(f'[WelfareDokan] 等待「{label}」期间检测到道馆场景变化: {sc_ocr}')
+                        return True
+            tick = min(0.4, remain_sec) if remain_sec <= 3.0 else min(2.0, remain_sec - 2.0)
+            sleep(max(0.05, tick))
+
+        # Final readiness check right at wake-up
+        self.device.stuck_record_clear()
+        self.device.click_record_clear()
+        self.screenshot()
+        return True
+
     def _fight_welfare_members_loop(
         self,
         round_deadline: float,
@@ -2841,22 +2926,23 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
 
         NEVER clicks prepare or enters battle once ANY master phase indicator appears.
         Captures the opened Daruma 「获得奖励」 reward grid before dismissing it!
+        Uses <5ms template + HSV checks per frame and reserves heavy CPU OCR for
+        fresh battle entry, near-threshold master templates, and stalled unknown screens.
         """
         logger.info('[WelfareDokan] 进入成员连战循环（使用游戏锁定默认阵容，严格禁打馆主）')
-        last_ocr_check = 0.0
+        battles_in_streak = 0
+        last_seen_battle_ui = time.monotonic()
+        last_fallback_ocr = 0.0
         while time.monotonic() < round_deadline:
             self.screenshot()
             self.device.stuck_record_add('BATTLE_STATUS_S')
 
-            # Capture opened Daruma 「获得奖励」 screen BEFORE checking master/lobby exit!
-            do_ocr = (time.monotonic() - last_ocr_check) >= 2.0
-            if do_ocr:
-                last_ocr_check = time.monotonic()
-            if self._capture_opened_daruma_if_visible(round_num=round_num, recorder=recorder, check_ocr=do_ocr):
+            # Fast (<1ms) Daruma capture: I_UI_REWARD template + 0.4ms HSV tricolor basket check
+            if self._capture_opened_daruma_if_visible(round_num=round_num, recorder=recorder, check_ocr=False):
                 continue
 
-            # HARD LOCK #1: check master indicators BEFORE any battle click
-            if self._is_master_phase_visible(check_ocr=do_ocr):
+            # HARD LOCK #1: check ALL 4 master templates EVERY single frame (<2ms)
+            if self._is_master_phase_visible(check_ocr=False):
                 logger.info('[WelfareDokan] 战斗中检测到馆主阶段，立即退战绝不进攻馆主')
                 self._quit_battle_safe(timeout=25.0, round_num=round_num, recorder=recorder)
                 return 'master'
@@ -2881,6 +2967,7 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                 or self.appear(self.I_RYOU_DOKAN_BATTLE_OVER, threshold=0.65)
                 or self.appear(GeneralBattle.I_REWARD_GOLD)
             ):
+                last_seen_battle_ui = time.monotonic()
                 self._advance_victory_or_closed_daruma(
                     round_num=round_num,
                     recorder=recorder,
@@ -2892,46 +2979,70 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                 )
                 continue
 
-            # Ready for next member battle — double-check master via OCR before clicking!
-            if self.appear(self.I_RYOU_DOKAN_IN_FIELD) or self.appear(self.I_PREPARE_HIGHLIGHT):
-                if self._is_master_phase_visible(check_ocr=True):
-                    logger.info('[WelfareDokan] 准备界面检测到馆主，立即中止并退出')
-                    self._quit_battle_safe(timeout=25.0, round_num=round_num, recorder=recorder)
-                    return 'master'
-                self.device.click_record_clear()
-                if self.appear(self.I_RYOU_DOKAN_IN_FIELD):
-                    self.click(self.I_RYOU_DOKAN_IN_FIELD, interval=1.0)
-                elif self.appear(self.I_PREPARE_HIGHLIGHT):
-                    self.click(self.I_PREPARE_HIGHLIGHT, interval=1.0)
-                sleep(0.6)
+            # Active member combat: keep loop light (<5ms/frame) so CPU stays free and sweep runs fast
+            if self.appear(self.I_RYOU_DOKAN_FIGHTING, threshold=0.75):
+                last_seen_battle_ui = time.monotonic()
+                sleep(0.4)
                 continue
 
-            # OCR fallback for bottom-right 「准备」 button if template drifts
-            if do_ocr:
+            # Ready for next member battle — templates already checked above;
+            # run focused master-badge OCR on first lobby entry OR near-threshold master match!
+            has_in_field = self.appear(self.I_RYOU_DOKAN_IN_FIELD)
+            has_prepare = (not has_in_field) and self.appear(self.I_PREPARE_HIGHLIGHT)
+            if has_in_field or has_prepare:
+                last_seen_battle_ui = time.monotonic()
+                master_prepare_near = (
+                    getattr(self.I_RYOU_DOKAN_BATTLE_MASTER_FIRST, 'last_score', -1.0) >= 0.55
+                    or getattr(self.I_RYOU_DOKAN_BATTLE_MASTER_SECOND, 'last_score', -1.0) >= 0.55
+                )
+                if battles_in_streak == 0 or master_prepare_near:
+                    badge_toks = self._ocr_region_tokens(roi=(1040, 160, 1275, 275), min_score=0.55)
+                    if is_master_phase_text(badge_toks):
+                        logger.info('[WelfareDokan] 准备界面 OCR 检测到馆主，立即中止并退出')
+                        self._quit_battle_safe(timeout=25.0, round_num=round_num, recorder=recorder)
+                        return 'master'
+                self.device.click_record_clear()
+                if has_in_field:
+                    self.click(self.I_RYOU_DOKAN_IN_FIELD, interval=0.8)
+                else:
+                    self.click(self.I_PREPARE_HIGHLIGHT, interval=0.8)
+                battles_in_streak += 1
+                sleep(0.35)
+                continue
+
+            # Stalled/unrecognized screen fallback (>=6s without battle/prepare UI): run full OCR safety check
+            now_m = time.monotonic()
+            if (now_m - last_seen_battle_ui) >= 6.0 and (now_m - last_fallback_ocr) >= 4.0:
+                last_fallback_ocr = now_m
+                if self._capture_opened_daruma_if_visible(round_num=round_num, recorder=recorder, check_ocr=True):
+                    last_seen_battle_ui = time.monotonic()
+                    continue
+                if self._is_master_phase_visible(check_ocr=True):
+                    logger.info('[WelfareDokan] 兜底 OCR 检测到馆主阶段，立即退战绝不进攻馆主')
+                    self._quit_battle_safe(timeout=25.0, round_num=round_num, recorder=recorder)
+                    return 'master'
                 br_toks = self._ocr_region_tokens(roi=(1060, 500, 1280, 700), min_score=0.60, offset_global=True)
                 prep_tok = next((t for t in br_toks if '准备' in t.text), None)
                 if prep_tok is not None:
-                    if self._is_master_phase_visible(check_ocr=True):
-                        logger.info('[WelfareDokan] OCR准备界面检测到馆主，立即中止并退出')
-                        self._quit_battle_safe(timeout=25.0, round_num=round_num, recorder=recorder)
-                        return 'master'
+                    last_seen_battle_ui = time.monotonic()
                     self.device.click_record_clear()
                     self.device.click(
                         x=int(round(prep_tok.cx)),
                         y=int(round(prep_tok.cy)),
                         control_name='道馆_OCR点准备',
                     )
-                    sleep(0.6)
+                    battles_in_streak += 1
+                    sleep(0.4)
                     continue
 
-            sleep(0.45)
+            sleep(0.4)
         return 'timeout'
 
     def _run_welfare_dokan_round(
         self,
         *,
         want_second_round: bool,
-        timeout: float = 30 * 60,
+        timeout: float = 42 * 60,
         round_num: int = 1,
         recorder: dict | None = None,
     ) -> str:
@@ -3079,11 +3190,20 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
         return 'won' if saw_victory else 'timeout'
 
     def _run_welfare_dokan(self, cfg: Dokan) -> None:
-        """Main entry point for 鑫鑫子福利寮道馆 mode."""
+        """Main entry point for 鑫鑫子福利寮道馆 mode.
+
+        Default cadence:
+        - ``patrol_start_time`` (20:25): log in, enter Dokan map, auto-build own Dokan if needed,
+          and stage on map without spending medals.
+        - ``refresh_start_time`` (20:30): start Wave 1 on the dot (3 fresh refreshes).
+        - Between unsuccessful waves: pause ``patrol_interval_minutes`` (2 min) right on the map,
+          then run the next 3-refresh wave until both rounds complete or window ends.
+        """
         wcfg = cfg.welfare_dokan_config
-        start_hm = parse_hm(wcfg.patrol_start_time, (20, 20))
+        start_hm = parse_hm(wcfg.patrol_start_time, (20, 25))
+        refresh_hm = parse_hm(getattr(wcfg, 'refresh_start_time', None), (20, 30))
         end_hm = parse_hm(wcfg.patrol_end_time, (21, 20))
-        interval_min = max(1, int(wcfg.patrol_interval_minutes or 5))
+        interval_min = max(1, int(wcfg.patrol_interval_minutes or 2))
         daily_max_rounds = max(1, min(2, int(wcfg.daily_max_rounds or 2)))
         badge_kw = str(getattr(wcfg, 'badge_keyword', '鑫') or '鑫').strip() or '鑫'
 
@@ -3104,13 +3224,15 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
             start_hm=start_hm,
             end_hm=end_hm,
             interval_min=interval_min,
+            peak_start_hm=refresh_hm,
+            peak_interval_min=interval_min,
             round2_grace_min=entry_round2_grace,
         )
         if not in_window:
             self.set_next_run(task='Dokan', target=next_dt, server=False)
             if reason == 'before_window':
                 self.result_message = (
-                    f'未到 {start_hm[0]:02d}:{start_hm[1]:02d} 福利寮巡检时段，'
+                    f'未到 {start_hm[0]:02d}:{start_hm[1]:02d} 福利寮进场准备时间，'
                     f'已排至今日 {next_dt.strftime("%H:%M")}'
                 )
             else:
@@ -3121,12 +3243,18 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
             logger.info(self.result_message)
             raise TaskEnd('Dokan')
 
-        in_dokan, scene = self._goto_dokan_scene_safe(timeout=75.0)
+        entry_recorder = {'captured_stages': set(), 'shots': [], 'ocr_extracts': {}}
+        in_dokan, scene = self._goto_dokan_scene_safe(timeout=75.0, round_num=1, recorder=entry_recorder)
         if not in_dokan:
             self._goto_main_safe(timeout=35.0)
             now_fail = now_naive_shanghai()
             retry_dt, _, _ = compute_welfare_patrol_next_run(
-                now_fail, start_hm=start_hm, end_hm=end_hm, interval_min=interval_min
+                now_fail,
+                start_hm=start_hm,
+                end_hm=end_hm,
+                interval_min=interval_min,
+                peak_start_hm=refresh_hm,
+                peak_interval_min=interval_min,
             )
             self.set_next_run(task='Dokan', target=retry_dt, server=False)
             self.result_message = f'进入道馆界面超时，已排至 {retry_dt.strftime("%H:%M")} 再试'
@@ -3142,25 +3270,33 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
         last_patrol_note = ''
         last_known_remain: int | None = None
         last_cooldown_sec: int | None = None
+        own_dokan_ready = False
+        total_waves_run = 0
 
         while rounds_completed < daily_max_rounds:
             self.screenshot()
             in_dokan, scene = self._detect_welfare_scene(allow_ocr=True)
             if not in_dokan:
-                in_dokan, scene = self._goto_dokan_scene_safe(timeout=40.0)
+                in_dokan, scene = self._goto_dokan_scene_safe(
+                    timeout=40.0, round_num=rounds_completed + 1, recorder=entry_recorder
+                )
                 if not in_dokan:
                     break
 
             if scene == DokanScene.RYOU_DOKAN_SCENE_FINISHED:
                 remain = self._read_welfare_remain_attack_count()
                 if remain is not None:
+                    last_known_remain = remain
                     cfg.attack_count_config.set_attack_count(remain, self.config.save)
                 if remain == 0 or (remain is not None and remain <= max(0, 2 - daily_max_rounds)):
                     completed_today = True
                     break
-                # Still has attempts left after Round 1: exit finished lobby cleanly back to dokan map
-                exit_deadline = time.monotonic() + 15.0
+                # Still has attempts left after Round 1: exit finished lobby cleanly back to dokan map.
+                # After clicking confirm, wait up to 5s for the scene transition so we never double-click
+                # I_RYOU_DOKAN_DOKAN_QUIT and back all the way out to page_guild!
+                exit_deadline = time.monotonic() + 18.0
                 left_finished = False
+                confirmed_exit_at = 0.0
                 while time.monotonic() < exit_deadline:
                     self.screenshot()
                     _, sc_now = self._detect_welfare_scene(allow_ocr=False)
@@ -3169,16 +3305,21 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                         break
                     if self.appear(self.I_RYOU_DOKAN_EXIT_ENSURE):
                         self.click(self.I_RYOU_DOKAN_EXIT_ENSURE, interval=1.2)
-                        sleep(1.0)
+                        confirmed_exit_at = time.monotonic()
+                        sleep(1.5)
                         continue
                     if self._click_ocr_keyword(
                         ('确定', '确认'), roi=(480, 340, 960, 560), control_name='道馆_确认退回地图'
                     ):
-                        sleep(1.0)
+                        confirmed_exit_at = time.monotonic()
+                        sleep(1.5)
+                        continue
+                    if confirmed_exit_at > 0.0 and (time.monotonic() - confirmed_exit_at) < 5.0:
+                        sleep(0.8)
                         continue
                     if self.appear(self.I_RYOU_DOKAN_DOKAN_QUIT):
-                        self.click(self.I_RYOU_DOKAN_DOKAN_QUIT, interval=2.0)
-                        sleep(0.8)
+                        self.click(self.I_RYOU_DOKAN_DOKAN_QUIT, interval=2.2)
+                        sleep(0.9)
                         continue
                     sleep(0.6)
                 if left_finished:
@@ -3196,21 +3337,120 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
 
                 round_num = 2 if (remain == 1 or rounds_completed >= 1) else 1
                 recorder = {'captured_stages': set(), 'shots': [], 'ocr_extracts': {}}
-                self._last_opened_welfare_meta = {}
-                self._last_cooldown_seconds = None
-                status, info = self._find_and_start_welfare_dokan(
-                    wcfg, round_num=round_num, recorder=recorder
+                cur_r2_grace = 25 if (round_num >= 2 or entry_round2_grace > 0) else 0
+
+                # Pre-check & build own Dokan right after entering map (BEFORE 20:30:00!)
+                if not own_dokan_ready:
+                    full_toks = self._ocr_region_tokens(min_score=0.45)
+                    ready, create_note, fatal_today = self._ensure_own_dokan_created(full_toks)
+                    if not ready:
+                        if fatal_today:
+                            completed_today = True
+                            fatal_today_note = create_note
+                        else:
+                            last_patrol_note = create_note
+                        break
+                    own_dokan_ready = True
+
+                # Pre-stage wait (e.g. 20:25 -> 20:30:00 sharp) right on the Dokan map
+                start_with_refresh = False
+                wait_dt, wave_action = compute_welfare_wave_wait(
+                    now_naive_shanghai(),
+                    refresh_start_hm=refresh_hm,
+                    end_hm=end_hm,
+                    wave_pause_min=interval_min,
+                    round2_grace_min=cur_r2_grace,
+                    after_wave=False,
                 )
-                if status == 'fatal_today':
-                    completed_today = True
-                    fatal_today_note = info
+                if wave_action == 'stop_window_ended':
                     break
-                if status != 'started':
+                if wave_action == 'prestage_wait' and wait_dt is not None:
+                    logger.info(
+                        f'[WelfareDokan] 已提前进场就位（剩余机会={remain}次），'
+                        f'道馆地图原地待命，等待 {wait_dt.strftime("%H:%M:%S")} 准时开刷'
+                    )
+                    if not self._wait_on_dokan_map_until(
+                        wait_dt, label='准时开刷', round_num=round_num, recorder=recorder
+                    ):
+                        last_patrol_note = '待命期间偏离道馆地图'
+                        break
+                    # Re-check scene in case a teammate opened a dokan while we staged
+                    _, sc_after_wait = self._detect_welfare_scene(allow_ocr=True)
+                    if sc_after_wait != DokanScene.RYOU_DOKAN_SCENE_FINDING_DOKAN:
+                        continue
+                    start_with_refresh = True
+
+                # In-place wave loop: 刷 N 次（默认 3 次） -> 原地停 M 分钟（默认 2 分钟） -> 继续刷
+                started_info: str | None = None
+                stop_outer = False
+                while True:
+                    total_waves_run += 1
+                    self._last_opened_welfare_meta = {}
+                    self._last_cooldown_seconds = None
+                    logger.info(
+                        f'[WelfareDokan] 开始第 {total_waves_run} 波搜寮'
+                        f'（场次=R{round_num}, 首刷即换={start_with_refresh}）'
+                    )
+                    status, info = self._find_and_start_welfare_dokan(
+                        wcfg,
+                        round_num=round_num,
+                        recorder=recorder,
+                        start_with_refresh=start_with_refresh,
+                        own_dokan_ready=own_dokan_ready,
+                    )
+                    if status == 'started':
+                        started_info = info
+                        break
+                    if status == 'fatal_today':
+                        completed_today = True
+                        fatal_today_note = info
+                        stop_outer = True
+                        break
+                    if status == 'no_medals':
+                        last_patrol_note = info
+                        stop_outer = True
+                        break
+
                     last_patrol_note = info
-                    if status == 'cooldown':
-                        last_cooldown_sec = getattr(self, '_last_cooldown_seconds', None)
+                    cd_sec = getattr(self, '_last_cooldown_seconds', None) if status == 'cooldown' else None
+                    if cd_sec is not None:
+                        last_cooldown_sec = cd_sec
+                    pause_dt, pause_action = compute_welfare_wave_wait(
+                        now_naive_shanghai(),
+                        refresh_start_hm=refresh_hm,
+                        end_hm=end_hm,
+                        wave_pause_min=interval_min,
+                        round2_grace_min=cur_r2_grace,
+                        cooldown_seconds=cd_sec,
+                        after_wave=True,
+                    )
+                    if pause_action != 'wave_pause' or pause_dt is None:
+                        stop_outer = True
+                        break
+                    logger.info(
+                        f'[WelfareDokan] 第 {total_waves_run} 波未见达标福利寮（{info}），'
+                        f'道馆地图原地停待至 {pause_dt.strftime("%H:%M:%S")} 继续下一波刷新'
+                    )
+                    if not self._wait_on_dokan_map_until(
+                        pause_dt,
+                        label=f'第{total_waves_run + 1}波刷新',
+                        round_num=round_num,
+                        recorder=recorder,
+                    ):
+                        stop_outer = True
+                        break
+                    _, sc_after_pause = self._detect_welfare_scene(allow_ocr=True)
+                    if sc_after_pause != DokanScene.RYOU_DOKAN_SCENE_FINDING_DOKAN:
+                        break
+                    start_with_refresh = True
+
+                if stop_outer:
                     break
-                opened_guilds.append(info)
+                if started_info is None:
+                    # Scene changed while waiting (e.g. teammate opened dokan) — let outer loop handle it
+                    continue
+
+                opened_guilds.append(started_info)
                 want_second = should_vote_battle_again(
                     remain_before_round=remain,
                     rounds_completed_before=rounds_completed,
@@ -3223,7 +3463,7 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                 )
                 self._append_dokan_round_record(
                     round_num=round_num,
-                    target_meta=getattr(self, '_last_opened_welfare_meta', {}) or {'guild_name': info},
+                    target_meta=getattr(self, '_last_opened_welfare_meta', {}) or {'guild_name': started_info},
                     outcome=round_outcome,
                     recorder=recorder,
                 )
@@ -3294,6 +3534,8 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
             start_hm=start_hm,
             end_hm=end_hm,
             interval_min=interval_min,
+            peak_start_hm=refresh_hm,
+            peak_interval_min=interval_min,
             completed_today=done_today,
             round2_grace_min=25 if round2_pending else 0,
             cooldown_seconds=last_cooldown_sec,

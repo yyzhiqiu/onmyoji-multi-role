@@ -175,16 +175,19 @@ class DokanConfig(BaseModel):
 class WelfareDokanConfig(ConfigBase):
     # 开启鑫鑫子福利寮道馆模式：仅开符合严格福利寮条件的道馆，只打成员不打馆主
     enable: bool = Field(default=False, description='welfare_dokan_enable_help')
-    # 每日开始巡检时间（默认 20:20）
-    patrol_start_time: Time = Field(default=time(hour=20, minute=20, second=0),
+    # 每日提前进场准备时间（默认 20:25，进道馆地图建馆就位，等待准时开刷）
+    patrol_start_time: Time = Field(default=time(hour=20, minute=25, second=0),
                                     description='welfare_patrol_start_help')
+    # 每日准时开刷时间（默认 20:30，提前就位后到点立刻开始首波刷新）
+    refresh_start_time: Time = Field(default=time(hour=20, minute=30, second=0),
+                                     description='welfare_refresh_start_help')
     # 每日停止巡检时间（默认 21:20，到点不再新开巡检；已打第1场等第2场自动宽限）
     patrol_end_time: Time = Field(default=time(hour=21, minute=20, second=0),
                                   description='welfare_patrol_end_help')
-    # 未发现福利寮时的巡检间隔（分钟，默认 5）
-    patrol_interval_minutes: int = Field(default=5, description='welfare_patrol_interval_help')
-    # 单次巡检使用寮勋章刷新的最大次数（默认 1）
-    refresh_per_patrol: int = Field(default=1, description='welfare_refresh_per_patrol_help')
+    # 每波刷新完未找到目标时，原地停顿再继续下一波刷新的间隔（分钟，默认 2 分钟）
+    patrol_interval_minutes: int = Field(default=2, description='welfare_patrol_interval_help')
+    # 每波使用寮勋章刷新的最大次数（默认 3 次：刷 3 次停 2 分钟继续刷）
+    refresh_per_patrol: int = Field(default=3, description='welfare_refresh_per_patrol_help')
     # 每日最多突破场次（默认 2 场：第 1 场放弃选再战道馆，第 2 场放弃选保留赏金）
     daily_max_rounds: int = Field(default=2, description='welfare_daily_max_rounds_help')
     # 福利寮寮徽关键字（默认「鑫」）

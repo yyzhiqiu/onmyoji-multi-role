@@ -59,6 +59,7 @@ LAUNCH_ENTRY_TIMEOUT = 240
 HARD_STOP_EXIT_CODE = 78
 
 KEKKAI_TASK_TIMEOUT_SECONDS = 25 * 60
+DOKAN_TASK_TIMEOUT_SECONDS = 115 * 60
 DEFAULT_TASK_TIMEOUT_SECONDS = 45 * 60
 SAME_ROLE_FAST_RELAY_SECONDS = 10 * 60
 SAME_ROLE_LOOKAHEAD_SECONDS = 90
@@ -82,6 +83,8 @@ def _idempotent_tasks():
 def task_timeout_seconds(command: str) -> int:
     if command in ('KekkaiActivation', 'KekkaiUtilize'):
         return KEKKAI_TASK_TIMEOUT_SECONDS
+    if command == 'Dokan':
+        return DOKAN_TASK_TIMEOUT_SECONDS
     return DEFAULT_TASK_TIMEOUT_SECONDS
 
 
@@ -288,9 +291,9 @@ def _precheck_fixed_window_target(command: str, config, now_dt: datetime) -> tup
         wcfg = getattr(dokan_cfg, 'welfare_dokan_config', None)
         if wcfg is not None and getattr(wcfg, 'enable', False):
             from tasks.Dokan.welfare_logic import compute_welfare_patrol_next_run, parse_hm
-            start_hm = parse_hm(getattr(wcfg, 'patrol_start_time', None), (20, 20))
+            start_hm = parse_hm(getattr(wcfg, 'patrol_start_time', None), (20, 25))
             end_hm = parse_hm(getattr(wcfg, 'patrol_end_time', None), (21, 20))
-            interval_min = int(getattr(wcfg, 'patrol_interval_minutes', 5) or 5)
+            interval_min = int(getattr(wcfg, 'patrol_interval_minutes', 2) or 2)
             daily_max = max(1, min(2, int(getattr(wcfg, 'daily_max_rounds', 2) or 2)))
             acfg = getattr(dokan_cfg, 'attack_count_config', None)
             today_str = now_dt.strftime('%Y-%m-%d')

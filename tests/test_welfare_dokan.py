@@ -19,6 +19,7 @@ from tasks.Dokan.welfare_logic import (
     build_dokan_record_entry,
     classify_dokan_notice,
     compute_welfare_patrol_next_run,
+    compute_welfare_wave_wait,
     find_create_dokan_anchor,
     find_defense_people_anchor,
     find_vote_button_ocr_center,
@@ -675,12 +676,84 @@ class TestWelfareDokanScheduleAndVotes(unittest.TestCase):
         self.assertEqual(parse_hm("21:00:00", (20, 30)), (21, 0))
         self.assertEqual(parse_hm("bad", (20, 30)), (20, 30))
 
+    def test_prestage_and_in_place_wave_wait_cadence(self):
+        # 20:25:40 -> pre-stage wait on map until 20:30:00 sharp (0 medals spent early)
+        dt, act = compute_welfare_wave_wait(
+            datetime(2026, 12, 31, 20, 25, 40),
+            refresh_start_hm=(20, 30),
+            end_hm=(21, 20),
+            wave_pause_min=2,
+            after_wave=False,
+        )
+        self.assertEqual(act, "prestage_wait")
+        self.assertEqual(dt, datetime(2026, 12, 31, 20, 30, 0))
+
+        # 20:30:00 sharp -> start Wave 1 immediately
+        dt, act = compute_welfare_wave_wait(
+            datetime(2026, 12, 31, 20, 30, 0),
+            refresh_start_hm=(20, 30),
+            end_hm=(21, 20),
+            wave_pause_min=2,
+            after_wave=False,
+        )
+        self.assertEqual(act, "wave_now")
+        self.assertIsNone(dt)
+
+        # 20:31:10 after Wave 1 (3 refreshes) -> pause 2 min in-place until 20:33:10
+        dt, act = compute_welfare_wave_wait(
+            datetime(2026, 12, 31, 20, 31, 10),
+            refresh_start_hm=(20, 30),
+            end_hm=(21, 20),
+            wave_pause_min=2,
+            after_wave=True,
+        )
+        self.assertEqual(act, "wave_pause")
+        self.assertEqual(dt, datetime(2026, 12, 31, 20, 33, 10))
+
+        # 20:59:00 with 205s dokan CD -> pause max(120, 205+15) = 220s -> 21:02:40
+        dt, act = compute_welfare_wave_wait(
+            datetime(2026, 12, 31, 20, 59, 0),
+            refresh_start_hm=(20, 30),
+            end_hm=(21, 20),
+            wave_pause_min=2,
+            cooldown_seconds=205,
+            after_wave=True,
+        )
+        self.assertEqual(act, "wave_pause")
+        self.assertEqual(dt, datetime(2026, 12, 31, 21, 2, 40))
+
+        # 21:18:30 after wave (Round 1, no grace) -> +2m = 21:20:30 >= 21:20 -> stop cleanly
+        dt, act = compute_welfare_wave_wait(
+            datetime(2026, 12, 31, 21, 18, 30),
+            refresh_start_hm=(20, 30),
+            end_hm=(21, 20),
+            wave_pause_min=2,
+            round2_grace_min=0,
+            after_wave=True,
+        )
+        self.assertEqual(act, "stop_window_ended")
+        self.assertIsNone(dt)
+
+        # 21:18:30 after wave (Round 2 pending, grace 25m -> 21:45) -> keeps hunting at 21:20:30!
+        dt, act = compute_welfare_wave_wait(
+            datetime(2026, 12, 31, 21, 18, 30),
+            refresh_start_hm=(20, 30),
+            end_hm=(21, 20),
+            wave_pause_min=2,
+            round2_grace_min=25,
+            after_wave=True,
+        )
+        self.assertEqual(act, "wave_pause")
+        self.assertEqual(dt, datetime(2026, 12, 31, 21, 20, 30))
+
 
 class TestDispatcherDokanPrecheck(unittest.TestCase):
     def test_precheck_fixed_window_for_welfare_dokan(self):
         dispatcher = _load_dispatcher_with_stubs()
         self.assertIn("Dokan", dispatcher._NARROW_WINDOW_TASKS)
         self.assertIn("Dokan", dispatcher.SOFT_DEFER_MINUTES)
+        # Dokan needs enough task budget for 20:25 pre-stage + 2 full rounds without premature SIGKILL
+        self.assertGreaterEqual(dispatcher.task_timeout_seconds("Dokan"), 100 * 60)
 
         wcfg = types.SimpleNamespace(
             enable=True,
