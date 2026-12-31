@@ -1536,8 +1536,9 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
         def _match_visible():
             self.screenshot()
             img = self.device.image
-            img_w = int(img.shape[1])
-            toks = self._ocr_region_tokens(min_score=0.45)
+            img_h, img_w = img.shape[:2]
+            drawer_roi = (max(0, img_w - 260), 40, img_w, min(img_h, 635))
+            toks = self._ocr_region_tokens(roi=drawer_roi, min_score=0.45, offset_global=True)
             cards = parse_right_panel_bounty_cards(toks, img_width=img_w)
             for c in cards:
                 if c.bounty_wan == target_bounty and (
@@ -1982,6 +1983,7 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
             prev_sig = None
             pass_approved: list[WelfareCandidate] = []
             last_opened_key: tuple[str, int] | None = None
+            guild_funds: int | None = None
 
             # Phase 1: Scan all pages of this recommendation pass (auto-stops at drawer bottom via sig==prev_sig)
             for swipe_idx in range(8):
@@ -1992,16 +1994,22 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
 
                 img = self.device.image
                 img_h, img_w = img.shape[:2]
-                full_tokens = self._ocr_region_tokens(min_score=0.45)
+                drawer_roi = (max(0, img_w - 260), 40, img_w, min(img_h, 635))
+                if swipe_idx == 0 and (not own_dokan_checked or guild_funds is None):
+                    full_tokens = self._ocr_region_tokens(min_score=0.45)
+                    cards = parse_right_panel_bounty_cards(full_tokens, img_width=img_w)
+                else:
+                    full_tokens = None
+                    drawer_tokens = self._ocr_region_tokens(roi=drawer_roi, min_score=0.45, offset_global=True)
+                    cards = parse_right_panel_bounty_cards(drawer_tokens, img_width=img_w)
 
                 # Right-hand guild drawer asynchronously populates ~1.5-2.5s after entering map or refreshing
-                cards = parse_right_panel_bounty_cards(full_tokens, img_width=img_w)
                 if swipe_idx == 0 and not cards:
                     for _ in range(5):
                         sleep(1.2)
                         self.screenshot()
-                        full_tokens = self._ocr_region_tokens(min_score=0.45)
-                        cards = parse_right_panel_bounty_cards(full_tokens, img_width=img_w)
+                        drawer_tokens = self._ocr_region_tokens(roi=drawer_roi, min_score=0.45, offset_global=True)
+                        cards = parse_right_panel_bounty_cards(drawer_tokens, img_width=img_w)
                         if cards:
                             break
 
@@ -2013,17 +2021,19 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                         return ('fatal_today' if fatal_today else 'not_found'), create_note
                     if create_note == 'created_dokan':
                         self.screenshot()
-                        full_tokens = self._ocr_region_tokens(min_score=0.45)
-                        cards = parse_right_panel_bounty_cards(full_tokens, img_width=img_w)
+                        drawer_tokens = self._ocr_region_tokens(roi=drawer_roi, min_score=0.45, offset_global=True)
+                        cards = parse_right_panel_bounty_cards(drawer_tokens, img_width=img_w)
 
-                guild_funds = parse_guild_funds_wan(full_tokens, img_width=img_w)
                 if guild_funds is None:
-                    top_toks = self._ocr_region_tokens(
-                        roi=(int(img_w * 0.45), 0, max(int(img_w * 0.45) + 40, img_w - 220), 80),
-                        min_score=0.45,
-                        offset_global=True,
-                    )
-                    guild_funds = parse_guild_funds_wan(top_toks, img_width=img_w)
+                    if full_tokens is not None:
+                        guild_funds = parse_guild_funds_wan(full_tokens, img_width=img_w)
+                    if guild_funds is None:
+                        top_toks = self._ocr_region_tokens(
+                            roi=(int(img_w * 0.45), 0, max(int(img_w * 0.45) + 40, img_w - 220), 80),
+                            min_score=0.45,
+                            offset_global=True,
+                        )
+                        guild_funds = parse_guild_funds_wan(top_toks, img_width=img_w)
                 sig = viewport_signature(cards)
                 logger.info(
                     f'[WelfareDokan] 巡检 pass={refreshes_done} page={swipe_idx} '
@@ -2556,8 +2566,10 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
         baseline_target_votes: int | None = None
         post_vote_clicks = 0
         abandon_vote_clicks = 0
+        keep_only_frames = 0
         logged_vote_confirmed = False
         logged_vote_cap = False
+        logged_btn_changed = False
 
         while time.monotonic() < deadline:
             self.screenshot()
@@ -2685,21 +2697,38 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                     chosen_label = vote_label
                     if want_second_round:
                         if has_battle_again:
+                            keep_only_frames = 0
                             clicked_pt = self._click_rule_image_bullseye(
                                 self.I_RYOU_DOKAN_FAILED_VOTE_BATTLE_AGAIN, control_name='道馆_再战道馆'
                             )
                         elif ocr_again_pt is not None:
+                            keep_only_frames = 0
                             clicked_pt = ocr_again_pt
                             self.device.click(x=clicked_pt[0], y=clicked_pt[1], control_name='道馆_OCR再战道馆')
-                        elif has_keep_bounty:
-                            chosen_label = '保留赏金(仅见保留按钮)'
-                            clicked_pt = self._click_rule_image_bullseye(
-                                self.I_RYOU_DOKAN_FAILED_VOTE_KEEP_BOUNTY, control_name='道馆_保留赏金'
-                            )
-                        elif ocr_keep_pt is not None:
-                            chosen_label = '保留赏金(OCR兜底)'
-                            clicked_pt = ocr_keep_pt
-                            self.device.click(x=clicked_pt[0], y=clicked_pt[1], control_name='道馆_OCR保留赏金')
+                        elif post_vote_clicks >= 1:
+                            # Already clicked 再战道馆 and the button dimmed/changed state — NEVER click 保留赏金!
+                            if not logged_btn_changed:
+                                logged_btn_changed = True
+                                self._capture_dokan_settlement_shot(
+                                    round_num=round_num, stage='VoteAfter', recorder=recorder, overwrite=True
+                                )
+                                logger.info(
+                                    '[WelfareDokan] 已点击再战道馆且按钮状态已变化，绝不误点保留赏金，等待倒计时结束'
+                                )
+                        elif has_keep_bounty or ocr_keep_pt is not None:
+                            keep_only_frames += 1
+                            if keep_only_frames >= 3:
+                                if has_keep_bounty:
+                                    chosen_label = '保留赏金(仅见保留按钮)'
+                                    clicked_pt = self._click_rule_image_bullseye(
+                                        self.I_RYOU_DOKAN_FAILED_VOTE_KEEP_BOUNTY, control_name='道馆_保留赏金'
+                                    )
+                                else:
+                                    chosen_label = '保留赏金(OCR兜底)'
+                                    clicked_pt = ocr_keep_pt
+                                    self.device.click(
+                                        x=clicked_pt[0], y=clicked_pt[1], control_name='道馆_OCR保留赏金'
+                                    )
                     else:
                         if has_keep_bounty:
                             clicked_pt = self._click_rule_image_bullseye(
