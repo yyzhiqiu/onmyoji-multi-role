@@ -1125,7 +1125,7 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
         full_tokens=None,
         *,
         force_click: bool = False,
-        timeout: float = 25.0,
+        timeout: float = 35.0,
     ) -> tuple[bool, str, bool]:
         """Ensure our guild has established its own dokan before challenging others.
 
@@ -1159,7 +1159,8 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                 )
                 self.click(btn, interval=1.2)
                 confirmed_once = True
-                sleep(1.2)
+                deadline = max(deadline, time.monotonic() + 12.0)
+                sleep(1.5)
                 continue
 
             center_tokens = self._ocr_region_tokens(
@@ -1186,7 +1187,8 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                 control_name='道馆_确认建立道馆',
             ):
                 confirmed_once = True
-                sleep(1.2)
+                deadline = max(deadline, time.monotonic() + 12.0)
+                sleep(1.5)
                 continue
 
             if confirmed_once:
@@ -1195,14 +1197,19 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                     logger.info('[WelfareDokan] 「建立道馆」按钮已变灰，确认建馆成功')
                     return True, 'created_dokan', False
 
-            if time.monotonic() - last_open_click >= 2.2:
+            open_cd = 6.0 if confirmed_once else 2.2
+            if time.monotonic() - last_open_click >= open_cd:
                 last_open_click = time.monotonic()
+                self.device.click_record_clear()
                 self.device.click(x=click_pt[0], y=click_pt[1], control_name='道馆_点建立道馆')
             sleep(0.8)
 
+        self.screenshot()
         still_active, still_pt = self._is_create_dokan_active()
         if still_pt is not None and not still_active:
+            logger.info('[WelfareDokan] 「建立道馆」按钮已变灰，确认建馆成功')
             return True, 'created_dokan', False
+        self._capture_dokan_debug_shot('create_dokan_timeout')
         logger.warning('[WelfareDokan] 自动建立道馆超时（可能无权限或条件不足）')
         return False, '本寮未建立道馆且自动建立超时（可能无建馆权限）', True
 
@@ -1577,15 +1584,16 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
         self.screenshot()
         img = self.device.image
         img_h, img_w = img.shape[:2]
-        panel_x_min = max(0, img_w - 260)
+        # Restrict strictly to the bottom of the right drawer so map-edge digits never hijack the click
+        refresh_x_min = max(0, img_w - 190)
         bottom_tokens = self._ocr_region_tokens(
-            roi=(panel_x_min, max(0, img_h - 120), img_w, img_h), min_score=0.50, offset_global=True
+            roi=(refresh_x_min, max(0, img_h - 60), img_w, img_h), min_score=0.50, offset_global=True
         )
         click_pt = (img_w - 115, int(img_h * 0.89))
-        for tok in bottom_tokens:
-            if tok.text.isdigit():
-                click_pt = (int(round(tok.cx)), max(10, int(round(tok.cy - 36))))
-                break
+        digit_toks = [t for t in bottom_tokens if t.text.isdigit()]
+        if digit_toks:
+            best_tok = min(digit_toks, key=lambda t: abs(t.cx - (img_w - 110)))
+            click_pt = (int(round(best_tok.cx)), max(10, int(round(best_tok.cy - 36))))
 
         # Click the green refresh circle first, then confirm modal (supports 2026 yellow 「确定」)
         self.device.click_record_clear()
@@ -2866,6 +2874,19 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                 sleep(1.2)
                 continue
 
+            # Returned-to-map OCR fallback: catches instant return to Dokan map even when
+            # a world-chat marquee overlaps the top of the 「推荐」 tab template.
+            if not self.appear(self.I_RYOU_DOKAN_CENTER_TOP) and (
+                ('最强' in vote_sig or '推荐' in vote_sig or '荐' in vote_sig) and '万' in vote_sig
+            ):
+                bl_toks = self._ocr_region_tokens(roi=(0, 560, 440, 720), min_score=0.50, offset_global=True)
+                if is_finding_dokan_map_by_ocr(list(vote_tokens) + list(bl_toks)):
+                    self._capture_dokan_settlement_shot(
+                        round_num=round_num, stage='VoteSettled', recorder=recorder, overwrite=True
+                    )
+                    logger.info('[WelfareDokan] OCR 确认已返回道馆地图界面（避开弹幕遮挡）')
+                    return 'returned_map'
+
             # Settled lobby checks — ONLY allowed when right-side vote box is completely closed!
             settled_by_template = bool(
                 self.appear(self.I_RYOU_DOKAN_CENTER_TOP)
@@ -3111,7 +3132,7 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
             # Active member combat: keep loop light (<5ms/frame) so CPU stays free and sweep runs fast
             if self.appear(self.I_RYOU_DOKAN_FIGHTING, threshold=0.75):
                 last_seen_battle_ui = time.monotonic()
-                sleep(0.4)
+                sleep(0.2)
                 continue
 
             # Ready for next member battle — templates already checked above;
@@ -3121,8 +3142,8 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
             if has_in_field or has_prepare:
                 last_seen_battle_ui = time.monotonic()
                 master_prepare_near = (
-                    getattr(self.I_RYOU_DOKAN_BATTLE_MASTER_FIRST, 'last_score', -1.0) >= 0.55
-                    or getattr(self.I_RYOU_DOKAN_BATTLE_MASTER_SECOND, 'last_score', -1.0) >= 0.55
+                    getattr(self.I_RYOU_DOKAN_BATTLE_MASTER_FIRST, 'score', -1.0) >= 0.62
+                    or getattr(self.I_RYOU_DOKAN_BATTLE_MASTER_SECOND, 'score', -1.0) >= 0.62
                 )
                 if battles_in_streak == 0 or master_prepare_near:
                     badge_toks = self._ocr_region_tokens(roi=(1040, 160, 1275, 275), min_score=0.55)
@@ -3135,11 +3156,11 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                     self._capture_dokan_settlement_shot(round_num=round_num, stage='BattleStart', recorder=recorder)
                 self.device.click_record_clear()
                 if has_in_field:
-                    self.click(self.I_RYOU_DOKAN_IN_FIELD, interval=0.8)
+                    self.click(self.I_RYOU_DOKAN_IN_FIELD, interval=0.3)
                 else:
-                    self.click(self.I_PREPARE_HIGHLIGHT, interval=0.8)
+                    self.click(self.I_PREPARE_HIGHLIGHT, interval=0.3)
                 battles_in_streak += 1
-                sleep(0.35)
+                sleep(0.15)
                 continue
 
             # Stalled/unrecognized screen fallback (>=6s without battle/prepare UI): run full OCR safety check
@@ -3167,7 +3188,7 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                     sleep(0.4)
                     continue
 
-            sleep(0.4)
+            sleep(0.2)
         self._capture_dokan_settlement_shot(round_num=round_num, stage='MemberEnd', recorder=recorder)
         return 'timeout'
 
