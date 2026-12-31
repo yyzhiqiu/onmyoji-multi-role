@@ -1336,7 +1336,7 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
             tmp_a = arch.with_suffix('.jpg.tmp')
             tmp_a.write_bytes(jpg_bytes)
             os.replace(tmp_a, arch)
-            prune_dokan_record_files(rec_dir, max_files=120)
+            prune_dokan_record_files(rec_dir, max_files=300)
 
             diag_dir = base_dir / 'diagnostics'
             diag_dir.mkdir(parents=True, exist_ok=True)
@@ -1612,6 +1612,7 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
             cat, txt = classify_dokan_notice(modal_tokens)
             if cat in ('insufficient_medals', 'no_permission', 'cooldown'):
                 logger.warning(f'[WelfareDokan] 刷新推荐列表受阻: {cat} ({txt})')
+                self._capture_dokan_debug_shot(f'refresh_blocked_{cat}')
                 notice_cat = cat
                 self._click_ocr_keyword(
                     ('确定', '确认', '取消'), roi=(480, 340, 960, 560), control_name='道馆_关闭刷新提示'
@@ -1816,13 +1817,14 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
         stage: str,
         recorder: dict | None = None,
         overwrite: bool = False,
+        with_ocr: bool | None = None,
     ) -> None:
-        """Save current RGB frame for Dokan settlement/reward review (once per round+stage unless overwrite=True).
+        """Save current RGB frame for Dokan settlement/checkpoint review (once per round+stage unless overwrite=True).
 
-        Writes BOTH:
-        1. Timestamped archive JPEG under ``config/rotation/dokan_records/`` (auto-pruned).
-        2. Latest preview JPEG under ``config/rotation/diagnostics/{pid}-Dokan_R{n}_{stage}.jpg``
-           so Workbench Log Sheet & Activity Pane can display it with 1 tap.
+        Writes timestamped archive JPEG under ``config/rotation/dokan_records/`` (auto-pruned, 300 max).
+        Key settlement stages (``Target``, ``Daruma``, ``Master``, ``VoteBefore``, ``VoteAfter``,
+        ``Rank``, ``Reward``) are also mirrored to ``diagnostics/{pid}-Dokan_R{n}_{stage}.jpg``
+        for 1-tap Workbench viewing. Fast transition checkpoints default to ``with_ocr=False`` (~12ms).
         """
         import os
         from pathlib import Path
@@ -1837,7 +1839,35 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
             'vote_after': 'VoteAfter',
             'rank': 'Rank',
             'reward': 'Reward',
+            'entrymap': 'EntryMap',
+            'entry_map': 'EntryMap',
+            'prestageend': 'PreStageEnd',
+            'prestage_end': 'PreStageEnd',
+            'wavenotarget': 'WaveNoTarget',
+            'wave_no_target': 'WaveNoTarget',
+            'openconfirm': 'OpenConfirm',
+            'open_confirm': 'OpenConfirm',
+            'cdnotice': 'CdNotice',
+            'cd_notice': 'CdNotice',
+            'gather': 'Gather',
+            'battlestart': 'BattleStart',
+            'battle_start': 'BattleStart',
+            'memberend': 'MemberEnd',
+            'member_end': 'MemberEnd',
+            'abandonmodal': 'AbandonModal',
+            'abandon_modal': 'AbandonModal',
+            'voteclick1': 'VoteClick1',
+            'vote_click1': 'VoteClick1',
+            'voteconfirmmodal': 'VoteConfirmModal',
+            'vote_confirm_modal': 'VoteConfirmModal',
+            'votesettled': 'VoteSettled',
+            'vote_settled': 'VoteSettled',
+            'lobbyexitbefore': 'LobbyExitBefore',
+            'lobby_exit_before': 'LobbyExitBefore',
+            'lobbyexitafter': 'LobbyExitAfter',
+            'lobby_exit_after': 'LobbyExitAfter',
         }
+        _DIAG_STAGES = frozenset({'Target', 'Daruma', 'Master', 'VoteBefore', 'VoteAfter', 'Rank', 'Reward'})
         raw_stage = str(stage or 'Reward').strip().lower()
         stage_key = _STAGE_MAP.get(raw_stage, 'Rank' if raw_stage.startswith('rank') else 'Reward')
         if recorder is not None:
@@ -1864,6 +1894,8 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
         diag_dir = base_dir / 'diagnostics'
         diag_task = f'Dokan_R{max(1, int(round_num))}_{stage_key}'
         archive_name = f'{now_sh.strftime("%Y-%m-%d_%H%M%S")}_{pid}_R{max(1, int(round_num))}_{stage_key.lower()}.jpg'
+        mirror_diag = stage_key in _DIAG_STAGES
+        run_ocr = mirror_diag if with_ocr is None else bool(with_ocr)
 
         try:
             bgr = cv2.cvtColor(img, cv2.COLOR_RGB2BGR)
@@ -1877,32 +1909,35 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
             tmp_arch = archive_path.with_suffix('.jpg.tmp')
             tmp_arch.write_bytes(jpg_bytes)
             os.replace(tmp_arch, archive_path)
-            prune_dokan_record_files(records_dir, max_files=200)
+            prune_dokan_record_files(records_dir, max_files=300)
 
-            diag_dir.mkdir(parents=True, exist_ok=True)
-            diag_path = diag_dir / f'{pid}-{diag_task}.jpg'
-            tmp_diag = diag_path.with_suffix('.jpg.tmp')
-            tmp_diag.write_bytes(jpg_bytes)
-            os.replace(tmp_diag, diag_path)
+            if mirror_diag:
+                diag_dir.mkdir(parents=True, exist_ok=True)
+                diag_path = diag_dir / f'{pid}-{diag_task}.jpg'
+                tmp_diag = diag_path.with_suffix('.jpg.tmp')
+                tmp_diag.write_bytes(jpg_bytes)
+                os.replace(tmp_diag, diag_path)
 
             summary = {}
-            try:
-                toks = self._ocr_region_tokens(min_score=0.50)
-                summary = parse_dokan_settlement_summary(toks)
-            except Exception:
-                summary = {}
+            if run_ocr:
+                try:
+                    toks = self._ocr_region_tokens(min_score=0.50)
+                    summary = parse_dokan_settlement_summary(toks)
+                except Exception:
+                    summary = {}
 
             if recorder is not None:
                 recorder.setdefault('shots', []).append({
                     'stage': stage_key,
                     'archive_file': archive_name,
-                    'diag_task': diag_task,
+                    'diag_task': diag_task if mirror_diag else '',
                 })
                 if summary:
                     recorder.setdefault('ocr_extracts', {})[stage_key] = summary
             logger.info(
-                f'[WelfareDokan] 已保存第 {round_num} 场{stage_key}收益截图: '
-                f'{archive_name} (工作台标签={diag_task}, 摘录={summary.get("highlights", [])[:6]})'
+                f'[WelfareDokan] 已保存第 {round_num} 场{stage_key}埋点截图: '
+                f'{archive_name}'
+                + (f' (工作台标签={diag_task}, 摘录={summary.get("highlights", [])[:6]})' if mirror_diag else '')
             )
         except Exception as exc:
             logger.warning(f'[WelfareDokan] 保存收益截图失败（不影响主流程）: {exc}')
@@ -2212,6 +2247,13 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                             if cat in ('cooldown', 'other_activity_busy'):
                                 logger.info(f'[WelfareDokan] 道馆暂时无法开启: {cat} ({ntxt})')
                                 self._capture_dokan_debug_shot(f'notice_{cat}_r{round_num}')
+                                self._capture_dokan_settlement_shot(
+                                    round_num=round_num,
+                                    stage='CdNotice',
+                                    recorder=recorder,
+                                    overwrite=True,
+                                    with_ocr=True,
+                                )
                                 cd_sec = parse_cooldown_seconds(notice_tokens) if cat == 'cooldown' else None
                                 self._click_ocr_keyword(
                                     ('确定', '确认', '取消'), roi=(420, 340, 960, 580), control_name='道馆_关闭冷却提示'
@@ -2234,6 +2276,9 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                                 return ('cooldown' if cat == 'cooldown' else 'not_found'), f'暂不可开启（{ntxt}）'
 
                             if self.appear(self.I_CHALLENGE_ENSURE) or self.appear(self.I_RYOU_DOKAN_EXIT_ENSURE):
+                                self._capture_dokan_settlement_shot(
+                                    round_num=round_num, stage='OpenConfirm', recorder=recorder
+                                )
                                 btn = (
                                     self.I_CHALLENGE_ENSURE
                                     if self.appear(self.I_CHALLENGE_ENSURE)
@@ -2249,6 +2294,9 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                                 None,
                             )
                             if confirm_tok is not None:
+                                self._capture_dokan_settlement_shot(
+                                    round_num=round_num, stage='OpenConfirm', recorder=recorder
+                                )
                                 self.device.click(
                                     x=int(round(confirm_tok.cx)),
                                     y=int(round(confirm_tok.cy)),
@@ -2294,6 +2342,8 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                                 )
                                 sleep(1.0)
                                 continue
+                        if not started and not fatal_abort and not abort_reason:
+                            self._capture_dokan_debug_shot(f'open_timeout_r{round_num}')
                         last_reject = abort_reason or f'{label}:open_timeout'
                         break
 
@@ -2613,11 +2663,19 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                 continue
 
             if self.appear(self.I_RYOU_DOKAN_FINDING_DOKAN):
+                self._capture_dokan_settlement_shot(
+                    round_num=round_num, stage='VoteSettled', recorder=recorder, overwrite=True
+                )
                 logger.info('[WelfareDokan] 已返回道馆地图界面')
                 return 'returned_map'
 
             # Confirm modal popups FIRST (in case a confirm modal overlays an active right-side vote box)
             if self.appear(self.I_DOKAN_ABANDONED_TOPPA_ENSURE) or self.appear(self.I_RYOU_DOKAN_EXIT_ENSURE):
+                self._capture_dokan_settlement_shot(
+                    round_num=round_num,
+                    stage=('VoteConfirmModal' if post_vote_clicks > 0 else 'AbandonModal'),
+                    recorder=recorder,
+                )
                 btn = (
                     self.I_DOKAN_ABANDONED_TOPPA_ENSURE
                     if self.appear(self.I_DOKAN_ABANDONED_TOPPA_ENSURE)
@@ -2696,6 +2754,9 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                     if any(k in t.text for t in center_toks for k in ('再战', '保留', '赏金', '放弃')) and self._click_ocr_keyword(
                         ('确定', '确认'), roi=(480, 340, 960, 560), control_name='道馆_确认投票弹窗'
                     ):
+                        self._capture_dokan_settlement_shot(
+                            round_num=round_num, stage='VoteConfirmModal', recorder=recorder
+                        )
                         sleep(1.0)
                         continue
 
@@ -2756,6 +2817,11 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                             f'靶心坐标={clicked_pt}，当前票数 保留={keep_votes}/再战={again_votes}）'
                         )
                         sleep(1.3)
+                        if post_vote_clicks == 1:
+                            self.screenshot()
+                            self._capture_dokan_settlement_shot(
+                                round_num=round_num, stage='VoteClick1', recorder=recorder
+                            )
                         continue
                 elif post_vote_clicks >= max_post_clicks and not logged_vote_cap:
                     logged_vote_cap = True
@@ -2848,6 +2914,9 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                     self._capture_dokan_settlement_shot(round_num=round_num, stage='Reward', recorder=recorder)
                 if voted_post_abandon:
                     self._capture_dokan_settlement_shot(round_num=round_num, stage='VoteAfter', recorder=recorder)
+                self._capture_dokan_settlement_shot(
+                    round_num=round_num, stage='VoteSettled', recorder=recorder, overwrite=True, with_ocr=True
+                )
                 if settled_by_ocr:
                     logger.info(f'[WelfareDokan] 底部栏确认本场结算（剩余机会={settled_rem}）')
                 else:
@@ -2869,11 +2938,18 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                 logger.info(f'[WelfareDokan] 暂未到可放弃时间（{ntxt}），原地等待后重试放弃（绝不进攻馆主）')
                 sleep(4.0)
                 continue
-            if any(k in t.text for t in center_tokens for k in ('放弃', '再战', '保留', '赏金')) and self._click_ocr_keyword(
-                ('确定', '确认'), roi=(480, 340, 960, 560), control_name='道馆_确认放弃或投票'
-            ):
-                sleep(1.0)
-                continue
+            if any(k in t.text for t in center_tokens for k in ('放弃', '再战', '保留', '赏金')):
+                if any(k in t.text for t in center_tokens if t.cx >= 480 and t.cy >= 340 for k in ('确定', '确认')):
+                    self._capture_dokan_settlement_shot(
+                        round_num=round_num,
+                        stage=('VoteConfirmModal' if post_vote_clicks > 0 else 'AbandonModal'),
+                        recorder=recorder,
+                    )
+                if self._click_ocr_keyword(
+                    ('确定', '确认'), roi=(480, 340, 960, 560), control_name='道馆_确认放弃或投票'
+                ):
+                    sleep(1.0)
+                    continue
 
             # Step A: Click bottom-left 放弃突破 button (skip if we already voted and are awaiting tally)
             if not voted_abandon and not voted_post_abandon and (time.monotonic() - last_abandon_click) >= 3.0:
@@ -2984,10 +3060,12 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
             # HARD LOCK #1: check ALL 4 master templates EVERY single frame (<2ms)
             if self._is_master_phase_visible(check_ocr=False):
                 logger.info('[WelfareDokan] 战斗中检测到馆主阶段，立即退战绝不进攻馆主')
+                self._capture_dokan_settlement_shot(round_num=round_num, stage='MemberEnd', recorder=recorder)
                 self._quit_battle_safe(timeout=25.0, round_num=round_num, recorder=recorder)
                 return 'master'
 
             if self.appear(self.I_RYOU_DOKAN_CENTER_TOP) or self.appear(self.I_RYOU_DOKAN_FINDING_DOKAN):
+                self._capture_dokan_settlement_shot(round_num=round_num, stage='MemberEnd', recorder=recorder)
                 return 'lobby'
 
             if (
@@ -2996,6 +3074,7 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                 or self.appear(self.I_RYOU_DOKAN_FAILED_VOTE_KEEP_BOUNTY)
                 or self.appear(self.I_RYOU_DOKAN_FAILED_VOTE_BATTLE_AGAIN)
             ):
+                self._capture_dokan_settlement_shot(round_num=round_num, stage='MemberEnd', recorder=recorder)
                 return 'lobby'
 
             if (
@@ -3039,8 +3118,11 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                     badge_toks = self._ocr_region_tokens(roi=(1040, 160, 1275, 275), min_score=0.55)
                     if is_master_phase_text(badge_toks):
                         logger.info('[WelfareDokan] 准备界面 OCR 检测到馆主，立即中止并退出')
+                        self._capture_dokan_settlement_shot(round_num=round_num, stage='MemberEnd', recorder=recorder)
                         self._quit_battle_safe(timeout=25.0, round_num=round_num, recorder=recorder)
                         return 'master'
+                if battles_in_streak == 0:
+                    self._capture_dokan_settlement_shot(round_num=round_num, stage='BattleStart', recorder=recorder)
                 self.device.click_record_clear()
                 if has_in_field:
                     self.click(self.I_RYOU_DOKAN_IN_FIELD, interval=0.8)
@@ -3076,6 +3158,7 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                     continue
 
             sleep(0.4)
+        self._capture_dokan_settlement_shot(round_num=round_num, stage='MemberEnd', recorder=recorder)
         return 'timeout'
 
     def _run_welfare_dokan_round(
@@ -3117,6 +3200,7 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                 if not out_timer.started():
                     out_timer.start()
                 if out_timer.reached():
+                    self._capture_dokan_debug_shot(f'left_scene_r{round_num}')
                     logger.warning('[WelfareDokan] 长时间不在道馆场景，结束本场循环')
                     return 'won' if saw_victory else 'left_scene'
                 sleep(1.2)
@@ -3193,6 +3277,7 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                 if not priority_selected:
                     self._choose_welfare_attack_priority_safe(attack_priority=0, timeout=10.0)
                     priority_selected = True
+                    self._capture_dokan_settlement_shot(round_num=round_num, stage='Gather', recorder=recorder)
                 self.device.click_record_clear()
                 self.device.stuck_record_clear()
                 sleep(1.5)
@@ -3227,6 +3312,8 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                 continue
 
             sleep(1.0)
+        if not saw_victory:
+            self._capture_dokan_debug_shot(f'round_timeout_r{round_num}')
         return 'won' if saw_victory else 'timeout'
 
     def _run_welfare_dokan(self, cfg: Dokan) -> None:
@@ -3334,6 +3421,9 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                 # Still has attempts left after Round 1: exit finished lobby cleanly back to dokan map.
                 # After clicking confirm, wait up to 5s for the scene transition so we never double-click
                 # I_RYOU_DOKAN_DOKAN_QUIT and back all the way out to page_guild!
+                self._capture_dokan_settlement_shot(
+                    round_num=max(1, rounds_completed), stage='LobbyExitBefore', recorder=entry_recorder
+                )
                 exit_deadline = time.monotonic() + 18.0
                 left_finished = False
                 confirmed_exit_at = 0.0
@@ -3342,6 +3432,12 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                     _, sc_now = self._detect_welfare_scene(allow_ocr=False)
                     if sc_now != DokanScene.RYOU_DOKAN_SCENE_FINISHED:
                         left_finished = True
+                        self._capture_dokan_settlement_shot(
+                            round_num=max(1, rounds_completed),
+                            stage='LobbyExitAfter',
+                            recorder=entry_recorder,
+                            overwrite=True,
+                        )
                         break
                     if self.appear(self.I_RYOU_DOKAN_EXIT_ENSURE):
                         self.click(self.I_RYOU_DOKAN_EXIT_ENSURE, interval=1.2)
@@ -3378,6 +3474,7 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                 round_num = 2 if (remain == 1 or rounds_completed >= 1) else 1
                 recorder = {'captured_stages': set(), 'shots': [], 'ocr_extracts': {}}
                 cur_r2_grace = 25 if (round_num >= 2 or entry_round2_grace > 0) else 0
+                self._capture_dokan_settlement_shot(round_num=round_num, stage='EntryMap', recorder=recorder)
 
                 # Pre-check & build own Dokan right after entering map (BEFORE 20:30:00!)
                 if not own_dokan_ready:
@@ -3412,8 +3509,10 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                     if not self._wait_on_dokan_map_until(
                         wait_dt, label='准时开刷', round_num=round_num, recorder=recorder
                     ):
+                        self._capture_dokan_debug_shot(f'wait_map_lost_r{round_num}')
                         last_patrol_note = '待命期间偏离道馆地图'
                         break
+                    self._capture_dokan_settlement_shot(round_num=round_num, stage='PreStageEnd', recorder=recorder)
                     # Re-check scene in case a teammate opened a dokan while we staged
                     _, sc_after_wait = self._detect_welfare_scene(allow_ocr=True)
                     if sc_after_wait != DokanScene.RYOU_DOKAN_SCENE_FINDING_DOKAN:
@@ -3452,6 +3551,7 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                         break
 
                     last_patrol_note = info
+                    self._capture_dokan_settlement_shot(round_num=round_num, stage='WaveNoTarget', recorder=recorder)
                     cd_sec = getattr(self, '_last_cooldown_seconds', None) if status == 'cooldown' else None
                     if cd_sec is not None:
                         last_cooldown_sec = cd_sec
