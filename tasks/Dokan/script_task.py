@@ -39,6 +39,7 @@ from tasks.Dokan.welfare_logic import (
     compute_welfare_wave_wait,
     find_create_dokan_anchor,
     find_defense_people_anchor,
+    find_unfinished_battle_confirm_point,
     find_vote_button_ocr_center,
     has_my_vote_registered,
     has_opened_daruma_basket_colors,
@@ -47,7 +48,9 @@ from tasks.Dokan.welfare_logic import (
     is_dokan_vote_box_active,
     is_finding_dokan_map_by_ocr,
     is_master_phase_text,
+    is_own_dokan_info_panel_by_ocr,
     is_strict_xin_welfare_dokan,
+    is_unfinished_battle_prompt,
     is_vote_already_cast_text,
     parse_cooldown_seconds,
     parse_card_crop_tokens,
@@ -1120,6 +1123,41 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
         )
         return active, click_pt
 
+    def _close_own_dokan_info_panel_if_visible(self, center_tokens=None) -> bool:
+        """Detect & close the post-creation own-dokan info panel (已建立 / 道馆管理 / 阵容配置).
+
+        In 2026 Onmyoji UI the red (X) close button sits around (1085, 126) on 1280x720,
+        slightly left of upstream I_RYOU_DOKAN_DOKAN_INFO_CLOSE roi_back=(1150, 80, 100, 90).
+        """
+        img = getattr(self.device, 'image', None)
+        img_h, img_w = (int(img.shape[0]), int(img.shape[1])) if img is not None and hasattr(img, 'shape') else (720, 1280)
+        orig_roi_back = self.I_RYOU_DOKAN_DOKAN_INFO_CLOSE.roi_back
+        matched_close = False
+        close_pt = (int(round(img_w * 0.848)), int(round(img_h * 0.175)))
+        try:
+            self.I_RYOU_DOKAN_DOKAN_INFO_CLOSE.roi_back = (980, 60, 280, 130)
+            if self.appear(self.I_RYOU_DOKAN_DOKAN_INFO_CLOSE):
+                matched_close = True
+                cx, cy = self.I_RYOU_DOKAN_DOKAN_INFO_CLOSE.front_center()
+                close_pt = (int(round(cx)), int(round(cy)))
+        finally:
+            self.I_RYOU_DOKAN_DOKAN_INFO_CLOSE.roi_back = orig_roi_back
+
+        panel_by_ocr = bool(center_tokens and is_own_dokan_info_panel_by_ocr(center_tokens))
+        if not matched_close and not panel_by_ocr:
+            return False
+
+        logger.info(f'[WelfareDokan] 检测到本寮「已建立」道馆信息窗，点击关闭 {close_pt}')
+        for _ in range(3):
+            self.device.click_record_clear()
+            self.device.click(x=close_pt[0], y=close_pt[1], control_name='道馆_关闭已建立信息窗')
+            sleep(1.0)
+            self.screenshot()
+            check_toks = self._ocr_region_tokens(roi=(160, 120, 980, 620), min_score=0.50, offset_global=True)
+            if not is_own_dokan_info_panel_by_ocr(check_toks):
+                break
+        return True
+
     def _ensure_own_dokan_created(
         self,
         full_tokens=None,
@@ -1140,35 +1178,82 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
         logger.info('[WelfareDokan] 检测到本寮尚未建立道馆，尝试自动建立道馆...')
         self._dismiss_dokan_detail_popup(timeout=2.5)
         deadline = time.monotonic() + max(10.0, float(timeout))
-        confirmed_once = False
+        confirm_clicks = 0
         last_open_click = 0.0
 
         while time.monotonic() < deadline:
             self.screenshot()
-            if self.appear(self.I_RYOU_DOKAN_DOKAN_INFO_CLOSE):
-                self.ui_click_until_disappear(self.I_RYOU_DOKAN_DOKAN_INFO_CLOSE, interval=1.2)
-                sleep(1.0)
+            if self._close_own_dokan_info_panel_if_visible():
                 logger.info('[WelfareDokan] 已成功建立本寮道馆并关闭信息窗')
                 return True, 'created_dokan', False
 
-            if self.appear(self.I_RYOU_DOKAN_CREATE_DOKAN_ENSURE) or self.appear(self.I_RYOU_DOKAN_EXIT_ENSURE):
-                btn = (
-                    self.I_RYOU_DOKAN_CREATE_DOKAN_ENSURE
-                    if self.appear(self.I_RYOU_DOKAN_CREATE_DOKAN_ENSURE)
-                    else self.I_RYOU_DOKAN_EXIT_ENSURE
-                )
-                self.click(btn, interval=1.2)
-                confirmed_once = True
+            has_create_ensure = self.appear(self.I_RYOU_DOKAN_CREATE_DOKAN_ENSURE)
+            has_exit_ensure = self.appear(self.I_RYOU_DOKAN_EXIT_ENSURE)
+            if has_create_ensure or has_exit_ensure:
+                if confirm_clicks >= 2:
+                    self._capture_dokan_debug_shot('create_dokan_blocked')
+                    self._click_ocr_keyword(
+                        ('返回', '取消'), roi=(380, 360, 660, 520), control_name='道馆_取消建馆弹窗'
+                    )
+                    logger.warning('[WelfareDokan] 连续点击「建立」未生效（可能处于被破重建冷却中），稍后重试')
+                    return False, '重建道馆暂受阻（可能处于重建冷却中）', False
+                btn = self.I_RYOU_DOKAN_CREATE_DOKAN_ENSURE if has_create_ensure else self.I_RYOU_DOKAN_EXIT_ENSURE
+                self.device.click_record_clear()
+                self.click(btn, interval=1.0)
+                confirm_clicks += 1
                 deadline = max(deadline, time.monotonic() + 12.0)
-                sleep(1.5)
+                sleep(0.7)
+                self.screenshot()
+                toast_toks = self._ocr_region_tokens(roi=(200, 120, 1100, 580), min_score=0.50, offset_global=True)
+                if self._close_own_dokan_info_panel_if_visible(toast_toks):
+                    logger.info('[WelfareDokan] 已成功建立本寮道馆并关闭信息窗')
+                    return True, 'created_dokan', False
+                t_cat, t_txt = classify_dokan_notice(toast_toks)
+                if t_cat == 'cooldown':
+                    cd_sec = parse_cooldown_seconds(toast_toks)
+                    if cd_sec is not None:
+                        self._last_cooldown_seconds = cd_sec
+                    self._capture_dokan_debug_shot('create_dokan_cd')
+                    self._click_ocr_keyword(
+                        ('返回', '取消'), roi=(380, 360, 660, 520), control_name='道馆_关闭建馆冷却弹窗'
+                    )
+                    logger.warning(f'[WelfareDokan] 重建道馆冷却中: {t_txt} (cd={cd_sec}s)')
+                    return False, f'重建道馆冷却中（{t_txt}）', False
+                if t_cat in ('no_permission', 'insufficient_funds', 'insufficient_medals'):
+                    self._capture_dokan_debug_shot(f'create_dokan_{t_cat}')
+                    self._click_ocr_keyword(
+                        ('返回', '取消', '确定', '确认'), roi=(380, 340, 960, 560), control_name='道馆_关闭建馆受阻'
+                    )
+                    label_map = {
+                        'no_permission': '本寮未建立道馆且当前账号无建馆权限',
+                        'insufficient_funds': '本寮未建立道馆且寮资金不足',
+                        'insufficient_medals': '本寮未建立道馆且寮勋章不足',
+                    }
+                    return False, label_map[t_cat], True
+                sleep(0.8)
                 continue
 
             center_tokens = self._ocr_region_tokens(
-                roi=(220, 120, 1080, 580), min_score=0.50, offset_global=True
+                roi=(160, 120, 1080, 620), min_score=0.50, offset_global=True
             )
+            if self._close_own_dokan_info_panel_if_visible(center_tokens):
+                logger.info('[WelfareDokan] OCR 确认已成功建立本寮道馆并关闭信息窗')
+                return True, 'created_dokan', False
+
             notice_cat, notice_txt = classify_dokan_notice(center_tokens)
+            if notice_cat == 'cooldown':
+                cd_sec = parse_cooldown_seconds(center_tokens)
+                if cd_sec is not None:
+                    self._last_cooldown_seconds = cd_sec
+                self._capture_dokan_debug_shot('create_dokan_cd')
+                self._click_ocr_keyword(
+                    ('返回', '取消', '确定', '确认'), roi=(380, 340, 960, 560), control_name='道馆_关闭建馆冷却'
+                )
+                logger.warning(f'[WelfareDokan] 重建道馆冷却中: {notice_txt} (cd={cd_sec}s)')
+                return False, f'重建道馆冷却中（{notice_txt}）', False
             if notice_cat in ('no_permission', 'insufficient_funds', 'insufficient_medals'):
                 logger.warning(f'[WelfareDokan] 自动建立道馆被阻止: {notice_cat} ({notice_txt})')
+                self._capture_dokan_debug_shot(f'create_dokan_{notice_cat}')
                 self._click_ocr_keyword(
                     ('确定', '确认', '取消', '知道了'),
                     roi=(420, 340, 960, 580),
@@ -1181,23 +1266,23 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                 }
                 return False, label_map[notice_cat], True
 
-            if not confirmed_once and self._click_ocr_keyword(
-                ('确定', '确认', '建立'),
-                roi=(480, 340, 960, 560),
+            if confirm_clicks < 2 and self._click_ocr_keyword(
+                ('建立', '确定', '确认'),
+                roi=(640, 360, 960, 520),
                 control_name='道馆_确认建立道馆',
             ):
-                confirmed_once = True
+                confirm_clicks += 1
                 deadline = max(deadline, time.monotonic() + 12.0)
-                sleep(1.5)
+                sleep(0.8)
                 continue
 
-            if confirmed_once:
+            if confirm_clicks > 0:
                 still_active, still_pt = self._is_create_dokan_active()
                 if still_pt is not None and not still_active:
                     logger.info('[WelfareDokan] 「建立道馆」按钮已变灰，确认建馆成功')
                     return True, 'created_dokan', False
 
-            open_cd = 6.0 if confirmed_once else 2.2
+            open_cd = 6.0 if confirm_clicks > 0 else 2.2
             if time.monotonic() - last_open_click >= open_cd:
                 last_open_click = time.monotonic()
                 self.device.click_record_clear()
@@ -1205,13 +1290,17 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
             sleep(0.8)
 
         self.screenshot()
+        if self._close_own_dokan_info_panel_if_visible(
+            self._ocr_region_tokens(roi=(160, 120, 1080, 620), min_score=0.50, offset_global=True)
+        ):
+            return True, 'created_dokan', False
         still_active, still_pt = self._is_create_dokan_active()
         if still_pt is not None and not still_active:
             logger.info('[WelfareDokan] 「建立道馆」按钮已变灰，确认建馆成功')
             return True, 'created_dokan', False
         self._capture_dokan_debug_shot('create_dokan_timeout')
-        logger.warning('[WelfareDokan] 自动建立道馆超时（可能无权限或条件不足）')
-        return False, '本寮未建立道馆且自动建立超时（可能无建馆权限）', True
+        logger.warning('[WelfareDokan] 自动建立道馆超时（可能处于重建冷却或权限不足）')
+        return False, '自动建立道馆超时（可能处于重建冷却），稍后重试', False
 
     def _detect_welfare_scene(self, allow_ocr: bool = False) -> tuple[bool, DokanScene]:
         """Enhanced scene detector that fixes upstream gathering/fighting/lobby/finished blind spots."""
@@ -3062,24 +3151,205 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
         self.screenshot()
         return True
 
+    def _reenter_game_after_force_close(
+        self,
+        *,
+        round_num: int = 1,
+        recorder: dict | None = None,
+        timeout: float = 180.0,
+    ) -> str:
+        """Relaunch Onmyoji after a Round-1 force-close wait and detect the resulting state.
+
+        Unlike ``Restart.LoginHandler`` (which clicks Cancel on unfinished battles), this
+        method explicitly clicks **Yes / Confirm** on ``有未完成的战斗，是否继续`` so any
+        remaining members are cleanly finished with our normal loop, or returns ``'yard'``
+        when the server already finished all 160 members with no prompt.
+
+        Returns one of: ``'resumed_battle'``, ``'in_dokan'``, ``'yard'``, ``'failed'``.
+        """
+        from module.login_notices import LoginNotices
+        from module.role_profiles import PATTERN, get as role_profile
+        from module.role_vision import confirm_entry, is_role_confirmation, kind as vision_kind
+        from tasks.GameUi.courtyard_hud import courtyard_controls, town_landmarks
+        from tasks.GameUi.game_ui import GameUi
+        from tasks.GameUi.page import page_main
+
+        logger.info(f'[WelfareDokan][大退] 静默等待结束，重新拉起阴阳师核查第 {round_num} 场进度...')
+        try:
+            self.device.app_start()
+        except Exception as exc:
+            logger.warning(f'[WelfareDokan][大退] 重新拉起游戏异常: {exc}')
+            return 'failed'
+
+        sleep(4.0)
+        notices = LoginNotices()
+        deadline = time.monotonic() + max(60.0, float(timeout))
+        title_since: float | None = None
+        last_title_tap = 0.0
+        last_modal_ocr = 0.0
+        clicked_resume = False
+        yard_seen_since: float | None = None
+
+        while time.monotonic() < deadline:
+            self.device.stuck_record_clear()
+            self.device.click_record_clear()
+            try:
+                self.device.screenshot()
+            except Exception:
+                sleep(1.5)
+                continue
+            img = getattr(self.device, 'image', None)
+            if img is None or not hasattr(img, 'shape') or len(img.shape) < 3:
+                sleep(1.0)
+                continue
+
+            # Priority 1: Already inside battle / Dokan / Daruma reward
+            if self._capture_opened_daruma_if_visible(round_num=round_num, recorder=recorder, check_ocr=False):
+                return 'in_dokan'
+            if self._is_master_phase_visible(check_ocr=False):
+                self._capture_dokan_settlement_shot(round_num=round_num, stage='ForceCloseMaster', recorder=recorder)
+                return 'in_dokan'
+            if (
+                self.appear(self.I_RYOU_DOKAN_FIGHTING, threshold=0.75)
+                or self.appear(self.I_RYOU_DOKAN_IN_FIELD)
+                or self.appear(self.I_PREPARE_HIGHLIGHT)
+            ):
+                self._capture_dokan_settlement_shot(round_num=round_num, stage='ForceCloseResumed', recorder=recorder)
+                return 'resumed_battle'
+            if (
+                self.appear(self.I_RYOU_DOKAN_CENTER_TOP)
+                or self.appear(self.I_RYOU_DOKAN_FINDING_DOKAN)
+                or self.appear(self.I_RYOU_DOKAN_TOPPA_RANK)
+                or self.appear(self.I_RYOU_DOKAN_FAILED_VOTE_BATTLE_AGAIN)
+                or self.appear(self.I_RYOU_DOKAN_FAILED_VOTE_KEEP_BOUNTY)
+                or self.appear(self.I_RYOU_DOKAN_ABANDONED_TOPPA_ABANDONED)
+            ):
+                return 'in_dokan'
+
+            bgr = np.ascontiguousarray(img[:, :, ::-1])
+            page_kind = vision_kind(bgr)
+
+            # Priority 2: Check 「有未完成的战斗，是否继续」 BEFORE any login-notice dismissal!
+            now_m = time.monotonic()
+            should_check_modal = (
+                page_kind not in ('title', 'role_confirm')
+                and (
+                    (now_m - last_modal_ocr) >= 1.5
+                    or (page_kind == 'yard' and yard_seen_since is None)
+                )
+            )
+            if should_check_modal:
+                last_modal_ocr = now_m
+                modal_toks = self._ocr_region_tokens(
+                    roi=(240, 160, 1040, 560), min_score=0.50, offset_global=True
+                )
+                if is_unfinished_battle_prompt(modal_toks):
+                    self._capture_dokan_settlement_shot(
+                        round_num=round_num,
+                        stage='ForceCloseResumeModal',
+                        recorder=recorder,
+                        overwrite=True,
+                        with_ocr=True,
+                    )
+                    pt = find_unfinished_battle_confirm_point(modal_toks) or (745, 435)
+                    logger.info(f'[WelfareDokan][大退] 检测到「有未完成的战斗，是否继续」，点击「是」{pt} 接回继续打')
+                    self.device.click(x=pt[0], y=pt[1], control_name='道馆_大退重连继续战斗')
+                    clicked_resume = True
+                    yard_seen_since = None
+                    sleep(2.5)
+                    continue
+
+            # Priority 3: Title / Role confirm / Town / Clean Yard
+            if page_kind == 'title':
+                yard_seen_since = None
+                if title_since is None:
+                    title_since = now_m
+                if (now_m - title_since) >= 2.0 and (now_m - last_title_tap) >= 6.0:
+                    last_title_tap = now_m
+                    logger.info('[WelfareDokan][大退] 标题页点击进入游戏')
+                    self.device.click(x=640, y=590, control_name='道馆_大退标题页进入')
+                sleep(1.0)
+                continue
+            title_since = None
+
+            if PATTERN.fullmatch(self.config.config_name) and is_role_confirmation(bgr):
+                row = role_profile(self.config.config_name)
+                if row is not None:
+                    confirm_entry(bgr, row['recognized_name'], row['zone'], row['manual_name'], row['ocr_at_edit'])
+                    sleep(2.0)
+                    continue
+
+            if town_landmarks(self):
+                GameUi(self.config, self.device).goto_page(page_main, timeout=45)
+                continue
+
+            if page_kind == 'yard' or courtyard_controls(self):
+                if yard_seen_since is None:
+                    yard_seen_since = now_m
+                    sleep(2.5)
+                    continue
+                if (now_m - yard_seen_since) >= 2.5:
+                    # Final double-check that no delayed unfinished-battle modal popped over the yard
+                    recheck_toks = self._ocr_region_tokens(
+                        roi=(240, 160, 1040, 560), min_score=0.50, offset_global=True
+                    )
+                    if is_unfinished_battle_prompt(recheck_toks):
+                        self._capture_dokan_settlement_shot(
+                            round_num=round_num,
+                            stage='ForceCloseResumeModal',
+                            recorder=recorder,
+                            overwrite=True,
+                            with_ocr=True,
+                        )
+                        pt = find_unfinished_battle_confirm_point(recheck_toks) or (745, 435)
+                        logger.info(f'[WelfareDokan][大退] 庭院延迟检测到未完成战斗弹窗，点击「是」{pt}')
+                        self.device.click(x=pt[0], y=pt[1], control_name='道馆_大退重连继续战斗')
+                        clicked_resume = True
+                        yard_seen_since = None
+                        sleep(2.5)
+                        continue
+                    self._capture_dokan_settlement_shot(round_num=round_num, stage='ForceCloseYard', recorder=recorder)
+                    return 'yard'
+
+            # Priority 4: Routine login notices (announcements, buff panels, etc.)
+            if notices.handle(bgr, lambda x, y: self.device.click(x=x, y=y, control_name='道馆_大退关登录弹窗')):
+                sleep(0.8)
+                continue
+
+            if clicked_resume:
+                sleep(1.2)
+            else:
+                sleep(1.0)
+
+        self._capture_dokan_debug_shot(f'force_close_reenter_timeout_r{round_num}')
+        logger.warning(f'[WelfareDokan][大退] 第 {round_num} 场大退重进游戏超时')
+        return 'failed'
+
     def _fight_welfare_members_loop(
         self,
         round_deadline: float,
         *,
         round_num: int = 1,
         recorder: dict | None = None,
+        force_close_after_second_prepare: bool = False,
     ) -> str:
         """Fight consecutive dokan members using locked default lineup.
 
         NEVER clicks prepare or enters battle once ANY master phase indicator appears.
         Captures the opened Daruma 「获得奖励」 reward grid before dismissing it!
-        Uses <5ms template + HSV checks per frame and reserves heavy CPU OCR for
-        fresh battle entry, near-threshold master templates, and stalled unknown screens.
+        When ``force_close_after_second_prepare=True``, beats Member #1, waits for Member #2's
+        prepare screen, clicks prepare and confirms combat entry, then returns ``'force_close_ready'``.
         """
-        logger.info('[WelfareDokan] 进入成员连战循环（使用游戏锁定默认阵容，严格禁打馆主）')
+        mode_tag = '大退托管模式：打完第1个、第2个点准备后大退' if force_close_after_second_prepare else '正常连战模式'
+        logger.info(f'[WelfareDokan] 进入成员连战循环（{mode_tag}，使用游戏锁定默认阵容，严格禁打馆主）')
         battles_in_streak = 0
         last_seen_battle_ui = time.monotonic()
         last_fallback_ocr = 0.0
+        # Force-close state machine: 0=member1 prepare -> 1=member1 fighting -> 2=member2 prepare -> trigger
+        fc_phase = 0
+        member1_clicked_at = 0.0
+        member1_fighting_since = 0.0
+        member2_clicked_at = 0.0
         while time.monotonic() < round_deadline:
             self.screenshot()
             self.device.stuck_record_add('BATTLE_STATUS_S')
@@ -3131,7 +3401,21 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
 
             # Active member combat: keep loop light (<5ms/frame) so CPU stays free and sweep runs fast
             if self.appear(self.I_RYOU_DOKAN_FIGHTING, threshold=0.75):
-                last_seen_battle_ui = time.monotonic()
+                now_f = time.monotonic()
+                last_seen_battle_ui = now_f
+                if force_close_after_second_prepare:
+                    if fc_phase == 0:
+                        fc_phase = 1
+                        member1_fighting_since = now_f
+                        logger.info('[WelfareDokan][大退] 第 1 个成员已进入战斗，等待打完进入第 2 个成员准备界面...')
+                    elif fc_phase == 2 and member2_clicked_at > 0.0:
+                        self._capture_dokan_settlement_shot(
+                            round_num=round_num, stage='ForceCloseTrigger', recorder=recorder
+                        )
+                        logger.info(
+                            f'[WelfareDokan][大退] 第 2 个成员已点准备并确认进入战斗（场次=R{round_num}），立即大退托管'
+                        )
+                        return 'force_close_ready'
                 sleep(0.2)
                 continue
 
@@ -3140,7 +3424,8 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
             has_in_field = self.appear(self.I_RYOU_DOKAN_IN_FIELD)
             has_prepare = (not has_in_field) and self.appear(self.I_PREPARE_HIGHLIGHT)
             if has_in_field or has_prepare:
-                last_seen_battle_ui = time.monotonic()
+                now_p = time.monotonic()
+                last_seen_battle_ui = now_p
                 master_prepare_near = (
                     getattr(self.I_RYOU_DOKAN_BATTLE_MASTER_FIRST, 'score', -1.0) >= 0.62
                     or getattr(self.I_RYOU_DOKAN_BATTLE_MASTER_SECOND, 'score', -1.0) >= 0.62
@@ -3154,14 +3439,46 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                         return 'master'
                 if battles_in_streak == 0:
                     self._capture_dokan_settlement_shot(round_num=round_num, stage='BattleStart', recorder=recorder)
+
+                if force_close_after_second_prepare and fc_phase == 1 and (now_p - member1_fighting_since) >= 2.0:
+                    fc_phase = 2
+                    member2_clicked_at = 0.0
+                    self._capture_dokan_settlement_shot(
+                        round_num=round_num, stage='ForceCloseM2Prep', recorder=recorder
+                    )
+                    logger.info('[WelfareDokan][大退] 第 1 个成员已击败，进入第 2 个成员准备界面，点准备后大退')
+
                 self.device.click_record_clear()
-                if has_in_field:
+                clicked_now = (
                     self.click(self.I_RYOU_DOKAN_IN_FIELD, interval=0.3)
-                else:
-                    self.click(self.I_PREPARE_HIGHLIGHT, interval=0.3)
-                battles_in_streak += 1
+                    if has_in_field
+                    else self.click(self.I_PREPARE_HIGHLIGHT, interval=0.3)
+                )
+                if clicked_now:
+                    if force_close_after_second_prepare:
+                        if fc_phase == 0 and member1_clicked_at <= 0.0:
+                            member1_clicked_at = now_p
+                        elif fc_phase == 2 and member2_clicked_at <= 0.0:
+                            member2_clicked_at = now_p
+                    battles_in_streak += 1
                 sleep(0.15)
                 continue
+
+            # Transition detection when prepare button vanished after clicking (even if fighting icon delayed)
+            if force_close_after_second_prepare:
+                now_t = time.monotonic()
+                if fc_phase == 0 and member1_clicked_at > 0.0 and (now_t - member1_clicked_at) >= 2.2:
+                    fc_phase = 1
+                    member1_fighting_since = now_t
+                    logger.info('[WelfareDokan][大退] 第 1 个成员准备按钮已消失，判定开战中，等待第 2 个成员...')
+                elif fc_phase == 2 and member2_clicked_at > 0.0 and (now_t - member2_clicked_at) >= 1.5:
+                    self._capture_dokan_settlement_shot(
+                        round_num=round_num, stage='ForceCloseTrigger', recorder=recorder
+                    )
+                    logger.info(
+                        f'[WelfareDokan][大退] 第 2 个成员已点准备进入战斗（场次=R{round_num}），立即大退托管'
+                    )
+                    return 'force_close_ready'
 
             # Stalled/unrecognized screen fallback (>=6s without battle/prepare UI): run full OCR safety check
             now_m = time.monotonic()
@@ -3199,11 +3516,14 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
         timeout: float = 42 * 60,
         round_num: int = 1,
         recorder: dict | None = None,
+        force_close_enable: bool = False,
+        force_close_wait_min: int = 10,
     ) -> str:
-        """Execute one full welfare dokan round: gather -> sweep members -> abandon at master."""
+        """Execute one full welfare dokan round: gather -> sweep (or force-close) members -> abandon at master."""
         round_deadline = time.monotonic() + float(timeout)
         priority_selected = False
         saw_victory = False
+        force_close_done = False
         out_timer = Timer(45)
         last_scene_ocr = 0.0
 
@@ -3324,8 +3644,65 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
 
             if scene in (DokanScene.RYOU_DOKAN_SCENE_IN_FIELD, DokanScene.RYOU_DOKAN_SCENE_FIGHTING):
                 outcome = self._fight_welfare_members_loop(
-                    round_deadline, round_num=round_num, recorder=recorder
+                    round_deadline,
+                    round_num=round_num,
+                    recorder=recorder,
+                    force_close_after_second_prepare=bool(force_close_enable and not force_close_done),
                 )
+                if outcome == 'force_close_ready':
+                    force_close_done = True
+                    if not want_second_round:
+                        # Final round of the day: force-stop and finish immediately (mail delivers rewards)
+                        logger.info(
+                            f'[WelfareDokan][大退] 第 {round_num} 场（末场）已触发大退托管，直接关闭游戏并交由邮件自动发奖'
+                        )
+                        try:
+                            self.device.app_stop()
+                            sleep(1.5)
+                        except Exception as exc:
+                            logger.warning(f'[WelfareDokan][大退] 末场停止游戏异常（将由调度收尾补停）: {exc}')
+                        self.force_quit_handoff = True
+                        return 'force_closed_final'
+
+                    # Round 1: force-stop, wait silently for N minutes (default 10m), then re-enter for abandon + vote
+                    wait_sec = max(180, int(force_close_wait_min) * 60)
+                    wake_str = (now_naive_shanghai() + timedelta(seconds=wait_sec)).strftime('%H:%M:%S')
+                    logger.info(
+                        f'[WelfareDokan][大退] 第 {round_num} 场已触发大退托管，关闭游戏并静默等待 '
+                        f'{force_close_wait_min} 分钟（预计 {wake_str} 重新上线检查并放弃再战）'
+                    )
+                    try:
+                        self.device.app_stop()
+                    except Exception as exc:
+                        logger.warning(f'[WelfareDokan][大退] 停止游戏进程异常: {exc}')
+                    wait_end = time.monotonic() + wait_sec
+                    while time.monotonic() < wait_end:
+                        self.device.stuck_record_clear()
+                        self.device.click_record_clear()
+                        sleep(min(5.0, max(0.5, wait_end - time.monotonic())))
+
+                    round_deadline = max(round_deadline, time.monotonic() + 30 * 60)
+                    out_timer.clear()
+                    re_status = self._reenter_game_after_force_close(
+                        round_num=round_num, recorder=recorder, timeout=180.0
+                    )
+                    if re_status == 'resumed_battle':
+                        logger.info('[WelfareDokan][大退] 已接回未完成战斗，切换正常连战打完剩余成员')
+                        continue
+                    if re_status == 'in_dokan':
+                        logger.info('[WelfareDokan][大退] 重进后已在道馆内，继续正常放弃与投票流程')
+                        continue
+                    if re_status == 'yard':
+                        logger.info('[WelfareDokan][大退] 无未完成战斗提示（成员已清完），进入道馆执行放弃与投票')
+                        ok_back, _ = self._goto_dokan_scene_safe(
+                            timeout=75.0, round_num=round_num, recorder=recorder
+                        )
+                        if ok_back:
+                            continue
+                        self._capture_dokan_debug_shot(f'force_close_goto_dokan_fail_r{round_num}')
+                        return 'timeout'
+                    return 'timeout'
+
                 if outcome == 'master':
                     ab_res = self._abandon_and_vote_safe(
                         want_second_round=want_second_round,
@@ -3364,6 +3741,8 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
         interval_min = max(1, int(wcfg.patrol_interval_minutes or 2))
         daily_max_rounds = max(1, min(2, int(wcfg.daily_max_rounds or 2)))
         badge_kw = str(getattr(wcfg, 'badge_keyword', '鑫') or '鑫').strip() or '鑫'
+        force_close_enable = bool(getattr(wcfg, 'force_close_battle_enable', True))
+        force_close_wait_min = max(3, min(25, int(getattr(wcfg, 'force_close_wait_minutes', 10) or 10)))
 
         now = now_naive_shanghai()
         cfg.attack_count_config.init_attack_count(callback=self.config.save)
@@ -3423,6 +3802,7 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
         opened_guilds: list[str] = []
         completed_today = False
         won_dokan_today = False
+        force_closed_final = False
         abandon_blocked_note = ''
         fatal_today_note = ''
         last_patrol_note = ''
@@ -3507,11 +3887,15 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                 cur_r2_grace = 25 if (round_num >= 2 or entry_round2_grace > 0) else 0
                 self._capture_dokan_settlement_shot(round_num=round_num, stage='EntryMap', recorder=recorder)
 
-                # Pre-check & build own Dokan right after entering map (BEFORE 20:30:00!)
+                # Pre-check & build own Dokan right after entering map (BEFORE 20:30:00 and before R2!)
                 if not own_dokan_ready:
+                    self._last_cooldown_seconds = None
                     full_toks = self._ocr_region_tokens(min_score=0.45)
                     ready, create_note, fatal_today = self._ensure_own_dokan_created(full_toks)
                     if not ready:
+                        cd_from_create = getattr(self, '_last_cooldown_seconds', None)
+                        if cd_from_create is not None:
+                            last_cooldown_sec = cd_from_create
                         if fatal_today:
                             completed_today = True
                             fatal_today_note = create_note
@@ -3633,6 +4017,8 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                     want_second_round=want_second,
                     round_num=round_num,
                     recorder=recorder,
+                    force_close_enable=force_close_enable,
+                    force_close_wait_min=force_close_wait_min,
                 )
                 self._append_dokan_round_record(
                     round_num=round_num,
@@ -3641,6 +4027,11 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                     recorder=recorder,
                 )
                 rounds_completed += 1
+                own_dokan_ready = False
+                if round_outcome == 'force_closed_final':
+                    force_closed_final = True
+                    completed_today = True
+                    break
                 if round_outcome == 'won':
                     won_dokan_today = True
                     completed_today = True
@@ -3675,6 +4066,8 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                 want_second_round=want_second,
                 round_num=round_num,
                 recorder=recorder,
+                force_close_enable=force_close_enable,
+                force_close_wait_min=force_close_wait_min,
             )
             self._append_dokan_round_record(
                 round_num=round_num,
@@ -3683,6 +4076,11 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                 recorder=recorder,
             )
             rounds_completed += 1
+            own_dokan_ready = False
+            if round_outcome == 'force_closed_final':
+                force_closed_final = True
+                completed_today = True
+                break
             if round_outcome == 'won':
                 won_dokan_today = True
                 completed_today = True
@@ -3696,7 +4094,8 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                 break
             sleep(2.0)
 
-        self._goto_main_safe(timeout=45.0)
+        if not force_closed_final:
+            self._goto_main_safe(timeout=45.0)
         now_done = now_naive_shanghai()
         done_today = completed_today or (rounds_completed >= daily_max_rounds)
         round2_pending = (not done_today) and (
@@ -3717,6 +4116,12 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
 
         if fatal_today_note:
             self.result_message = f'{fatal_today_note}，已排至明日 {next_dt.strftime("%H:%M")}'
+        elif force_closed_final:
+            gtxt = f'（{"、".join(opened_guilds)}）' if opened_guilds else ''
+            self.result_message = (
+                f'鑫鑫子福利寮道馆已完成 {len(opened_guilds)} 场{gtxt}，'
+                f'末场已大退托管等待邮件发奖，已排至明日 {next_dt.strftime("%H:%M")}'
+            )
         elif won_dokan_today:
             gtxt = f'（{"、".join(opened_guilds)}）' if opened_guilds else ''
             self.result_message = f'今日道馆已突破成功{gtxt}，已排至明日 {next_dt.strftime("%H:%M")}'

@@ -823,6 +823,81 @@ def is_finding_dokan_map_by_ocr(tokens: Sequence[OcrToken]) -> bool:
     return bool(has_map_hint and has_drawer_hint)
 
 
+_OWN_DOKAN_INFO_MARKERS = ("已建立", "道馆管理", "阵容配置", "总成员数", "防守阴阳师")
+_UNFINISHED_BATTLE_CUES = (
+    "未完成的战斗",
+    "未完成战斗",
+    "战斗未完成",
+    "未结束的战斗",
+    "上次战斗",
+    "继续战斗",
+    "返回战斗",
+    "重新连接",
+    "是否继续",
+)
+_UNFINISHED_BATTLE_CONFIRM_LABELS = ("是", "确定", "确认", "继续")
+
+
+def is_own_dokan_info_panel_by_ocr(tokens: Sequence[OcrToken]) -> bool:
+    """Detect the post-creation own-dokan management panel (已建立 / 道馆管理 / 阵容配置)."""
+    joined = "|".join(normalize_ocr_text(t.text) for t in tokens if normalize_ocr_text(t.text))
+    if not joined:
+        return False
+    hits = sum(1 for marker in _OWN_DOKAN_INFO_MARKERS if marker in joined)
+    return hits >= 2
+
+
+def is_unfinished_battle_prompt(tokens: Sequence[OcrToken]) -> bool:
+    """Detect the post-force-close re-login prompt ``有未完成的战斗，是否继续``."""
+    joined = "|".join(normalize_ocr_text(t.text) for t in tokens if normalize_ocr_text(t.text))
+    if not joined:
+        return False
+    has_strong_cue = any(
+        cue in joined
+        for cue in (
+            "未完成的战斗",
+            "未完成战斗",
+            "战斗未完成",
+            "未结束的战斗",
+            "上次战斗",
+            "继续战斗",
+            "返回战斗",
+        )
+    )
+    if has_strong_cue:
+        return True
+    has_battle = "战斗" in joined or "道馆" in joined
+    has_unfinished_or_resume = any(k in joined for k in ("未完成", "未结束", "是否继续", "重新连接", "重连"))
+    return bool(has_battle and has_unfinished_or_resume)
+
+
+def find_unfinished_battle_confirm_point(
+    tokens: Sequence[OcrToken],
+    *,
+    min_x: float = 580.0,
+    min_y: float = 330.0,
+) -> tuple[int, int] | None:
+    """Locate the right-side confirm button (``是`` / ``确定`` / ``确认`` / ``继续``) on the resume-battle modal."""
+    best: tuple[int, float, int, int] | None = None
+    for tok in tokens:
+        if tok.cx < min_x or tok.cy < min_y:
+            continue
+        txt = normalize_ocr_text(tok.text)
+        if not txt or len(txt) > 4:
+            continue
+        if any(neg in txt for neg in ("否", "取消", "放弃", "不")):
+            continue
+        for prio, kw in enumerate(_UNFINISHED_BATTLE_CONFIRM_LABELS):
+            if txt == kw or (len(txt) <= 3 and kw in txt):
+                cand = (prio, -tok.score, int(round(tok.cx)), int(round(tok.cy)))
+                if best is None or cand < best:
+                    best = cand
+                break
+    if best is None:
+        return None
+    return (best[2], best[3])
+
+
 def is_vote_already_cast_text(tokens: Sequence[OcrToken]) -> bool:
     """Return True when the right-side guild vote box indicates we already voted."""
     for tok in tokens:

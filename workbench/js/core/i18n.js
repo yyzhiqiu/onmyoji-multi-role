@@ -92,6 +92,10 @@ export const RV_FALLBACK_I18N = {
   badge_keyword: "福利寮寮徽字样",
   welfare_badge_keyword_help: "用于识别福利寮寮徽的核心关键字（默认「鑫」）",
   welfare_min_people_help: "福利寮最低防守人数要求（0 表示不限制，至少 1 人）",
+  force_close_battle_enable: "成员大退托管模式",
+  welfare_force_close_enable_help: "打完第 1 个成员、第 2 个成员点完准备后立刻大退托管：第 1 场等 10 分钟重进放弃并投再战，第 2 场大退后直接收尾等邮件",
+  force_close_wait_minutes: "第 1 场大退等待（分钟）",
+  welfare_force_close_wait_help: "第 1 场大退后保持游戏关闭等待几分钟再上线（默认 10 分钟）",
 };
 
 export const RV_ENUM_I18N = {

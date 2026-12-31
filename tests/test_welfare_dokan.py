@@ -22,6 +22,7 @@ from tasks.Dokan.welfare_logic import (
     compute_welfare_wave_wait,
     find_create_dokan_anchor,
     find_defense_people_anchor,
+    find_unfinished_battle_confirm_point,
     find_vote_button_ocr_center,
     has_my_vote_registered,
     has_opened_daruma_basket_colors,
@@ -30,7 +31,9 @@ from tasks.Dokan.welfare_logic import (
     is_dokan_vote_box_active,
     is_finding_dokan_map_by_ocr,
     is_master_phase_text,
+    is_own_dokan_info_panel_by_ocr,
     is_strict_xin_welfare_dokan,
+    is_unfinished_battle_prompt,
     is_vote_already_cast_text,
     parse_card_crop_tokens,
     parse_cooldown_seconds,
@@ -841,6 +844,52 @@ class TestDispatcherDokanPrecheck(unittest.TestCase):
             }
             self.assertFalse(role_idle.has_upcoming_welfare_dokan(plan_tomorrow, now_ts, "acct1"))
             self.assertTrue(role_idle.still_idle(plan_tomorrow, now_ts, "acct1"))
+
+    def test_own_dokan_info_panel_and_unfinished_battle_prompt(self):
+        # Post-creation own-dokan info window (已建立 / 道馆管理 / 阵容配置 / 防守阴阳师)
+        info_toks = [
+            _tok("总成员数: 25人", 300, 200),
+            _tok("已建立", 205, 530),
+            _tok("道馆管理", 310, 520),
+            _tok("阵容配置", 310, 590),
+            _tok("防守阴阳师", 820, 320),
+        ]
+        self.assertTrue(is_own_dokan_info_panel_by_ocr(info_toks))
+        # Confirm-create modal is NOT the post-creation info panel
+        modal_toks = [
+            _tok("确定消耗70创建道馆?", 640, 250),
+            _tok("返回", 516, 434),
+            _tok("建立", 823, 434),
+        ]
+        self.assertFalse(is_own_dokan_info_panel_by_ocr(modal_toks))
+
+        # Unfinished battle resume prompt after force-close -> must click right-side 「是」/「确定」, NEVER 「否」
+        resume_yes_no = [
+            _tok("您有未完成的战斗，是否继续？", 640, 300),
+            _tok("否", 515, 435),
+            _tok("是", 760, 435),
+        ]
+        self.assertTrue(is_unfinished_battle_prompt(resume_yes_no))
+        self.assertEqual(find_unfinished_battle_confirm_point(resume_yes_no), (760, 435))
+
+        resume_split = [
+            _tok("检测到上次战斗未结束", 640, 280),
+            _tok("是否继续", 640, 320),
+            _tok("取消", 510, 430),
+            _tok("确定", 755, 432),
+        ]
+        self.assertTrue(is_unfinished_battle_prompt(resume_split))
+        self.assertEqual(find_unfinished_battle_confirm_point(resume_split), (755, 432))
+
+        # Routine courtyard/announcement screen must NOT falsely match
+        yard_toks = [
+            _tok("探索", 640, 320),
+            _tok("阴阳寮", 560, 620),
+            _tok("确定", 750, 430),
+        ]
+        self.assertFalse(is_unfinished_battle_prompt(yard_toks))
+        # Modal with only left-side 「否」 must return None
+        self.assertIsNone(find_unfinished_battle_confirm_point([_tok("否", 515, 435), _tok("取消", 760, 435)]))
 
 
 if __name__ == "__main__":

@@ -194,6 +194,10 @@ class WelfareDokanConfig(ConfigBase):
     badge_keyword: str = Field(default='鑫', description='welfare_badge_keyword_help')
     # 福利寮最低防守人数过滤（0 表示不限，至少 1 人）
     min_people_num: int = Field(default=0, description='welfare_min_people_help')
+    # 成员大退托管模式：打完第 1 个成员、第 2 个成员点准备后立刻大退，第 1 场等 10 分钟重进放弃再战，第 2 场大退后直接收尾等邮件
+    force_close_battle_enable: bool = Field(default=True, description='welfare_force_close_enable_help')
+    # 第 1 场大退后静默等待重进的分钟数（默认 10 分钟）
+    force_close_wait_minutes: int = Field(default=10, description='welfare_force_close_wait_help')
 
 
 class Dokan(ConfigBase):
