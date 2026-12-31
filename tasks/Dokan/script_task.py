@@ -1973,6 +1973,12 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
             'lobby_exit_before': 'LobbyExitBefore',
             'lobbyexitafter': 'LobbyExitAfter',
             'lobby_exit_after': 'LobbyExitAfter',
+            'forceclosem2prep': 'ForceCloseM2Prep',
+            'forceclosetrigger': 'ForceCloseTrigger',
+            'forcecloseresumemodal': 'ForceCloseResumeModal',
+            'forcecloseresumed': 'ForceCloseResumed',
+            'forceclosemaster': 'ForceCloseMaster',
+            'forcecloseyard': 'ForceCloseYard',
         }
         _DIAG_STAGES = frozenset({'Target', 'Daruma', 'Master', 'VoteBefore', 'VoteAfter', 'Rank', 'Reward'})
         raw_stage = str(stage or 'Reward').strip().lower()
@@ -3348,8 +3354,10 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
         # Force-close state machine: 0=member1 prepare -> 1=member1 fighting -> 2=member2 prepare -> trigger
         fc_phase = 0
         member1_clicked_at = 0.0
+        member1_gone_since = 0.0
         member1_fighting_since = 0.0
         member2_clicked_at = 0.0
+        member2_gone_since = 0.0
         while time.monotonic() < round_deadline:
             self.screenshot()
             self.device.stuck_record_add('BATTLE_STATUS_S')
@@ -3443,10 +3451,17 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                 if force_close_after_second_prepare and fc_phase == 1 and (now_p - member1_fighting_since) >= 2.0:
                     fc_phase = 2
                     member2_clicked_at = 0.0
+                    member2_gone_since = 0.0
                     self._capture_dokan_settlement_shot(
                         round_num=round_num, stage='ForceCloseM2Prep', recorder=recorder
                     )
                     logger.info('[WelfareDokan][大退] 第 1 个成员已击败，进入第 2 个成员准备界面，点准备后大退')
+
+                if force_close_after_second_prepare:
+                    if fc_phase == 0:
+                        member1_gone_since = 0.0
+                    elif fc_phase == 2:
+                        member2_gone_since = 0.0
 
                 self.device.click_record_clear()
                 clicked_now = (
@@ -3464,21 +3479,27 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                 sleep(0.15)
                 continue
 
-            # Transition detection when prepare button vanished after clicking (even if fighting icon delayed)
+            # Transition detection when prepare button vanished continuously after clicking
             if force_close_after_second_prepare:
                 now_t = time.monotonic()
-                if fc_phase == 0 and member1_clicked_at > 0.0 and (now_t - member1_clicked_at) >= 2.2:
-                    fc_phase = 1
-                    member1_fighting_since = now_t
-                    logger.info('[WelfareDokan][大退] 第 1 个成员准备按钮已消失，判定开战中，等待第 2 个成员...')
-                elif fc_phase == 2 and member2_clicked_at > 0.0 and (now_t - member2_clicked_at) >= 1.5:
-                    self._capture_dokan_settlement_shot(
-                        round_num=round_num, stage='ForceCloseTrigger', recorder=recorder
-                    )
-                    logger.info(
-                        f'[WelfareDokan][大退] 第 2 个成员已点准备进入战斗（场次=R{round_num}），立即大退托管'
-                    )
-                    return 'force_close_ready'
+                if fc_phase == 0 and member1_clicked_at > 0.0:
+                    if member1_gone_since <= 0.0:
+                        member1_gone_since = now_t
+                    elif (now_t - member1_gone_since) >= 1.2:
+                        fc_phase = 1
+                        member1_fighting_since = now_t
+                        logger.info('[WelfareDokan][大退] 第 1 个成员准备按钮已消失，判定开战中，等待第 2 个成员...')
+                elif fc_phase == 2 and member2_clicked_at > 0.0:
+                    if member2_gone_since <= 0.0:
+                        member2_gone_since = now_t
+                    elif (now_t - member2_gone_since) >= 1.0:
+                        self._capture_dokan_settlement_shot(
+                            round_num=round_num, stage='ForceCloseTrigger', recorder=recorder
+                        )
+                        logger.info(
+                            f'[WelfareDokan][大退] 第 2 个成员已点准备进入战斗（场次=R{round_num}），立即大退托管'
+                        )
+                        return 'force_close_ready'
 
             # Stalled/unrecognized screen fallback (>=6s without battle/prepare UI): run full OCR safety check
             now_m = time.monotonic()
