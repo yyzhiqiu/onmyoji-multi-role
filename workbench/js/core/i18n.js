@@ -86,7 +86,7 @@ export const RV_FALLBACK_I18N = {
   patrol_interval_minutes: "每波停顿间隔（分钟）",
   welfare_patrol_interval_help: "每波刷完未找到福利寮时，在道馆地图原地停顿几分钟再继续刷（默认 2 分钟）",
   refresh_per_patrol: "每波刷新次数",
-  welfare_refresh_per_patrol_help: "每波使用寮勋章（30勋章/次）连续刷新的次数（默认 3 次，刷 3 次停 2 分钟继续刷）",
+  welfare_refresh_per_patrol_help: "每波使用寮勋章连续刷新的次数（默认 5 次，刷 5 次停 2 分钟继续刷）",
   daily_max_rounds: "每日最多挑战场次",
   welfare_daily_max_rounds_help: "每日最多打几场福利寮道馆（默认 2 场：第 1 场放弃选再战道馆，第 2 场放弃选保留赏金）",
   badge_keyword: "福利寮寮徽字样",

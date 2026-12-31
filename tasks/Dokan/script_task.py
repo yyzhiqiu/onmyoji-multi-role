@@ -2115,7 +2115,7 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
         """
         badge_keyword = str(getattr(wcfg, 'badge_keyword', '鑫') or '鑫').strip() or '鑫'
         min_people = int(getattr(wcfg, 'min_people_num', 0) or 0)
-        max_refreshes = max(0, int(getattr(wcfg, 'refresh_per_patrol', 3) or 0))
+        max_refreshes = max(0, int(getattr(wcfg, 'refresh_per_patrol', 5) or 0))
         refreshes_done = 0
         total_candidates = 0
         total_xin_seen = 0
