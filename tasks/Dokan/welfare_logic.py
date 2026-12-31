@@ -1152,9 +1152,10 @@ def build_dokan_record_entry(
     outcome: str,
     shots: Sequence[dict],
     ocr_extracts: dict,
+    force_close_report: dict | None = None,
 ) -> dict:
     """Build one structured JSONL record for a welfare dokan round."""
-    return {
+    entry = {
         "date": now_dt.strftime("%Y-%m-%d"),
         "at": now_dt.strftime("%Y-%m-%d %H:%M:%S"),
         "pid": str(pid or ""),
@@ -1167,6 +1168,26 @@ def build_dokan_record_entry(
         "shots": list(shots or []),
         "ocr_extracts": dict(ocr_extracts or {}),
     }
+    if force_close_report:
+        entry["force_close"] = dict(force_close_report)
+    return entry
+
+
+def format_force_close_timing_note(report: dict | None) -> str:
+    """Format a concise Chinese summary of whether a force-close wait finished all members."""
+    if not report or not isinstance(report, dict):
+        return ""
+    wait_min = int(report.get("wait_minutes") or 10)
+    rnum = int(report.get("round") or 1)
+    finished = report.get("finished_on_return")
+    if finished is True:
+        return f"第{rnum}场大退等{wait_min}分钟重进已打完"
+    if finished is False:
+        extra_sec = int(report.get("extra_finish_seconds") or 0)
+        if extra_sec > 0:
+            return f"第{rnum}场大退等{wait_min}分钟重进未打完（续打补清{extra_sec}秒）"
+        return f"第{rnum}场大退等{wait_min}分钟重进未打完（已续打）"
+    return ""
 
 
 def prune_dokan_record_files(folder, *, max_files: int = 120) -> int:

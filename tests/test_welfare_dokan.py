@@ -24,6 +24,7 @@ from tasks.Dokan.welfare_logic import (
     find_defense_people_anchor,
     find_unfinished_battle_confirm_point,
     find_vote_button_ocr_center,
+    format_force_close_timing_note,
     has_my_vote_registered,
     has_opened_daruma_basket_colors,
     is_create_dokan_button_active,
@@ -890,6 +891,32 @@ class TestDispatcherDokanPrecheck(unittest.TestCase):
         self.assertFalse(is_unfinished_battle_prompt(yard_toks))
         # Modal with only left-side 「否」 must return None
         self.assertIsNone(find_unfinished_battle_confirm_point([_tok("否", 515, 435), _tok("取消", 760, 435)]))
+
+    def test_force_close_timing_note_and_record_entry(self):
+        done_rep = {"round": 1, "wait_minutes": 10, "finished_on_return": True, "extra_finish_seconds": 0}
+        self.assertEqual(format_force_close_timing_note(done_rep), "第1场大退等10分钟重进已打完")
+        unfinished_rep = {"round": 1, "wait_minutes": 10, "finished_on_return": False, "extra_finish_seconds": 95}
+        self.assertEqual(
+            format_force_close_timing_note(unfinished_rep),
+            "第1场大退等10分钟重进未打完（续打补清95秒）",
+        )
+        final_rep = {"round": 2, "mode": "final_round_no_wait"}
+        self.assertEqual(format_force_close_timing_note(final_rep), "")
+        entry = build_dokan_record_entry(
+            now_dt=datetime(2027, 1, 1, 20, 48, 0),
+            pid="r000000000000000000000001",
+            round_num=1,
+            guild_name="测试福利寮",
+            bounty_wan=450,
+            defense_people=160,
+            challenge_cost_wan=50,
+            outcome="returned_map",
+            shots=[],
+            ocr_extracts={},
+            force_close_report=unfinished_rep,
+        )
+        self.assertEqual(entry["force_close"]["finished_on_return"], False)
+        self.assertEqual(entry["force_close"]["extra_finish_seconds"], 95)
 
 
 if __name__ == "__main__":

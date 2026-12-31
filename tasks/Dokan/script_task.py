@@ -41,6 +41,7 @@ from tasks.Dokan.welfare_logic import (
     find_defense_people_anchor,
     find_unfinished_battle_confirm_point,
     find_vote_button_ocr_center,
+    format_force_close_timing_note,
     has_my_vote_registered,
     has_opened_daruma_basket_colors,
     is_create_dokan_button_active,
@@ -2085,6 +2086,7 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
             outcome=outcome,
             shots=recorder.get('shots', []),
             ocr_extracts=recorder.get('ocr_extracts', {}),
+            force_close_report=recorder.get('force_close_report') if isinstance(recorder, dict) else None,
         )
         try:
             records_dir.mkdir(parents=True, exist_ok=True)
@@ -3448,7 +3450,7 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                 if battles_in_streak == 0:
                     self._capture_dokan_settlement_shot(round_num=round_num, stage='BattleStart', recorder=recorder)
 
-                if force_close_after_second_prepare and fc_phase == 1 and (now_p - member1_fighting_since) >= 2.0:
+                if force_close_after_second_prepare and fc_phase == 1 and (now_p - member1_fighting_since) >= 1.5:
                     fc_phase = 2
                     member2_clicked_at = 0.0
                     member2_gone_since = 0.0
@@ -3487,7 +3489,7 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                         member1_gone_since = now_t
                     elif (now_t - member1_gone_since) >= 1.2:
                         fc_phase = 1
-                        member1_fighting_since = now_t
+                        member1_fighting_since = member1_gone_since
                         logger.info('[WelfareDokan][大退] 第 1 个成员准备按钮已消失，判定开战中，等待第 2 个成员...')
                 elif fc_phase == 2 and member2_clicked_at > 0.0:
                     if member2_gone_since <= 0.0:
@@ -3545,6 +3547,7 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
         priority_selected = False
         saw_victory = False
         force_close_done = False
+        resume_fight_started_at = 0.0
         out_timer = Timer(45)
         last_scene_ocr = 0.0
 
@@ -3664,16 +3667,38 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                 continue
 
             if scene in (DokanScene.RYOU_DOKAN_SCENE_IN_FIELD, DokanScene.RYOU_DOKAN_SCENE_FIGHTING):
+                if force_close_done and resume_fight_started_at <= 0.0:
+                    resume_fight_started_at = time.monotonic()
+                    if isinstance(recorder, dict) and isinstance(recorder.get('force_close_report'), dict):
+                        recorder['force_close_report']['finished_on_return'] = False
                 outcome = self._fight_welfare_members_loop(
                     round_deadline,
                     round_num=round_num,
                     recorder=recorder,
                     force_close_after_second_prepare=bool(force_close_enable and not force_close_done),
                 )
+                if force_close_done and resume_fight_started_at > 0.0 and outcome in ('master', 'lobby', 'timeout'):
+                    extra_sec = max(1, int(round(time.monotonic() - resume_fight_started_at)))
+                    resume_fight_started_at = 0.0
+                    if isinstance(recorder, dict) and isinstance(recorder.get('force_close_report'), dict):
+                        prev_extra = int(recorder['force_close_report'].get('extra_finish_seconds') or 0)
+                        total_extra = prev_extra + extra_sec
+                        recorder['force_close_report']['extra_finish_seconds'] = total_extra
+                        suggested_min = int(force_close_wait_min) + max(1, (total_extra + 59) // 60)
+                        logger.info(
+                            f'[WelfareDokan][大退统计] 第 {round_num} 场大退等 {force_close_wait_min} 分钟重进时未打完，'
+                            f'续打补清耗时 {total_extra} 秒（建议后续可将等待调至约 {suggested_min} 分钟）'
+                        )
                 if outcome == 'force_close_ready':
                     force_close_done = True
                     if not want_second_round:
                         # Final round of the day: force-stop and finish immediately (mail delivers rewards)
+                        if isinstance(recorder, dict):
+                            recorder['force_close_report'] = {
+                                'round': int(round_num),
+                                'mode': 'final_round_no_wait',
+                                'triggered_at': now_naive_shanghai().strftime('%H:%M:%S'),
+                            }
                         logger.info(
                             f'[WelfareDokan][大退] 第 {round_num} 场（末场）已触发大退托管，直接关闭游戏并交由邮件自动发奖'
                         )
@@ -3687,6 +3712,7 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
 
                     # Round 1: force-stop, wait silently for N minutes (default 10m), then re-enter for abandon + vote
                     wait_sec = max(180, int(force_close_wait_min) * 60)
+                    triggered_at_str = now_naive_shanghai().strftime('%H:%M:%S')
                     wake_str = (now_naive_shanghai() + timedelta(seconds=wait_sec)).strftime('%H:%M:%S')
                     logger.info(
                         f'[WelfareDokan][大退] 第 {round_num} 场已触发大退托管，关闭游戏并静默等待 '
@@ -3707,14 +3733,35 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                     re_status = self._reenter_game_after_force_close(
                         round_num=round_num, recorder=recorder, timeout=180.0
                     )
+                    reentered_at_str = now_naive_shanghai().strftime('%H:%M:%S')
+                    if isinstance(recorder, dict):
+                        recorder['force_close_report'] = {
+                            'round': int(round_num),
+                            'wait_minutes': int(force_close_wait_min),
+                            'triggered_at': triggered_at_str,
+                            'reentered_at': reentered_at_str,
+                            'reenter_status': re_status,
+                            'finished_on_return': (re_status in ('yard', 'in_dokan')),
+                            'extra_finish_seconds': 0,
+                        }
                     if re_status == 'resumed_battle':
-                        logger.info('[WelfareDokan][大退] 已接回未完成战斗，切换正常连战打完剩余成员')
+                        resume_fight_started_at = time.monotonic()
+                        logger.info(
+                            f'[WelfareDokan][大退统计] 第 {round_num} 场大退等 {force_close_wait_min} 分钟重进：'
+                            f'未打完（弹出未完成战斗提示并已点「是」续打，将记录补清耗时）'
+                        )
                         continue
                     if re_status == 'in_dokan':
-                        logger.info('[WelfareDokan][大退] 重进后已在道馆内，继续正常放弃与投票流程')
+                        logger.info(
+                            f'[WelfareDokan][大退统计] 第 {round_num} 场大退等 {force_close_wait_min} 分钟重进：'
+                            f'已全部打完（重进已在道馆内，直接走放弃与投票流程）'
+                        )
                         continue
                     if re_status == 'yard':
-                        logger.info('[WelfareDokan][大退] 无未完成战斗提示（成员已清完），进入道馆执行放弃与投票')
+                        logger.info(
+                            f'[WelfareDokan][大退统计] 第 {round_num} 场大退等 {force_close_wait_min} 分钟重进：'
+                            f'已全部打完（无未完成战斗弹窗，进道馆执行放弃与投票）'
+                        )
                         ok_back, _ = self._goto_dokan_scene_safe(
                             timeout=75.0, round_num=round_num, recorder=recorder
                         )
@@ -3821,6 +3868,7 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
 
         rounds_completed = 0
         opened_guilds: list[str] = []
+        fc_timing_notes: list[str] = []
         completed_today = False
         won_dokan_today = False
         force_closed_final = False
@@ -4047,6 +4095,9 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                     outcome=round_outcome,
                     recorder=recorder,
                 )
+                fc_note = format_force_close_timing_note(recorder.get('force_close_report'))
+                if fc_note:
+                    fc_timing_notes.append(fc_note)
                 rounds_completed += 1
                 own_dokan_ready = False
                 if round_outcome == 'force_closed_final':
@@ -4096,6 +4147,9 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                 outcome=round_outcome,
                 recorder=recorder,
             )
+            fc_note = format_force_close_timing_note(recorder.get('force_close_report'))
+            if fc_note:
+                fc_timing_notes.append(fc_note)
             rounds_completed += 1
             own_dokan_ready = False
             if round_outcome == 'force_closed_final':
@@ -4135,38 +4189,39 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
         )
         self.set_next_run(task='Dokan', target=next_dt, server=False)
 
+        fc_suffix = f'；{"，".join(fc_timing_notes)}' if fc_timing_notes else ''
         if fatal_today_note:
             self.result_message = f'{fatal_today_note}，已排至明日 {next_dt.strftime("%H:%M")}'
         elif force_closed_final:
             gtxt = f'（{"、".join(opened_guilds)}）' if opened_guilds else ''
             self.result_message = (
                 f'鑫鑫子福利寮道馆已完成 {len(opened_guilds)} 场{gtxt}，'
-                f'末场已大退托管等待邮件发奖，已排至明日 {next_dt.strftime("%H:%M")}'
+                f'末场已大退托管等待邮件发奖{fc_suffix}，已排至明日 {next_dt.strftime("%H:%M")}'
             )
         elif won_dokan_today:
             gtxt = f'（{"、".join(opened_guilds)}）' if opened_guilds else ''
-            self.result_message = f'今日道馆已突破成功{gtxt}，已排至明日 {next_dt.strftime("%H:%M")}'
+            self.result_message = f'今日道馆已突破成功{gtxt}{fc_suffix}，已排至明日 {next_dt.strftime("%H:%M")}'
         elif abandon_blocked_note:
             gtxt = f'（{"、".join(opened_guilds)}）' if opened_guilds else ''
             self.result_message = (
-                f'已打完道馆成员{gtxt}，{abandon_blocked_note}，已排至 {next_dt.strftime("%H:%M")}'
+                f'已打完道馆成员{gtxt}，{abandon_blocked_note}{fc_suffix}，已排至 {next_dt.strftime("%H:%M")}'
             )
         elif done_today and opened_guilds:
             self.result_message = (
                 f'鑫鑫子福利寮道馆已完成 {len(opened_guilds)} 场（{"、".join(opened_guilds)}，'
-                f'只打成员跳过馆主），已排至明日 {next_dt.strftime("%H:%M")}'
+                f'只打成员跳过馆主）{fc_suffix}，已排至明日 {next_dt.strftime("%H:%M")}'
             )
         elif done_today:
             self.result_message = f'今日道馆已打过（可挑战机会为 0），已排至明日 {next_dt.strftime("%H:%M")}'
         elif opened_guilds:
             if next_reason == 'next_patrol':
                 self.result_message = (
-                    f'已完成 {len(opened_guilds)} 场福利寮（{"、".join(opened_guilds)}），'
+                    f'已完成 {len(opened_guilds)} 场福利寮（{"、".join(opened_guilds)}）{fc_suffix}，'
                     f'第 2 场暂未刷到目标，{next_dt.strftime("%H:%M")} 继续巡检'
                 )
             else:
                 self.result_message = (
-                    f'已完成 {len(opened_guilds)} 场福利寮（{"、".join(opened_guilds)}），'
+                    f'已完成 {len(opened_guilds)} 场福利寮（{"、".join(opened_guilds)}）{fc_suffix}，'
                     f'已过 {end_hm[0]:02d}:{end_hm[1]:02d} 停止巡检，已排至明日 {next_dt.strftime("%H:%M")}'
                 )
         else:
