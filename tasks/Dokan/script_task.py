@@ -1516,6 +1516,7 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
             img_h, img_w = img.shape[:2]
             safe_x = max(760, img_w - 360)
             safe_y = int(img_h * 0.89)
+            self.device.click_record_clear()
             self.device.click(x=safe_x, y=safe_y, control_name='道馆_关闭详情卡片')
             sleep(0.7)
 
@@ -1528,6 +1529,10 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
             p1, p2, cname = (cx - 3, int(img_h * 0.24)), (cx + 3, int(img_h * 0.72)), '道馆_上滑回看推荐列表'
         else:
             p1, p2, cname = (cx - 3, int(img_h * 0.72)), (cx + 3, int(img_h * 0.24)), '道馆_下滑推荐列表'
+        # Clear click_record/stuck_record before bounded drawer swipes so 3-refresh multi-page
+        # waves (12-20 swipes) NEVER trip Device.click_record_check's 10-click limit!
+        self.device.click_record_clear()
+        self.device.stuck_record_clear()
         self.device.swipe(p1, p2, duration=(0.25, 0.45), control_name=cname)
         sleep(1.1)
 
@@ -1583,6 +1588,8 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                 break
 
         # Click the green refresh circle first, then confirm modal (supports 2026 yellow 「确定」)
+        self.device.click_record_clear()
+        self.device.stuck_record_clear()
         self.device.click(x=click_pt[0], y=click_pt[1], control_name='道馆_点刷新列表')
         sleep(1.0)
         confirm_deadline = time.monotonic() + 12.0
@@ -1622,8 +1629,9 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                 )
                 confirmed = True
                 break
-            if time.monotonic() - last_refresh_click >= 3.2:
+            if time.monotonic() - last_refresh_click >= 5.0:
                 last_refresh_click = time.monotonic()
+                self.device.click_record_clear()
                 self.device.click(x=click_pt[0], y=click_pt[1], control_name='道馆_点刷新列表')
             sleep(0.8)
         if confirmed:
@@ -1987,6 +1995,7 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
 
             # Phase 1: Scan all pages of this recommendation pass (auto-stops at drawer bottom via sig==prev_sig)
             for swipe_idx in range(8):
+                self.device.stuck_record_clear()
                 self.screenshot()
                 in_dokan, cur_scene = self._detect_welfare_scene(allow_ocr=True)
                 if not in_dokan or cur_scene != DokanScene.RYOU_DOKAN_SCENE_FINDING_DOKAN:
@@ -2417,6 +2426,7 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
             sleep(0.7)
             self.screenshot()
             self._capture_dokan_settlement_shot(round_num=round_num, stage='Daruma', recorder=recorder)
+        self.device.click_record_clear()
         if not (has_ui_reward and self.ui_reward_appear_click()):
             self.click(self.C_DOKAN_TOPPA_RANK_CLOSE_AREA, interval=1.0)
         sleep(0.6)
@@ -2432,6 +2442,7 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
         """Click past victory / closed-Daruma screen and immediately check for the opened Daruma basket."""
         if capture_reward_first:
             self._capture_dokan_settlement_shot(round_num=round_num, stage='Reward', recorder=recorder)
+        self.device.click_record_clear()
         self.click(self.C_DOKAN_TOPPA_RANK_CLOSE_AREA, interval=1.0)
         sleep(1.1)
         self.screenshot()
