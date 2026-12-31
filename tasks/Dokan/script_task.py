@@ -1636,7 +1636,17 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                 self.device.click(x=click_pt[0], y=click_pt[1], control_name='道馆_点刷新列表')
             sleep(0.8)
         if confirmed:
-            sleep(2.4)
+            sleep(1.0)
+            self.screenshot()
+            toast_tokens = self._ocr_region_tokens(
+                roi=(220, 140, 1080, 560), min_score=0.50, offset_global=True
+            )
+            post_cat, post_txt = classify_dokan_notice(toast_tokens)
+            if post_cat in ('insufficient_medals', 'no_permission', 'cooldown'):
+                logger.warning(f'[WelfareDokan] 确认刷新后提示受阻: {post_cat} ({post_txt})')
+                self._capture_dokan_debug_shot(f'refresh_post_{post_cat}')
+                return False, post_cat
+            sleep(1.2)
             logger.info('[WelfareDokan] 已使用寮勋章刷新道馆推荐列表')
         elif not notice_cat:
             self._capture_dokan_debug_shot('refresh_modal_miss')
@@ -3546,6 +3556,8 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                         stop_outer = True
                         break
                     if status == 'no_medals':
+                        completed_today = True
+                        fatal_today_note = info
                         last_patrol_note = info
                         stop_outer = True
                         break
