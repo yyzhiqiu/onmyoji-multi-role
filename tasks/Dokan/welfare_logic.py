@@ -638,6 +638,86 @@ def is_strict_xin_welfare_dokan(
     return True, "ok"
 
 
+ALL_WEEKDAYS = frozenset({1, 2, 3, 4, 5, 6, 7})
+_CN_WEEKDAY_MAP = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "日": 7, "天": 7}
+_WEEKDAY_CN_LABELS = {1: "周一", 2: "周二", 3: "周三", 4: "周四", 5: "周五", 6: "周六", 7: "周日"}
+
+
+def parse_patrol_weekdays(raw: object) -> frozenset[int]:
+    """Parse weekly patrol days into ISO weekday integers ``1..7`` (1=Mon .. 7=Sun).
+
+    Accepts CSV (``'1,3,5'``), compact digits (``'135'``), Chinese separators/names
+    (``'一三五'``, ``'周一、周三、周五'``, ``'周日'``), iterables of ints, or empty/``'每天'``
+    (all 7 days). Always returns a non-empty subset of ``{1..7}``.
+    """
+    if raw is None:
+        return ALL_WEEKDAYS
+    if isinstance(raw, (set, frozenset, list, tuple)):
+        days = {int(x) for x in raw if isinstance(x, int) and not isinstance(x, bool) and 1 <= int(x) <= 7}
+        return frozenset(days) if days else ALL_WEEKDAYS
+    text = str(raw).strip()
+    if not text or text.lower() in ("all", "*", "daily", "everyday") or "每天" in text or "每日" in text:
+        return ALL_WEEKDAYS
+    days: set[int] = set()
+    for ch in text:
+        if "1" <= ch <= "7":
+            days.add(int(ch))
+        elif ch in _CN_WEEKDAY_MAP:
+            days.add(_CN_WEEKDAY_MAP[ch])
+    return frozenset(days) if days else ALL_WEEKDAYS
+
+
+def normalize_patrol_weekdays_str(raw: object) -> str:
+    """Return canonical sorted CSV string like ``'1,3,5'`` or ``'1,2,3,4,5,6,7'``."""
+    return ",".join(str(d) for d in sorted(parse_patrol_weekdays(raw)))
+
+
+def format_patrol_weekdays_cn(raw: object) -> str:
+    """Human-readable Chinese weekday summary (``'每天'`` or ``'周一、周三、周五'``)."""
+    days = parse_patrol_weekdays(raw)
+    if days == ALL_WEEKDAYS:
+        return "每天"
+    return "、".join(_WEEKDAY_CN_LABELS[d] for d in sorted(days))
+
+
+def format_weekday_cn(day_or_dt: int | datetime) -> str:
+    """Format an ISO weekday (1..7) or datetime into ``'周一'..'周日'``."""
+    iso = day_or_dt.isoweekday() if isinstance(day_or_dt, datetime) else int(day_or_dt)
+    return _WEEKDAY_CN_LABELS.get(iso, f"周{iso}")
+
+
+def format_next_patrol_day_label(now_dt: datetime, target_dt: datetime) -> str:
+    """Format next patrol target cleanly: ``今日 HH:MM`` / ``明日 HH:MM`` / ``MM-DD HH:MM（周X）``."""
+    hm = target_dt.strftime("%H:%M")
+    delta_days = (target_dt.date() - now_dt.date()).days
+    if delta_days == 0:
+        return f"今日 {hm}"
+    if delta_days == 1:
+        return f"明日 {hm}"
+    return f"{target_dt.strftime('%m-%d')} {hm}（{format_weekday_cn(target_dt)}）"
+
+
+def next_allowed_patrol_start(
+    now_dt: datetime,
+    start_hm: tuple[int, int],
+    *,
+    allowed_weekdays: object = None,
+    include_today: bool = True,
+) -> datetime:
+    """Find the earliest date (>= today or >= tomorrow) matching ``allowed_weekdays`` at ``start_hm``."""
+    eff = parse_patrol_weekdays(allowed_weekdays) if allowed_weekdays is not None else ALL_WEEKDAYS
+    start_offset = 0 if include_today else 1
+    for offset in range(start_offset, start_offset + 8):
+        cand = (now_dt + timedelta(days=offset)).replace(
+            hour=start_hm[0], minute=start_hm[1], second=0, microsecond=0
+        )
+        if cand.isoweekday() in eff:
+            return cand
+    return (now_dt + timedelta(days=start_offset)).replace(
+        hour=start_hm[0], minute=start_hm[1], second=0, microsecond=0
+    )
+
+
 def parse_hm(raw: object, default_hm: tuple[int, int]) -> tuple[int, int]:
     """Parse ``datetime.time`` or ``'HH:MM[:SS]'`` into ``(hour, minute)``."""
     if isinstance(raw, dt_time):
@@ -665,12 +745,16 @@ def compute_welfare_patrol_next_run(
     completed_today: bool = False,
     round2_grace_min: int = 0,
     cooldown_seconds: int | None = None,
+    allowed_weekdays: object = None,
 ) -> tuple[datetime, bool, str]:
     """Compute the next patrol schedule timestamp for welfare dokan.
 
     Returns ``(next_run_dt, is_in_window_now, reason_code)``.
+    - If today's weekday is not in ``allowed_weekdays``: jump directly to the next allowed
+      weekday at ``start_hm`` (``in_window=False, reason='weekday_skipped'``).
     - Before ``start_hm``: schedule today ``start_hm`` (``in_window=False``).
-    - At/after ``end_hm + round2_grace_min`` or ``completed_today``: schedule tomorrow ``start_hm``.
+    - At/after ``end_hm + round2_grace_min`` or ``completed_today``: schedule next allowed
+      weekday ``start_hm`` (tomorrow when every day is allowed).
     - Inside ``[start_hm, effective_end)``:
       - Before ``peak_start_hm`` (default ``20:30``): use ``interval_min`` (default 5m), snapping
         cleanly to ``peak_start_hm`` if the step would overshoot it.
@@ -678,22 +762,25 @@ def compute_welfare_patrol_next_run(
         for high-frequency welfare guild drops.
       - Always honors ``cooldown_seconds + 15s`` when longer.
     """
+    eff_weekdays = parse_patrol_weekdays(allowed_weekdays) if allowed_weekdays is not None else ALL_WEEKDAYS
     today_start = now_dt.replace(hour=start_hm[0], minute=start_hm[1], second=0, microsecond=0)
     today_end = now_dt.replace(hour=end_hm[0], minute=end_hm[1], second=0, microsecond=0)
     if today_end <= today_start:
         today_end = today_start + timedelta(minutes=30)
     grace = max(0, int(round2_grace_min or 0))
     effective_end = today_end + timedelta(minutes=grace)
-    tomorrow_start = (now_dt + timedelta(days=1)).replace(
-        hour=start_hm[0], minute=start_hm[1], second=0, microsecond=0
+    next_day_start = next_allowed_patrol_start(
+        now_dt, start_hm, allowed_weekdays=eff_weekdays, include_today=False
     )
 
+    if now_dt.isoweekday() not in eff_weekdays:
+        return next_day_start, False, "weekday_skipped"
     if completed_today:
-        return tomorrow_start, False, "completed_today"
+        return next_day_start, False, "completed_today"
     if now_dt < today_start:
         return today_start, False, "before_window"
     if now_dt >= effective_end:
-        return tomorrow_start, False, "after_window"
+        return next_day_start, False, "after_window"
 
     base_min = max(1, int(interval_min or 5))
     today_peak: datetime | None = None
@@ -714,7 +801,7 @@ def compute_welfare_patrol_next_run(
         candidate = today_peak
     if candidate < effective_end:
         return candidate, True, "next_patrol"
-    return tomorrow_start, True, "window_ended_next_patrol"
+    return next_day_start, True, "window_ended_next_patrol"
 
 
 def compute_welfare_wave_wait(

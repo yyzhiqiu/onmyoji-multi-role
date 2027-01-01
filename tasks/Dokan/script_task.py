@@ -43,6 +43,9 @@ from tasks.Dokan.welfare_logic import (
     find_unfinished_battle_confirm_point,
     find_vote_button_ocr_center,
     format_force_close_timing_note,
+    format_next_patrol_day_label,
+    format_patrol_weekdays_cn,
+    format_weekday_cn,
     has_my_vote_registered,
     has_opened_daruma_basket_colors,
     is_create_dokan_button_active,
@@ -62,6 +65,7 @@ from tasks.Dokan.welfare_logic import (
     parse_dokan_vote_tallies,
     parse_guild_funds_wan,
     parse_hm,
+    parse_patrol_weekdays,
     parse_remain_attack_count,
     parse_right_panel_bounty_cards,
     prune_dokan_record_files,
@@ -3808,6 +3812,7 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
           then run the next 3-refresh wave until both rounds complete or window ends.
         """
         wcfg = cfg.welfare_dokan_config
+        patrol_weekdays = parse_patrol_weekdays(getattr(wcfg, 'patrol_weekdays', None))
         start_hm = parse_hm(wcfg.patrol_start_time, (20, 25))
         refresh_hm = parse_hm(getattr(wcfg, 'refresh_start_time', None), (20, 30))
         end_hm = parse_hm(wcfg.patrol_end_time, (21, 20))
@@ -3837,18 +3842,25 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
             peak_start_hm=refresh_hm,
             peak_interval_min=interval_min,
             round2_grace_min=entry_round2_grace,
+            allowed_weekdays=patrol_weekdays,
         )
         if not in_window:
             self.set_next_run(task='Dokan', target=next_dt, server=False)
-            if reason == 'before_window':
+            next_lbl = format_next_patrol_day_label(now, next_dt)
+            if reason == 'weekday_skipped':
+                self.result_message = (
+                    f'今日（{format_weekday_cn(now)}）不在福利寮道馆计划日（{format_patrol_weekdays_cn(patrol_weekdays)}）内，'
+                    f'已排至 {next_lbl}'
+                )
+            elif reason == 'before_window':
                 self.result_message = (
                     f'未到 {start_hm[0]:02d}:{start_hm[1]:02d} 福利寮进场准备时间，'
-                    f'已排至今日 {next_dt.strftime("%H:%M")}'
+                    f'已排至 {next_lbl}'
                 )
             else:
                 self.result_message = (
                     f'已过 {end_hm[0]:02d}:{end_hm[1]:02d} 停止巡检时间，'
-                    f'已排至明日 {next_dt.strftime("%H:%M")}'
+                    f'已排至 {next_lbl}'
                 )
             logger.info(self.result_message)
             raise TaskEnd('Dokan')
@@ -3865,9 +3877,10 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                 interval_min=interval_min,
                 peak_start_hm=refresh_hm,
                 peak_interval_min=interval_min,
+                allowed_weekdays=patrol_weekdays,
             )
             self.set_next_run(task='Dokan', target=retry_dt, server=False)
-            self.result_message = f'进入道馆界面超时，已排至 {retry_dt.strftime("%H:%M")} 再试'
+            self.result_message = f'进入道馆界面超时，已排至 {format_next_patrol_day_label(now_fail, retry_dt)} 再试'
             logger.warning(self.result_message)
             raise TaskEnd('Dokan')
 
@@ -4191,6 +4204,7 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
             completed_today=done_today,
             round2_grace_min=25 if round2_pending else 0,
             cooldown_seconds=last_cooldown_sec,
+            allowed_weekdays=patrol_weekdays,
         )
         self.set_next_run(task='Dokan', target=next_dt, server=False)
         deferred_same_role: list[tuple[str, datetime | None, datetime]] = []
@@ -4200,9 +4214,10 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                 wait_minutes=force_close_wait_min,
             )
 
+        next_day_lbl = format_next_patrol_day_label(now_done, next_dt)
         fc_suffix = f'；{"，".join(fc_timing_notes)}' if fc_timing_notes else ''
         if fatal_today_note:
-            self.result_message = f'{fatal_today_note}，已排至明日 {next_dt.strftime("%H:%M")}'
+            self.result_message = f'{fatal_today_note}，已排至 {next_day_lbl}'
         elif force_closed_final:
             gtxt = f'（{"、".join(opened_guilds)}）' if opened_guilds else ''
             defer_suffix = (
@@ -4213,23 +4228,23 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
             )
             self.result_message = (
                 f'鑫鑫子福利寮道馆已完成 {len(opened_guilds)} 场{gtxt}，'
-                f'末场已大退托管等待邮件发奖{fc_suffix}{defer_suffix}，已排至明日 {next_dt.strftime("%H:%M")}'
+                f'末场已大退托管等待邮件发奖{fc_suffix}{defer_suffix}，已排至 {next_day_lbl}'
             )
         elif won_dokan_today:
             gtxt = f'（{"、".join(opened_guilds)}）' if opened_guilds else ''
-            self.result_message = f'今日道馆已突破成功{gtxt}{fc_suffix}，已排至明日 {next_dt.strftime("%H:%M")}'
+            self.result_message = f'今日道馆已突破成功{gtxt}{fc_suffix}，已排至 {next_day_lbl}'
         elif abandon_blocked_note:
             gtxt = f'（{"、".join(opened_guilds)}）' if opened_guilds else ''
             self.result_message = (
-                f'已打完道馆成员{gtxt}，{abandon_blocked_note}{fc_suffix}，已排至 {next_dt.strftime("%H:%M")}'
+                f'已打完道馆成员{gtxt}，{abandon_blocked_note}{fc_suffix}，已排至 {next_day_lbl}'
             )
         elif done_today and opened_guilds:
             self.result_message = (
                 f'鑫鑫子福利寮道馆已完成 {len(opened_guilds)} 场（{"、".join(opened_guilds)}，'
-                f'只打成员跳过馆主）{fc_suffix}，已排至明日 {next_dt.strftime("%H:%M")}'
+                f'只打成员跳过馆主）{fc_suffix}，已排至 {next_day_lbl}'
             )
         elif done_today:
-            self.result_message = f'今日道馆已打过（可挑战机会为 0），已排至明日 {next_dt.strftime("%H:%M")}'
+            self.result_message = f'今日道馆已打过（可挑战机会为 0），已排至 {next_day_lbl}'
         elif opened_guilds:
             if next_reason == 'next_patrol':
                 self.result_message = (
@@ -4239,7 +4254,7 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
             else:
                 self.result_message = (
                     f'已完成 {len(opened_guilds)} 场福利寮（{"、".join(opened_guilds)}）{fc_suffix}，'
-                    f'已过 {end_hm[0]:02d}:{end_hm[1]:02d} 停止巡检，已排至明日 {next_dt.strftime("%H:%M")}'
+                    f'已过 {end_hm[0]:02d}:{end_hm[1]:02d} 停止巡检，已排至 {next_day_lbl}'
                 )
         else:
             detail_hint = f'（{last_patrol_note}）' if last_patrol_note else ''
@@ -4251,7 +4266,7 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
             else:
                 self.result_message = (
                     f'本轮巡检未发现严格达标的「{badge_kw}」福利寮{detail_hint}，'
-                    f'已过 {end_hm[0]:02d}:{end_hm[1]:02d} 停止巡检，已排至明日 {next_dt.strftime("%H:%M")}'
+                    f'已过 {end_hm[0]:02d}:{end_hm[1]:02d} 停止巡检，已排至 {next_day_lbl}'
                 )
         logger.info(self.result_message)
         raise TaskEnd('Dokan')

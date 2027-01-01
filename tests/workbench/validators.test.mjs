@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  formatWeekdaysCsv,
+  parseWeekdaysCsv,
+  toggleWeekdayCsv,
   validateQuietWindow,
   validateRoleName,
   validateRvInput,
@@ -60,5 +63,17 @@ describe("core/validators", () => {
     assert.equal(validateQuietWindow({ scope: "role", start: "", end: "08:00" }).ok, false);
     assert.equal(validateQuietWindow({ scope: "role", start: "25:00", end: "08:00" }).ok, false);
     assert.equal(validateQuietWindow({ scope: "task", task: "", start: "01:00", end: "07:00" }).ok, false);
+  });
+
+  it("parses, formats, and toggles weekday CSV values safely", () => {
+    assert.deepEqual(parseWeekdaysCsv(""), [1, 2, 3, 4, 5, 6, 7]);
+    assert.deepEqual(parseWeekdaysCsv("1,3,5"), [1, 3, 5]);
+    assert.deepEqual(parseWeekdaysCsv("246"), [2, 4, 6]);
+    assert.deepEqual(parseWeekdaysCsv("周一、周三、周五"), [1, 3, 5]);
+    assert.deepEqual(parseWeekdaysCsv("周日"), [7]);
+    assert.equal(formatWeekdaysCsv([5, 1, 3, 3]), "1,3,5");
+    assert.deepEqual(toggleWeekdayCsv("1,3,5", 7), { ok: true, value: "1,3,5,7" });
+    assert.deepEqual(toggleWeekdayCsv("1,3,5", 3), { ok: true, value: "1,5" });
+    assert.equal(toggleWeekdayCsv("5", 5).ok, false);
   });
 });

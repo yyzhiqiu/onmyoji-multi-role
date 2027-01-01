@@ -2,6 +2,56 @@ const DATE_TIME_RE = /^(\d{4})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01]) ([01]\d|2[0
 const TIME_RE = /^(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d$/;
 const HM_RE = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
 
+export const WEEKDAY_LABELS = Object.freeze(["周一", "周二", "周三", "周四", "周五", "周六", "周日"]);
+export const WEEKDAY_PRESETS = Object.freeze([
+  Object.freeze({ label: "每天", value: "1,2,3,4,5,6,7" }),
+  Object.freeze({ label: "一三五", value: "1,3,5" }),
+  Object.freeze({ label: "二四六", value: "2,4,6" }),
+]);
+const CN_WEEKDAY_MAP = Object.freeze({ 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 日: 7, 天: 7 });
+const ALL_WEEKDAYS = Object.freeze([1, 2, 3, 4, 5, 6, 7]);
+
+export function parseWeekdaysCsv(raw) {
+  const text = raw == null ? "" : String(raw).trim();
+  if (!text || /^(?:all|\*|daily|everyday)$/i.test(text) || text.includes("每天") || text.includes("每日")) {
+    return ALL_WEEKDAYS.slice();
+  }
+  const set = new Set();
+  for (const ch of text) {
+    if (ch >= "1" && ch <= "7") {
+      set.add(Number(ch));
+    } else if (CN_WEEKDAY_MAP[ch]) {
+      set.add(CN_WEEKDAY_MAP[ch]);
+    }
+  }
+  if (!set.size) return ALL_WEEKDAYS.slice();
+  return Array.from(set).sort((a, b) => a - b);
+}
+
+export function formatWeekdaysCsv(days) {
+  const arr = Array.from(
+    new Set((Array.isArray(days) ? days : []).map(Number).filter((d) => Number.isInteger(d) && d >= 1 && d <= 7)),
+  ).sort((a, b) => a - b);
+  return (arr.length ? arr : ALL_WEEKDAYS).join(",");
+}
+
+export function toggleWeekdayCsv(raw, day) {
+  const d = Number(day);
+  if (!Number.isInteger(d) || d < 1 || d > 7) {
+    return { ok: false, err: "无效星期" };
+  }
+  const cur = new Set(parseWeekdaysCsv(raw));
+  if (cur.has(d)) {
+    if (cur.size <= 1) {
+      return { ok: false, err: "至少保留一天" };
+    }
+    cur.delete(d);
+  } else {
+    cur.add(d);
+  }
+  return { ok: true, value: formatWeekdaysCsv(Array.from(cur)) };
+}
+
 function isRealCalendarDate(year, month, day) {
   const dt = new Date(Date.UTC(year, month - 1, day));
   return (

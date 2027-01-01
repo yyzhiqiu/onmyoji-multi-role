@@ -22,6 +22,7 @@ describe("core/i18n unified fallback", () => {
     assert.equal(tr({}, "activation_config", "activation_config"), "挂卡设置");
     assert.equal(tr({}, "scheduler", "scheduler"), "调度计划");
     assert.equal(tr({}, "welfare_dokan_config", "welfare_dokan_config"), "鑫鑫子福利寮道馆");
+    assert.equal(tr({}, "patrol_weekdays", "patrol_weekdays"), "每周运行星期");
     assert.equal(tr({}, "patrol_start_time", "patrol_start_time"), "提前进场准备时间");
     assert.equal(tr({}, "refresh_start_time", "refresh_start_time"), "准时开刷时间");
     assert.equal(tr({}, "Dokan_R1_Reward", "Dokan_R1_Reward"), "道馆1场收益");

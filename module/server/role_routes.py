@@ -492,11 +492,62 @@ async def set_value(
     if not any(f['name'] == convert_to_underscore(argument) for f in fields):
         raise HTTPException(404, '此参数不属于该角色面板')
 
+    is_welfare_weekdays_edit = (
+        convert_to_underscore(task) == 'dokan'
+        and convert_to_underscore(group) == 'welfare_dokan_config'
+        and convert_to_underscore(argument) == 'patrol_weekdays'
+    )
+    if is_welfare_weekdays_edit:
+        from tasks.Dokan.welfare_logic import normalize_patrol_weekdays_str
+        eff_value = normalize_patrol_weekdays_str(eff_value)
+
     logged_val = '<redacted>' if _is_sensitive_arg(group, argument) else eff_value
     _log.info('role %s set %s.%s.%s (%s) = %r', pid, task, group, argument, eff_types, logged_val)
 
     setter = getattr(native, 'set_script_task_value', None) or native.script_task
-    return await setter(pid, task, group, argument, eff_types, eff_value)
+    res = await setter(pid, task, group, argument, eff_types, eff_value)
+    if is_welfare_weekdays_edit:
+        def _realign_welfare_dokan_next_run():
+            from tasks.Dokan.welfare_logic import (
+                compute_welfare_patrol_next_run,
+                parse_hm,
+                parse_patrol_weekdays,
+            )
+            cfg = Config(pid)
+            dokan_cfg = getattr(cfg.model, 'dokan', None)
+            wcfg = getattr(dokan_cfg, 'welfare_dokan_config', None)
+            sched = getattr(dokan_cfg, 'scheduler', None)
+            if not (wcfg and sched and getattr(wcfg, 'enable', False) and getattr(sched, 'enable', False)):
+                return
+            now_local = now_naive_shanghai()
+            allowed = parse_patrol_weekdays(getattr(wcfg, 'patrol_weekdays', None))
+            start_hm = parse_hm(getattr(wcfg, 'patrol_start_time', None), (20, 25))
+            end_hm = parse_hm(getattr(wcfg, 'patrol_end_time', None), (21, 20))
+            interval_min = int(getattr(wcfg, 'patrol_interval_minutes', 2) or 2)
+            acfg = getattr(dokan_cfg, 'attack_count_config', None)
+            today_str = now_local.strftime('%Y-%m-%d')
+            done_today = bool(
+                acfg is not None
+                and str(getattr(acfg, 'attack_date', '')) == today_str
+                and int(getattr(acfg, 'remain_attack_count', 2)) <= 0
+            )
+            aligned_dt, _, _ = compute_welfare_patrol_next_run(
+                now_local,
+                start_hm=start_hm,
+                end_hm=end_hm,
+                interval_min=interval_min,
+                completed_today=done_today,
+                allowed_weekdays=allowed,
+            )
+            cur_next = getattr(sched, 'next_run', None)
+            if not isinstance(cur_next, datetime) or cur_next.isoweekday() not in allowed or cur_next.date() > aligned_dt.date():
+                cfg.task_delay(task='Dokan', success=None, server=False, target=aligned_dt)
+
+        try:
+            await asyncio.to_thread(_realign_welfare_dokan_next_run)
+        except Exception as exc:
+            _log.warning('realign Dokan next_run after patrol_weekdays update failed: %s', exc)
+    return res
 
 
 @api.put('/oas1/{task}/sync_next_run')

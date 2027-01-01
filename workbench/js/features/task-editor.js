@@ -9,7 +9,14 @@ import {
 import { quietTaskSummaryText } from "../core/quiet-model.js";
 import { rvFmtDue } from "../core/selectors.js";
 import { countActiveFields, organizeTaskGroups } from "../core/task-layout.js";
-import { validateRvInput } from "../core/validators.js";
+import {
+  WEEKDAY_LABELS,
+  WEEKDAY_PRESETS,
+  formatWeekdaysCsv,
+  parseWeekdaysCsv,
+  toggleWeekdayCsv,
+  validateRvInput,
+} from "../core/validators.js";
 import {
   api,
   bumpTaskDirtySeq,
@@ -148,6 +155,27 @@ function rvFieldHtml(group, f) {
   }
 
   const sVal = val == null ? "" : String(val);
+  if (group === "welfare_dokan_config" && name === "patrol_weekdays") {
+    const selectedDays = parseWeekdaysCsv(sVal);
+    const canonical = formatWeekdaysCsv(selectedDays);
+    const selectedSet = new Set(selectedDays);
+    const dayBtns = WEEKDAY_LABELS.map((lbl, idx) => {
+      const d = idx + 1;
+      const on = selectedSet.has(d);
+      return `<button type="button" class="rv-wday-btn" data-rv-wday="${d}" aria-pressed="${on ? "true" : "false"}">${esc(lbl)}</button>`;
+    }).join("");
+    const presetBtns = WEEKDAY_PRESETS.map((p) => {
+      const on = canonical === p.value;
+      return `<button type="button" class="rv-wday-preset" data-rv-wday-preset="${esc(p.value)}" aria-pressed="${on ? "true" : "false"}">${esc(p.label)}</button>`;
+    }).join("");
+    return (
+      `<div class="rv-field" data-rv-group="${esc(group)}" data-rv-arg="${esc(name)}" data-rv-type="string" data-prev="${esc(canonical)}">` +
+      meta +
+      `<div class="rv-wday-row" role="group" aria-label="${esc(label)}">${dayBtns}</div>` +
+      `<div class="rv-wday-presets">${presetBtns}</div>` +
+      '<div class="rv-err-inline" hidden></div></div>'
+    );
+  }
   let fmtHint = "";
   let extraBtn = "";
   if (tp === "date_time") {
@@ -772,6 +800,77 @@ export function initTaskEditor() {
       if (fBody && fBody.hasAttribute("data-rv-fold-body")) {
         fBody.classList.toggle("open", nextOpen);
       }
+      return;
+    }
+    const wdayBtn = e.target.closest("[data-rv-wday], [data-rv-wday-preset]");
+    if (wdayBtn && rvState.pid && rvState.task) {
+      const fieldEl = wdayBtn.closest(".rv-field");
+      if (!fieldEl || fieldEl.dataset.saving === "1") return;
+      const prev = fieldEl.getAttribute("data-prev") || "1,2,3,4,5,6,7";
+      let nextVal = prev;
+      if (wdayBtn.hasAttribute("data-rv-wday-preset")) {
+        nextVal = formatWeekdaysCsv(parseWeekdaysCsv(wdayBtn.getAttribute("data-rv-wday-preset")));
+      } else {
+        const res = toggleWeekdayCsv(prev, wdayBtn.getAttribute("data-rv-wday"));
+        if (!res.ok) {
+          toast(res.err || "至少保留一天");
+          return;
+        }
+        nextVal = res.value;
+      }
+      if (nextVal === prev) return;
+      bumpTaskDirtySeq();
+      const group = fieldEl.getAttribute("data-rv-group");
+      const arg = fieldEl.getAttribute("data-rv-arg");
+      const pid = rvState.pid;
+      const task = rvState.task;
+      const syncWdayButtons = (csv) => {
+        const set = new Set(parseWeekdaysCsv(csv));
+        const canon = formatWeekdaysCsv(Array.from(set));
+        $all("[data-rv-wday]", fieldEl).forEach((b) => {
+          b.setAttribute("aria-pressed", set.has(Number(b.getAttribute("data-rv-wday"))) ? "true" : "false");
+        });
+        $all("[data-rv-wday-preset]", fieldEl).forEach((b) => {
+          b.setAttribute("aria-pressed", b.getAttribute("data-rv-wday-preset") === canon ? "true" : "false");
+        });
+      };
+      fieldEl.dataset.saving = "1";
+      const allBtns = $all("[data-rv-wday], [data-rv-wday-preset]", fieldEl);
+      allBtns.forEach((b) => {
+        b.disabled = true;
+      });
+      syncWdayButtons(nextVal);
+      api
+        .saveTaskArg(pid, task, group, arg, "string", nextVal)
+        .then(() => {
+          fieldEl.setAttribute("data-prev", nextVal);
+          rvFieldCache(task, group, arg, nextVal);
+          rvFlashFieldSaved(fieldEl);
+          // Reload task args quietly so backend-realigned Dokan next_run reflects immediately.
+          delete rvState.argsCache[`${pid}:${task}`];
+          return openTaskDetail(task, { skipPush: true, silent: true }).then(() => {
+            if (rvState.pid === pid && rvState.task === task) {
+              const sched = rvState.taskArgs && rvState.taskArgs.scheduler;
+              const nxF = Array.isArray(sched) ? sched.find((f) => f && f.name === "next_run") : null;
+              const info = rvState.summary && rvState.summary.tasks && rvState.summary.tasks[task];
+              if (nxF && nxF.value != null && info) {
+                info.next_run = String(nxF.value);
+                info.effective_next_run = null;
+              }
+              renderRvTask();
+            }
+          });
+        })
+        .catch((err) => {
+          syncWdayButtons(prev);
+          toast("保存失败：" + ((err && err.message) || "请重试"));
+        })
+        .finally(() => {
+          delete fieldEl.dataset.saving;
+          allBtns.forEach((b) => {
+            b.disabled = false;
+          });
+        });
       return;
     }
     const argSw = e.target.closest(".rv-arg-sw");

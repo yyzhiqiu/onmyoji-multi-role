@@ -773,6 +773,58 @@
 .rv-hint-fmt { font-size: 11px; color: var(--ink3); margin-top: 4px; }
 .rv-err-inline { font-size: 11.5px; color: var(--red); margin-top: 4px; }
 
+.rv-wday-row {
+  margin-top: 9px;
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.rv-wday-btn {
+  min-height: 36px;
+  padding: 0 2px;
+  border-radius: 9px;
+  border: 1px solid var(--line-strong);
+  background: var(--bg);
+  color: var(--ink2);
+  font-size: 12.5px;
+  font-weight: 600;
+  transition: background-color .14s ease, border-color .14s ease, color .14s ease;
+}
+
+.rv-wday-btn[aria-pressed="true"] {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-fg);
+}
+
+.rv-wday-btn:disabled, .rv-wday-preset:disabled { opacity: .55; cursor: default; }
+
+.rv-wday-presets {
+  margin-top: 7px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.rv-wday-preset {
+  min-height: 30px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--subrail);
+  color: var(--ink2);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.rv-wday-preset[aria-pressed="true"] {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+}
+
 .rv-copy-card {
   margin-top: 12px;
   padding: 12px 14px;

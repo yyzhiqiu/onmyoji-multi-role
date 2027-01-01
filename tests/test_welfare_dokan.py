@@ -27,6 +27,8 @@ from tasks.Dokan.welfare_logic import (
     find_unfinished_battle_confirm_point,
     find_vote_button_ocr_center,
     format_force_close_timing_note,
+    format_next_patrol_day_label,
+    format_patrol_weekdays_cn,
     has_my_vote_registered,
     has_opened_daruma_basket_colors,
     is_create_dokan_button_active,
@@ -46,6 +48,7 @@ from tasks.Dokan.welfare_logic import (
     parse_dokan_vote_tallies,
     parse_guild_funds_wan,
     parse_hm,
+    parse_patrol_weekdays,
     parse_remain_attack_count,
     parse_right_panel_bounty_cards,
     prune_dokan_record_files,
@@ -1019,6 +1022,73 @@ class TestDispatcherDokanPrecheck(unittest.TestCase):
         self.assertEqual(info.defense_wins, 1)
         self.assertEqual(info.challenge_cost_wan, 51)
         self.assertTrue(info.all_masks_zero)
+
+    def test_patrol_weekdays_schedule_and_dispatcher_precheck(self):
+        # Flexible weekday parsing (CSV, compact digits, Chinese names, daily defaults)
+        self.assertEqual(parse_patrol_weekdays("1,3,5"), frozenset({1, 3, 5}))
+        self.assertEqual(parse_patrol_weekdays("246"), frozenset({2, 4, 6}))
+        self.assertEqual(parse_patrol_weekdays("周一、周三、周五"), frozenset({1, 3, 5}))
+        self.assertEqual(parse_patrol_weekdays("周日"), frozenset({7}))
+        self.assertEqual(parse_patrol_weekdays(""), frozenset({1, 2, 3, 4, 5, 6, 7}))
+        self.assertEqual(format_patrol_weekdays_cn("1,3,5"), "周一、周三、周五")
+        self.assertEqual(format_patrol_weekdays_cn("1,2,3,4,5,6,7"), "每天")
+
+        # 2027-01-01 is Friday (isoweekday=5), 2027-01-02 is Saturday (6), 2027-01-04 is Monday (1)
+        fri_2030 = datetime(2027, 1, 1, 20, 30, 0)
+        # Account A (1,3,5): Friday 20:30 is in window; once completed_today -> jumps straight to Monday 20:25
+        nxt_a, in_win_a, reason_a = compute_welfare_patrol_next_run(
+            fri_2030, start_hm=(20, 25), end_hm=(21, 20), interval_min=2, allowed_weekdays="1,3,5"
+        )
+        self.assertTrue(in_win_a)
+        self.assertEqual(reason_a, "next_patrol")
+        done_a, in_done_a, done_reason_a = compute_welfare_patrol_next_run(
+            fri_2030,
+            start_hm=(20, 25),
+            end_hm=(21, 20),
+            completed_today=True,
+            allowed_weekdays="1,3,5",
+        )
+        self.assertFalse(in_done_a)
+        self.assertEqual(done_reason_a, "completed_today")
+        self.assertEqual(done_a, datetime(2027, 1, 4, 20, 25, 0))
+        self.assertEqual(format_next_patrol_day_label(fri_2030, done_a), "01-04 20:25（周一）")
+
+        # Account B (2,4,6): Friday 20:30 is skipped -> jumps directly to Saturday 20:25
+        nxt_b, in_win_b, reason_b = compute_welfare_patrol_next_run(
+            fri_2030, start_hm=(20, 25), end_hm=(21, 20), allowed_weekdays="2,4,6"
+        )
+        self.assertFalse(in_win_b)
+        self.assertEqual(reason_b, "weekday_skipped")
+        self.assertEqual(nxt_b, datetime(2027, 1, 2, 20, 25, 0))
+        self.assertEqual(format_next_patrol_day_label(fri_2030, nxt_b), "明日 20:25")
+
+        # Dispatcher precheck skips disallowed weekday with zero account switch AND
+        # _is_welfare_dokan_task suppresses hold/preempt on non-allowed weekdays
+        rd = _load_dispatcher_with_stubs()
+
+        wcfg_246 = types.SimpleNamespace(
+            enable=True,
+            patrol_weekdays="2,4,6",
+            patrol_start_time=dt_time(20, 25, 0),
+            patrol_end_time=dt_time(21, 20, 0),
+            patrol_interval_minutes=2,
+            daily_max_rounds=2,
+        )
+        cfg_246 = types.SimpleNamespace(
+            model=types.SimpleNamespace(
+                dokan=types.SimpleNamespace(
+                    welfare_dokan_config=wcfg_246,
+                    attack_count_config=types.SimpleNamespace(attack_date="2027-01-01", remain_attack_count=2),
+                )
+            )
+        )
+        pre = rd._precheck_fixed_window_target("Dokan", cfg_246, fri_2030)
+        self.assertIsNotNone(pre)
+        self.assertEqual(pre[0], datetime(2027, 1, 2, 20, 25, 0))
+        self.assertIn("不在福利寮道馆计划日", pre[1])
+        self.assertIn("免切号", pre[1])
+        self.assertFalse(rd._is_welfare_dokan_task(cfg_246, "Dokan", due_dt=fri_2030))
+        self.assertTrue(rd._is_welfare_dokan_task(cfg_246, "Dokan", due_dt=datetime(2027, 1, 2, 20, 25, 0)))
 
 
 if __name__ == "__main__":

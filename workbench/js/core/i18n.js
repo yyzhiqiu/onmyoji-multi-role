@@ -77,6 +77,8 @@ export const RV_FALLBACK_I18N = {
   fish_order_help: "同星级斗鱼内的挑选顺序：默认优先高收益（先挂高收益 6★ 斗鱼）。",
   welfare_dokan_config: "鑫鑫子福利寮道馆",
   welfare_dokan_enable_help: "启用后严格校验「鑫」寮徽 + 黑/金/红/白四面具总和小于 5，多寮达标时自动比选防守人数最多的开打（被抢自动顺延下一顺位），绝不随机乱开；仅用游戏锁定默认阵容只打成员、见馆主立即放弃（第 1 场再战道馆，第 2 场保留赏金）",
+  patrol_weekdays: "每周运行星期",
+  welfare_patrol_weekdays_help: "指定每周哪几天执行福利寮道馆（支持多账号错峰如一三五 / 二四六；非计划日自动免切号跳过）",
   patrol_start_time: "提前进场准备时间",
   welfare_patrol_start_help: "每天提前进道馆地图建馆就位的时间（默认 20:25，未到点免切号跳过）",
   refresh_start_time: "准时开刷时间",

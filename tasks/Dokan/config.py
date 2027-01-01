@@ -175,6 +175,8 @@ class DokanConfig(BaseModel):
 class WelfareDokanConfig(ConfigBase):
     # 开启鑫鑫子福利寮道馆模式：仅开符合严格福利寮条件的道馆，只打成员不打馆主
     enable: bool = Field(default=False, description='welfare_dokan_enable_help')
+    # 每周运行星期（1=周一 ... 7=周日，逗号分隔；默认 1,2,3,4,5,6,7 表示每天，例：1,3,5 或 2,4,6）
+    patrol_weekdays: str = Field(default='1,2,3,4,5,6,7', description='welfare_patrol_weekdays_help')
     # 每日提前进场准备时间（默认 20:25，进道馆地图建馆就位，等待准时开刷）
     patrol_start_time: Time = Field(default=time(hour=20, minute=25, second=0),
                                     description='welfare_patrol_start_help')

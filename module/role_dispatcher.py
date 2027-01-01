@@ -290,7 +290,15 @@ def _precheck_fixed_window_target(command: str, config, now_dt: datetime) -> tup
         dokan_cfg = getattr(getattr(config, 'model', None), 'dokan', None)
         wcfg = getattr(dokan_cfg, 'welfare_dokan_config', None)
         if wcfg is not None and getattr(wcfg, 'enable', False):
-            from tasks.Dokan.welfare_logic import compute_welfare_patrol_next_run, parse_hm
+            from tasks.Dokan.welfare_logic import (
+                compute_welfare_patrol_next_run,
+                format_next_patrol_day_label,
+                format_patrol_weekdays_cn,
+                format_weekday_cn,
+                parse_hm,
+                parse_patrol_weekdays,
+            )
+            patrol_weekdays = parse_patrol_weekdays(getattr(wcfg, 'patrol_weekdays', None))
             start_hm = parse_hm(getattr(wcfg, 'patrol_start_time', None), (20, 25))
             end_hm = parse_hm(getattr(wcfg, 'patrol_end_time', None), (21, 20))
             interval_min = int(getattr(wcfg, 'patrol_interval_minutes', 2) or 2)
@@ -313,18 +321,26 @@ def _precheck_fixed_window_target(command: str, config, now_dt: datetime) -> tup
                 end_hm=end_hm,
                 interval_min=interval_min,
                 round2_grace_min=r2_grace,
+                allowed_weekdays=patrol_weekdays,
             )
             if not in_window:
+                next_lbl = format_next_patrol_day_label(now_dt, target)
+                if reason == 'weekday_skipped':
+                    return (
+                        target,
+                        f'今日（{format_weekday_cn(now_dt)}）不在福利寮道馆计划日（{format_patrol_weekdays_cn(patrol_weekdays)}）内，'
+                        f'已直接排至 {next_lbl}（免切号）',
+                    )
                 if reason == 'before_window':
                     return (
                         target,
                         f'未到 {start_hm[0]:02d}:{start_hm[1]:02d} 福利寮巡检时段，'
-                        f'已直接排至今日 {target.strftime("%H:%M")}（免切号）',
+                        f'已直接排至 {next_lbl}（免切号）',
                     )
                 return (
                     target,
                     f'今日 {end_hm[0]:02d}:{end_hm[1]:02d} 福利寮巡检时段已过，'
-                    f'已直接排至明日 {target.strftime("%H:%M")}（免切号）',
+                    f'已直接排至 {next_lbl}（免切号）',
                 )
         return None
 
@@ -551,12 +567,19 @@ def _current_verified_yard_pid(account: str | None = None, *, now_epoch: float |
         return ''
 
 
-def _is_welfare_dokan_task(cfg, command: str) -> bool:
+def _is_welfare_dokan_task(cfg, command: str, *, due_dt: datetime | None = None) -> bool:
     if command != 'Dokan' or cfg is None:
         return False
     dokan_cfg = getattr(getattr(cfg, 'model', None), 'dokan', None)
     wcfg = getattr(dokan_cfg, 'welfare_dokan_config', None)
-    return bool(wcfg is not None and getattr(wcfg, 'enable', False))
+    if not (wcfg is not None and getattr(wcfg, 'enable', False)):
+        return False
+    if due_dt is not None:
+        from tasks.Dokan.welfare_logic import parse_patrol_weekdays
+        allowed = parse_patrol_weekdays(getattr(wcfg, 'patrol_weekdays', None))
+        if due_dt.isoweekday() not in allowed:
+            return False
+    return True
 
 
 def welfare_dokan_hold_seconds(
@@ -787,7 +810,7 @@ def schedule_plan(now, guards, cache, deferred=None, last_account=None, noop_bac
                         ))
                         continue
                 entry = dict(pid=pid, task=task.command, due=eff_ts, raw_due=raw_ts)
-                is_welfare = _is_welfare_dokan_task(cfg, task.command)
+                is_welfare = _is_welfare_dokan_task(cfg, task.command, due_dt=eff_due)
                 if is_welfare:
                     entry['welfare_dokan'] = True
                 if q_deferred:
