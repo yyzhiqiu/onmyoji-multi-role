@@ -18,6 +18,8 @@ from tasks.Dokan.welfare_logic import (
     WelfareCandidate,
     build_dokan_record_entry,
     classify_dokan_notice,
+    collect_same_role_tasks_to_defer_after_force_close,
+    compute_post_force_close_defer_target,
     compute_welfare_patrol_next_run,
     compute_welfare_wave_wait,
     find_create_dokan_anchor,
@@ -917,6 +919,50 @@ class TestDispatcherDokanPrecheck(unittest.TestCase):
         )
         self.assertEqual(entry["force_close"]["finished_on_return"], False)
         self.assertEqual(entry["force_close"]["extra_finish_seconds"], 95)
+
+    def test_post_force_close_same_role_deferral(self):
+        now_dt = datetime(2027, 1, 1, 20, 58, 12, 500000)
+        # Default wait_minutes=10 -> max(15, 10+5) = 15m -> 21:13:12
+        self.assertEqual(
+            compute_post_force_close_defer_target(now_dt, datetime(2027, 1, 1, 20, 36, 28), wait_minutes=10),
+            datetime(2027, 1, 1, 21, 13, 12),
+        )
+        # Task due in 4 minutes still inside 15m safety window -> deferred
+        self.assertEqual(
+            compute_post_force_close_defer_target(now_dt, datetime(2027, 1, 1, 21, 2, 0), wait_minutes=10),
+            datetime(2027, 1, 1, 21, 13, 12),
+        )
+        # Task already scheduled past safety window -> untouched (None)
+        self.assertIsNone(
+            compute_post_force_close_defer_target(now_dt, datetime(2027, 1, 1, 21, 15, 0), wait_minutes=10)
+        )
+        # Larger wait_minutes=14 -> buffer scales to 14+5 = 19m -> 21:17:12
+        self.assertEqual(
+            compute_post_force_close_defer_target(now_dt, datetime(2027, 1, 1, 21, 15, 0), wait_minutes=14),
+            datetime(2027, 1, 1, 21, 17, 12),
+        )
+        # Small wait_minutes=3 -> respects 15m minimum floor
+        self.assertEqual(
+            compute_post_force_close_defer_target(now_dt, datetime(2027, 1, 1, 21, 10, 0), wait_minutes=3),
+            datetime(2027, 1, 1, 21, 13, 12),
+        )
+        # Batch collection skips Dokan/Restart/Script/GlobalGame, deduplicates, and preserves future tasks
+        tasks = [
+            ("Dokan", datetime(2027, 1, 1, 20, 25, 0)),
+            ("Restart", datetime(2027, 1, 1, 20, 0, 0)),
+            ("KekkaiUtilize", datetime(2027, 1, 1, 20, 36, 28)),
+            ("KekkaiUtilize", datetime(2027, 1, 1, 20, 36, 28)),
+            ("Delegation", datetime(2027, 1, 1, 21, 5, 0)),
+            ("KekkaiActivation", datetime(2027, 1, 2, 3, 13, 41)),
+        ]
+        deferred = collect_same_role_tasks_to_defer_after_force_close(tasks, now_dt, wait_minutes=10)
+        self.assertEqual(
+            deferred,
+            [
+                ("KekkaiUtilize", datetime(2027, 1, 1, 20, 36, 28), datetime(2027, 1, 1, 21, 13, 12)),
+                ("Delegation", datetime(2027, 1, 1, 21, 5, 0), datetime(2027, 1, 1, 21, 13, 12)),
+            ],
+        )
 
 
 if __name__ == "__main__":

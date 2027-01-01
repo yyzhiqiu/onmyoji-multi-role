@@ -1224,4 +1224,63 @@ def prune_dokan_record_files(folder, *, max_files: int = 120) -> int:
     return removed
 
 
+_POST_FORCE_CLOSE_SKIP_TASKS = frozenset({"dokan", "restart", "script", "globalgame", "global_game"})
+
+
+def compute_post_force_close_defer_target(
+    now_dt: datetime,
+    current_next_run: datetime | None,
+    *,
+    wait_minutes: int = 10,
+    extra_buffer_minutes: int = 5,
+    min_defer_minutes: int = 15,
+) -> datetime | None:
+    """Return a safe deferred ``next_run`` for another task on the SAME role after a final-round force-close.
+
+    After Round 2 force-closes, the guild battle finishes in the background on the server for
+    roughly ``wait_minutes`` (~10 min). If another task on the same role logs back in before the
+    battle settles, ``LoginHandler`` clicks Cancel on "有未完成的战斗，是否继续", aborting the
+    background sweep. We therefore defer any same-role enabled task due within
+    ``max(min_defer_minutes, wait_minutes + extra_buffer_minutes)`` minutes.
+    """
+    defer_min = max(int(min_defer_minutes), max(1, int(wait_minutes)) + max(0, int(extra_buffer_minutes)))
+    safe_until = (now_dt + timedelta(minutes=defer_min)).replace(microsecond=0)
+    if current_next_run is None or current_next_run < safe_until:
+        return safe_until
+    return None
+
+
+def collect_same_role_tasks_to_defer_after_force_close(
+    tasks: Sequence[tuple[str, datetime | None]],
+    now_dt: datetime,
+    *,
+    wait_minutes: int = 10,
+    extra_buffer_minutes: int = 5,
+    min_defer_minutes: int = 15,
+) -> list[tuple[str, datetime | None, datetime]]:
+    """Filter same-role enabled tasks that would log back in prematurely after a final-round force-close.
+
+    Returns a deduplicated list of ``(task_command, old_next_run, new_next_run)``.
+    """
+    out: list[tuple[str, datetime | None, datetime]] = []
+    seen: set[str] = set()
+    for cmd, cur_next in tasks:
+        name = str(cmd or "").strip()
+        low = name.lower()
+        if not name or low in _POST_FORCE_CLOSE_SKIP_TASKS or low in seen:
+            continue
+        seen.add(low)
+        target = compute_post_force_close_defer_target(
+            now_dt,
+            cur_next,
+            wait_minutes=wait_minutes,
+            extra_buffer_minutes=extra_buffer_minutes,
+            min_defer_minutes=min_defer_minutes,
+        )
+        if target is not None:
+            out.append((name, cur_next, target))
+    return out
+
+
+
 

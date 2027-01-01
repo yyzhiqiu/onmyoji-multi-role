@@ -35,6 +35,7 @@ from tasks.Dokan.welfare_logic import (
     WelfareCandidate,
     build_dokan_record_entry,
     classify_dokan_notice,
+    collect_same_role_tasks_to_defer_after_force_close,
     compute_welfare_patrol_next_run,
     compute_welfare_wave_wait,
     find_create_dokan_anchor,
@@ -4188,15 +4189,27 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
             cooldown_seconds=last_cooldown_sec,
         )
         self.set_next_run(task='Dokan', target=next_dt, server=False)
+        deferred_same_role: list[tuple[str, datetime | None, datetime]] = []
+        if force_closed_final:
+            deferred_same_role = self._defer_same_role_tasks_after_force_close(
+                now_done,
+                wait_minutes=force_close_wait_min,
+            )
 
         fc_suffix = f'；{"，".join(fc_timing_notes)}' if fc_timing_notes else ''
         if fatal_today_note:
             self.result_message = f'{fatal_today_note}，已排至明日 {next_dt.strftime("%H:%M")}'
         elif force_closed_final:
             gtxt = f'（{"、".join(opened_guilds)}）' if opened_guilds else ''
+            defer_suffix = (
+                f'，已顺延同角色 {len(deferred_same_role)} 项待排任务至 '
+                f'{deferred_same_role[0][2].strftime("%H:%M")} 以保护后台结算'
+                if deferred_same_role
+                else ''
+            )
             self.result_message = (
                 f'鑫鑫子福利寮道馆已完成 {len(opened_guilds)} 场{gtxt}，'
-                f'末场已大退托管等待邮件发奖{fc_suffix}，已排至明日 {next_dt.strftime("%H:%M")}'
+                f'末场已大退托管等待邮件发奖{fc_suffix}{defer_suffix}，已排至明日 {next_dt.strftime("%H:%M")}'
             )
         elif won_dokan_today:
             gtxt = f'（{"、".join(opened_guilds)}）' if opened_guilds else ''
@@ -4238,6 +4251,44 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                 )
         logger.info(self.result_message)
         raise TaskEnd('Dokan')
+
+    def _defer_same_role_tasks_after_force_close(
+        self, now_dt: datetime, *, wait_minutes: int
+    ) -> list[tuple[str, datetime | None, datetime]]:
+        """Defer other enabled tasks on the SAME role after Round-2 force-close so it won't relogin early."""
+        try:
+            self.config.reload()
+            self.config.update_scheduler()
+        except Exception as exc:
+            logger.warning(f'[WelfareDokan][大退] 读取同角色待排任务失败，跳过顺延保护: {exc}')
+            return []
+        candidates = [
+            (f.command, f.next_run)
+            for f in list(getattr(self.config, 'pending_task', []) or [])
+            + list(getattr(self.config, 'waiting_task', []) or [])
+        ]
+        to_defer = collect_same_role_tasks_to_defer_after_force_close(
+            candidates,
+            now_dt,
+            wait_minutes=wait_minutes,
+        )
+        deferred: list[tuple[str, datetime | None, datetime]] = []
+        for cmd, old_dt, new_dt in to_defer:
+            try:
+                self.set_next_run(task=cmd, target=new_dt, server=False)
+                deferred.append((cmd, old_dt, new_dt))
+            except Exception as exc:
+                logger.warning(f'[WelfareDokan][大退] 顺延同角色任务 {cmd} 失败: {exc}')
+        if deferred:
+            detail = '、'.join(
+                f'{cmd}({old_dt.strftime("%H:%M") if isinstance(old_dt, datetime) else "?"}->{new_dt.strftime("%H:%M")})'
+                for cmd, old_dt, new_dt in deferred
+            )
+            logger.info(
+                f'[WelfareDokan][大退] 末场大退后台托管保护：已顺延同角色 {len(deferred)} 项待排任务，'
+                f'避免提前回登取消后台战斗：{detail}'
+            )
+        return deferred
 
     def ui_click_until_appear_or_timeout(self, click, stop=None, interval: float = 1, timeout: float = 10):
         """
