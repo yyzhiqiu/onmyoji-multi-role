@@ -54,6 +54,7 @@ from tasks.Dokan.welfare_logic import (
     is_strict_xin_welfare_dokan,
     is_unfinished_battle_prompt,
     is_vote_already_cast_text,
+    match_right_panel_card,
     parse_cooldown_seconds,
     parse_card_crop_tokens,
     parse_detail_card,
@@ -1636,19 +1637,19 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
 
     def _locate_right_panel_card(self, target_name: str, target_bounty: int):
         """Find a previously verified card on the right drawer by scrolling up then down."""
+        last_seen_cards = []
+
         def _match_visible():
+            nonlocal last_seen_cards
             self.screenshot()
             img = self.device.image
             img_h, img_w = img.shape[:2]
             drawer_roi = (max(0, img_w - 260), 40, img_w, min(img_h, 635))
             toks = self._ocr_region_tokens(roi=drawer_roi, min_score=0.45, offset_global=True)
             cards = parse_right_panel_bounty_cards(toks, img_width=img_w)
-            for c in cards:
-                if c.bounty_wan == target_bounty and (
-                    not target_name or not c.guild_name or c.guild_name == target_name
-                ):
-                    return c, viewport_signature(cards)
-            return None, viewport_signature(cards)
+            last_seen_cards = [(c.guild_name, c.bounty_wan) for c in cards]
+            matched = match_right_panel_card(cards, target_name, target_bounty)
+            return matched, viewport_signature(cards)
 
         found, prev_sig = _match_visible()
         if found is not None:
@@ -1664,6 +1665,9 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
                 if sig == prev_sig:
                     break
                 prev_sig = sig
+        logger.info(
+            f'[WelfareDokan] 回溯未匹配到 {target_name}({target_bounty}万)，末屏可见={last_seen_cards}'
+        )
         return None
 
     def _click_refresh_dokan_list(self) -> tuple[bool, str | None]:
@@ -4202,7 +4206,7 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
         elif force_closed_final:
             gtxt = f'（{"、".join(opened_guilds)}）' if opened_guilds else ''
             defer_suffix = (
-                f'，已顺延同角色 {len(deferred_same_role)} 项待排任务至 '
+                f'，已顺延同账号 {len(deferred_same_role)} 项待排任务至 '
                 f'{deferred_same_role[0][2].strftime("%H:%M")} 以保护后台结算'
                 if deferred_same_role
                 else ''
@@ -4255,38 +4259,82 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
     def _defer_same_role_tasks_after_force_close(
         self, now_dt: datetime, *, wait_minutes: int
     ) -> list[tuple[str, datetime | None, datetime]]:
-        """Defer other enabled tasks on the SAME role after Round-2 force-close so it won't relogin early."""
+        """Defer other enabled tasks on the SAME role (and same-account sibling roles) after Round-2 force-close."""
+        deferred: list[tuple[str, datetime | None, datetime]] = []
         try:
             self.config.reload()
             self.config.update_scheduler()
+            candidates = [
+                (f.command, f.next_run)
+                for f in list(getattr(self.config, 'pending_task', []) or [])
+                + list(getattr(self.config, 'waiting_task', []) or [])
+            ]
+            to_defer = collect_same_role_tasks_to_defer_after_force_close(
+                candidates,
+                now_dt,
+                wait_minutes=wait_minutes,
+            )
+            for cmd, old_dt, new_dt in to_defer:
+                try:
+                    self.set_next_run(task=cmd, target=new_dt, server=False)
+                    deferred.append((cmd, old_dt, new_dt))
+                except Exception as exc:
+                    logger.warning(f'[WelfareDokan][大退] 顺延同角色任务 {cmd} 失败: {exc}')
         except Exception as exc:
             logger.warning(f'[WelfareDokan][大退] 读取同角色待排任务失败，跳过顺延保护: {exc}')
-            return []
-        candidates = [
-            (f.command, f.next_run)
-            for f in list(getattr(self.config, 'pending_task', []) or [])
-            + list(getattr(self.config, 'waiting_task', []) or [])
-        ]
-        to_defer = collect_same_role_tasks_to_defer_after_force_close(
-            candidates,
-            now_dt,
-            wait_minutes=wait_minutes,
-        )
-        deferred: list[tuple[str, datetime | None, datetime]] = []
-        for cmd, old_dt, new_dt in to_defer:
+
+        # Also protect sibling enabled roles sharing the exact same NetEase account so they
+        # never log into the same account prematurely during the 15-min background settlement window.
+        cur_pid = str(getattr(self.config, 'config_name', '') or '').strip()
+        if cur_pid:
             try:
-                self.set_next_run(task=cmd, target=new_dt, server=False)
-                deferred.append((cmd, old_dt, new_dt))
+                from module.config.config import Config
+                from module.role_store import database
+
+                with database() as db:
+                    me = db.execute("SELECT account FROM workspace WHERE id=?", (cur_pid,)).fetchone()
+                    sib_rows = (
+                        db.execute(
+                            """SELECT w.id FROM workspace w
+                               LEFT JOIN role_preferences p ON p.a=w.account AND p.zone=w.zone
+                               WHERE w.account=? AND w.id<>? AND w.enabled=1 AND COALESCE(p.archived_at, 0)=0""",
+                            (me['account'], cur_pid),
+                        ).fetchall()
+                        if me
+                        else []
+                    )
+                for srow in sib_rows:
+                    spid = str(srow['id'] or '').strip()
+                    if not spid:
+                        continue
+                    try:
+                        scfg = Config(spid)
+                        scfg.update_scheduler()
+                        scands = [
+                            (f.command, f.next_run)
+                            for f in list(getattr(scfg, 'pending_task', []) or [])
+                            + list(getattr(scfg, 'waiting_task', []) or [])
+                        ]
+                        for cmd, old_dt, new_dt in collect_same_role_tasks_to_defer_after_force_close(
+                            scands,
+                            now_dt,
+                            wait_minutes=wait_minutes,
+                        ):
+                            scfg.task_delay(task=cmd, target=new_dt, server=False)
+                            deferred.append((f'{spid[:8]}:{cmd}', old_dt, new_dt))
+                    except Exception as exc:
+                        logger.warning(f'[WelfareDokan][大退] 顺延同账号跨区角色 {spid[:8]} 任务失败: {exc}')
             except Exception as exc:
-                logger.warning(f'[WelfareDokan][大退] 顺延同角色任务 {cmd} 失败: {exc}')
+                logger.debug(f'[WelfareDokan][大退] 查询同账号跨区角色跳过: {exc}')
+
         if deferred:
             detail = '、'.join(
                 f'{cmd}({old_dt.strftime("%H:%M") if isinstance(old_dt, datetime) else "?"}->{new_dt.strftime("%H:%M")})'
                 for cmd, old_dt, new_dt in deferred
             )
             logger.info(
-                f'[WelfareDokan][大退] 末场大退后台托管保护：已顺延同角色 {len(deferred)} 项待排任务，'
-                f'避免提前回登取消后台战斗：{detail}'
+                f'[WelfareDokan][大退] 末场大退后台托管保护：已顺延同账号 {len(deferred)} 项待排任务，'
+                f'避免提前回登影响后台战斗：{detail}'
             )
         return deferred
 

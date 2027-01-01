@@ -12,8 +12,10 @@ from typing import Iterable, Sequence
 
 from module.ocr.vision_ocr import OcrToken, extract_ocr_tokens, normalize_ocr_text
 
-_WAN_RE = re.compile(r"^(\d+)万$")
-_WAN_SEARCH_RE = re.compile(r"(\d+)万")
+_WAN_RE = re.compile(r"^(\d+)[万萬]+$")
+_PANEL_BOUNTY_OCR_FALLBACK_RE = re.compile(r"^(\d{2,3})[力方刀丁7]$")
+_PANEL_BARE_BOUNTY_RE = re.compile(r"^(\d{2,3})$")
+_WAN_SEARCH_RE = re.compile(r"(\d+)[万萬]")
 _PEOPLE_RE = re.compile(r"(\d+)\s*人?")
 _WINS_RE = re.compile(r"(\d+)\s*次?")
 _ZERO_LIKE_CHARS = frozenset({"0", "o", "O", "〇"})
@@ -223,6 +225,40 @@ def parse_right_panel_bounty_cards(
         else:
             deduped.append((tok, wan))
 
+    # Salvage cards whose 「万」 glyph was misread by OCR (e.g. "553万" -> "5537" / "553力" or "553")
+    # strictly in the bounty pill x-band and only when a guild-name token sits directly beneath it.
+    bounty_x_min = float(max(px_min, img_width - 140))
+    bounty_x_max = float(img_width - 45)
+    for tok in panel_tokens:
+        if not (55.0 <= tok.cy <= 605.0) or not (bounty_x_min <= tok.cx <= bounty_x_max):
+            continue
+        if any(abs(tok.cy - existing_tok.cy) < 42.0 for existing_tok, _ in deduped):
+            continue
+        txt = normalize_ocr_text(tok.text)
+        m_fb = _PANEL_BOUNTY_OCR_FALLBACK_RE.match(txt) or _PANEL_BARE_BOUNTY_RE.match(txt)
+        if not m_fb:
+            continue
+        wan_val = int(m_fb.group(1))
+        if wan_val < 50:
+            continue
+        has_name_below = False
+        for other in panel_tokens:
+            if other is tok:
+                continue
+            dy = other.top - tok.bottom
+            if not (-8.0 <= dy <= 45.0) or abs(other.cx - tok.cx) > 55.0:
+                continue
+            otxt = normalize_ocr_text(other.text)
+            if not otxt or _WAN_RE.match(otxt) or otxt.isdigit():
+                continue
+            if otxt in ("推荐", "最强", "刷新", "30"):
+                continue
+            has_name_below = True
+            break
+        if has_name_below:
+            deduped.append((tok, wan_val))
+    deduped.sort(key=lambda item: item[0].cy)
+
     cards: list[RightPanelCard] = []
     for tok, wan in deduped:
         best_name = ""
@@ -252,6 +288,44 @@ def parse_right_panel_bounty_cards(
             )
         )
     return cards
+
+
+def _guild_names_compatible(expected_name: str, observed_name: str) -> bool:
+    """Return True when two OCR reads plausibly refer to the same guild name.
+
+    Handles rare-character OCR drift across frames (e.g. "时光" vs "时光在尊" for "时光荏苒").
+    """
+    a = normalize_ocr_text(expected_name)
+    b = normalize_ocr_text(observed_name)
+    if not a or not b or a == b:
+        return True
+    shorter, longer = (a, b) if len(a) <= len(b) else (b, a)
+    if len(shorter) >= 2 and shorter in longer:
+        return True
+    shared = sum(1 for ch in set(shorter) if ch in set(longer))
+    if len(shorter) <= 2:
+        return shared >= 1 and (shared / max(1, len(set(shorter)))) >= 0.5
+    return shared >= 2 and (shared / max(1, len(set(shorter)))) >= 0.5
+
+
+def match_right_panel_card(
+    cards: Sequence[RightPanelCard],
+    target_name: str,
+    target_bounty: int,
+) -> RightPanelCard | None:
+    """Match a previously verified guild card on the right panel tolerating rare-char OCR drift."""
+    same_bounty = [c for c in cards if int(c.bounty_wan) == int(target_bounty)]
+    if not same_bounty:
+        return None
+    norm_target = normalize_ocr_text(target_name)
+    for c in same_bounty:
+        norm_obs = normalize_ocr_text(c.guild_name)
+        if not norm_target or not norm_obs or norm_obs == norm_target:
+            return c
+    for c in same_bounty:
+        if _guild_names_compatible(norm_target, c.guild_name):
+            return c
+    return None
 
 
 def viewport_signature(cards: Sequence[RightPanelCard]) -> tuple[tuple[str, int], ...]:

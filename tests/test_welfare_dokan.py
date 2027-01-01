@@ -38,6 +38,7 @@ from tasks.Dokan.welfare_logic import (
     is_strict_xin_welfare_dokan,
     is_unfinished_battle_prompt,
     is_vote_already_cast_text,
+    match_right_panel_card,
     parse_card_crop_tokens,
     parse_cooldown_seconds,
     parse_detail_card,
@@ -963,6 +964,61 @@ class TestDispatcherDokanPrecheck(unittest.TestCase):
                 ("Delegation", datetime(2027, 1, 1, 21, 5, 0), datetime(2027, 1, 1, 21, 13, 12)),
             ],
         )
+
+    def test_live_20270101_bounty_5537_salvage_fuzzy_backtrack_and_double_wan_cost(self):
+        """Replays exact 2027-01-01 R2_target OCR tokens where 553万->5537, 时光荏苒->时光在尊, and 51万->51万万."""
+        drawer_tokens = [
+            _tok("300万", 1185.5, 119.8, 56, 21, 0.990),
+            _tok("咸鱼", 1163.0, 146.0, 44, 24, 0.985),
+            _tok("2", 1208.8, 209.0, 18, 22, 0.981),
+            _tok("509万", 1186.0, 266.0, 56, 20, 0.988),
+            _tok("桃花源", 1163.0, 292.5, 62, 23, 0.991),
+            _tok("鑫", 1163.0, 365.5, 42, 55, 0.866),
+            _tok("5537", 1185.8, 412.2, 56, 22, 0.860),
+            _tok("时光在尊", 1163.5, 439.0, 72, 22, 0.717),
+            _tok("鑫", 1162.8, 512.0, 42, 54, 0.985),
+            _tok("411万", 1186.0, 558.5, 56, 23, 0.981),
+            _tok("车厘子", 1163.5, 585.0, 62, 24, 0.970),
+        ]
+        cards = parse_right_panel_bounty_cards(drawer_tokens, img_width=1280)
+        self.assertEqual(
+            [(c.guild_name, c.bounty_wan) for c in cards],
+            [("咸鱼", 300), ("桃花源", 509), ("时光在尊", 553), ("车厘子", 411)],
+        )
+        # Backtrack target recorded on Phase 1 as ("时光", 553) MUST match ("时光在尊", 553)
+        matched = match_right_panel_card(cards, "时光", 553)
+        self.assertIsNotNone(matched)
+        self.assertEqual(matched.bounty_wan, 553)
+        self.assertEqual(matched.guild_name, "时光在尊")
+        # Unrelated guild name with same bounty must NOT falsely match
+        self.assertIsNone(match_right_panel_card(cards, "完全无关寮", 553))
+
+        # Detail card with overlapping background map glyph producing "51万万" must still parse cost=51
+        detail_full = [
+            _tok("防守人数", 730, 400, 80, 24),
+            _tok("99人", 730, 436, 48, 22),
+            _tok("防守成功", 730, 480, 80, 24),
+            _tok("1次", 730, 514, 36, 22),
+            _tok("51万万", 812, 546, 68, 24),
+        ]
+        masks_zero = [
+            _tok("0", 50, 25, 16, 16),
+            _tok("0", 150, 25, 16, 16),
+            _tok("0", 50, 80, 16, 16),
+            _tok("0", 150, 80, 16, 16),
+        ]
+        info = parse_detail_card(
+            detail_full,
+            masks_zero,
+            [],
+            anchor_x=730,
+            anchor_y=400,
+            full_scale=1.0,
+        )
+        self.assertEqual(info.defense_people, 99)
+        self.assertEqual(info.defense_wins, 1)
+        self.assertEqual(info.challenge_cost_wan, 51)
+        self.assertTrue(info.all_masks_zero)
 
 
 if __name__ == "__main__":
