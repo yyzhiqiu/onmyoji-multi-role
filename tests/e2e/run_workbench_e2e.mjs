@@ -354,21 +354,14 @@ async function run() {
       "Picker roles loaded",
     );
     await waitFor(
-      `() => document.getElementById('yieldSummaryCard')?.hidden === false`,
+      `() => document.getElementById('yieldTabDot')?.hidden === false`,
       8000,
-      "Yield summary card rendered",
+      "Yield tab alert dot shown",
     );
-    const alertStripText = await evalJs(
-      `document.querySelector('#yieldSummaryCard .ys-alert-strip')?.textContent || ''`,
+    const yieldInsidePane = await evalJs(
+      `Boolean(document.getElementById('paneYield')?.contains(document.getElementById('yieldSummaryCard')))`,
     );
-    assert.ok(
-      alertStripText.includes("role_D"),
-      `Expected #yieldSummaryCard .ys-alert-strip to include mock role name 'role_D', got: ${JSON.stringify(alertStripText)}`,
-    );
-    assert.ok(
-      !alertStripText.includes("undefined"),
-      `#yieldSummaryCard .ys-alert-strip must not render 'undefined', got: ${JSON.stringify(alertStripText)}`,
-    );
+    assert.ok(yieldInsidePane, "#yieldSummaryCard must be nested inside #paneYield tab");
     await assertNoHorizontalOverflow("desktop-light-picker");
     await auditTouchTargets("desktop-light-picker");
 
@@ -382,7 +375,7 @@ async function run() {
     await clickSelector('[data-digest-toggle]');
     await waitFor(`() => !document.getElementById('digestCard').hidden`, 3000, "Digest card expanded");
 
-    // Verify Picker Tabs: Roles -> Queue -> Activity
+    // Verify Picker Tabs: Roles -> Queue -> Activity -> Yield
     await clickSelector('#tabQueue');
     await waitFor(`() => document.getElementById('tabQueue').classList.contains('on')`, 3000, "Queue tab active");
     await assertNoHorizontalOverflow("desktop-light-queue");
@@ -392,6 +385,23 @@ async function run() {
     await clickSelector('#abnToggle');
     await waitFor(`() => document.getElementById('abnToggle').getAttribute('aria-pressed') === 'true'`, 3000, "Abnormal filter toggled");
     await clickSelector('#abnToggle');
+
+    await clickSelector('#tabYield');
+    await waitFor(`() => document.getElementById('tabYield').classList.contains('on') && !!document.querySelector('#yieldSummaryCard .ys-alert-strip')`, 5000, "Yield tab active and rendered");
+    const alertStripText = await evalJs(
+      `document.querySelector('#yieldSummaryCard .ys-alert-strip')?.textContent || ''`,
+    );
+    assert.ok(
+      alertStripText.includes("role_D"),
+      `Expected #yieldSummaryCard .ys-alert-strip to include mock role name 'role_D', got: ${JSON.stringify(alertStripText)}`,
+    );
+    assert.ok(
+      !alertStripText.includes("undefined"),
+      `#yieldSummaryCard .ys-alert-strip must not render 'undefined', got: ${JSON.stringify(alertStripText)}`,
+    );
+    await assertNoHorizontalOverflow("desktop-light-yield");
+    await auditTouchTargets("desktop-light-yield");
+
     await clickSelector('#tabRoles');
     await waitFor(`() => document.getElementById('tabRoles').classList.contains('on')`, 3000, "Back to Roles tab");
 
@@ -411,11 +421,30 @@ async function run() {
     // 3. Modals & Sheets Journey (Desktop Dark)
     console.log("[E2E] 3. Sheets & Modals (Dokan, Check, Reauth, Log, Matrix, Notify, Quiet, Rename, ShotFull)");
 
-    // 3a. Dokan Battle Report Sheet
-    await clickSelector('[data-open-dokan-report]');
+    // 3a. Dokan Battle Report Sheet (open from Yield tab)
+    await clickSelector('#tabYield');
+    await waitFor(`() => document.getElementById('tabYield').classList.contains('on') && !!document.querySelector('#paneYield [data-open-dokan-report]')`, 4000, "Yield tab active for Dokan report");
+    await clickSelector('#paneYield [data-open-dokan-report]');
     await waitFor(`() => document.getElementById('dokanSheet').classList.contains('show') && document.querySelectorAll('.dk-round-card').length >= 2`, 5000, "Dokan sheet rendered");
+    const dokanTextBeforeExpand = await evalJs(`document.getElementById('dokanBody')?.textContent || ''`);
+    for (const leaked of ["EntryMap", "ForceCloseTrigger", "AbandonModal", "VoteSettled", "鸿运当头", "R1"]) {
+      assert.ok(
+        !dokanTextBeforeExpand.includes(leaked),
+        `Dokan sheet must not leak raw English/OCR token ${JSON.stringify(leaked)}, got: ${dokanTextBeforeExpand.slice(0, 300)}`,
+      );
+    }
+    assert.ok(dokanTextBeforeExpand.includes("第 1 场"), "Dokan sheet should use Chinese round label '第 1 场'");
+    assert.ok(dokanTextBeforeExpand.includes("触发大退"), "Dokan sheet should translate ForceCloseTrigger -> 触发大退");
     await assertNoHorizontalOverflow("desktop-dark-dokanSheet");
     await auditTouchTargets("dokanSheet");
+    // Expand all process screenshots and verify Chinese labels
+    await clickSelector('.dk-more-shots-btn');
+    await waitFor(`() => (document.getElementById('dokanBody')?.textContent || '').includes('进图巡检')`, 3000, "Expanded Dokan process shots show Chinese labels");
+    const dokanTextExpanded = await evalJs(`document.getElementById('dokanBody')?.textContent || ''`);
+    for (const leaked of ["EntryMap", "AbandonModal", "VoteSettled"]) {
+      assert.ok(!dokanTextExpanded.includes(leaked), `Expanded Dokan timeline leaked raw English code ${leaked}`);
+    }
+    await auditTouchTargets("dokanSheet-expanded");
     await clickSelector('#dkCompareBtn');
     await waitFor(`() => !!document.querySelector('.dk-compare-card')`, 3000, "Dokan compare card visible");
     // Filter by date and then reset
@@ -442,6 +471,8 @@ async function run() {
     await waitFor(`() => !document.getElementById('shotFull').classList.contains('show')`, 3000, "ShotFull closed via Escape");
     await pressEscape();
     await waitFor(`() => document.getElementById('dokanSheet').hidden`, 3000, "DokanSheet closed and hidden via Escape");
+    await clickSelector('#tabRoles');
+    await waitFor(`() => document.getElementById('tabRoles').classList.contains('on')`, 3000, "Return to Roles tab after Dokan");
 
     // 3b. Check Sheet (role_B has hard_stop + diagnostic screenshot)
     await clickSelector('[data-check="r000000000000000000000002"]');
@@ -542,11 +573,18 @@ async function run() {
     await assertNoHorizontalOverflow("mobile-light-picker");
     await auditTouchTargets("mobile-light-picker");
 
-    await clickSelector('[data-open-dokan-report]');
+    await clickSelector('#tabYield');
+    await waitFor(`() => document.getElementById('tabYield').classList.contains('on')`, 3000, "Mobile Yield tab active");
+    await assertNoHorizontalOverflow("mobile-light-yield");
+    await auditTouchTargets("mobile-light-yield");
+
+    await clickSelector('#paneYield [data-open-dokan-report]');
     await waitFor(`() => document.getElementById('dokanSheet').classList.contains('show')`, 4000, "Mobile DokanSheet opened");
     await assertNoHorizontalOverflow("mobile-light-dokanSheet");
     await pressEscape();
     await waitFor(`() => document.getElementById('dokanSheet').hidden`, 3000, "Mobile DokanSheet closed");
+    await clickSelector('#tabRoles');
+    await waitFor(`() => document.getElementById('tabRoles').classList.contains('on')`, 3000, "Mobile back to Roles tab");
 
     await clickSelector('#btnToolsMenu');
     await clickSelector('#btnNotify');
@@ -580,7 +618,8 @@ async function run() {
 
     // 6a. Empty Dokan state
     await setFault("empty_dokan");
-    await clickSelector('[data-open-dokan-report]');
+    await clickSelector('#btnToolsMenu');
+    await clickSelector('#btnDokanReport');
     await waitFor(`() => document.getElementById('dokanSheet').classList.contains('show') && !!document.querySelector('.dk-empty')`, 5000, "Empty Dokan state displayed");
     await clickSelector('#dokanClose');
     await waitFor(`() => !document.getElementById('dokanSheet').classList.contains('show')`, 3000, "Empty DokanSheet closed");
@@ -644,7 +683,9 @@ async function run() {
         mockServer.proc.kill("SIGTERM");
       } catch (_) {}
     }
-    fs.rmSync(userDataDir, { recursive: true, force: true });
+    try {
+      fs.rmSync(userDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    } catch (_) {}
   }
 }
 

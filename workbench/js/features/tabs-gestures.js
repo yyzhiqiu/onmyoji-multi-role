@@ -6,7 +6,7 @@ import { $, $all } from "../ui/dom.js";
 import { hasOpenSheet } from "../ui/overlay.js";
 import { toast } from "../ui/toast.js";
 import { fitMid } from "./ctrl-card.js";
-import { renderSideFeed } from "./overview-widgets.js";
+import { refreshDailyYieldCard, renderSideFeed } from "./overview-widgets.js";
 
 export function tabIndex(t) {
   const i = TABS.indexOf(t);
@@ -14,7 +14,10 @@ export function tabIndex(t) {
 }
 
 export function paneByTab(t) {
-  return t === "queue" ? $("paneQueue") : t === "act" ? $("paneAct") : $("paneRoles");
+  if (t === "queue") return $("paneQueue");
+  if (t === "act") return $("paneAct");
+  if (t === "yield") return $("paneYield");
+  return $("paneRoles");
 }
 
 function measureTabInkTarget(btn, bar) {
@@ -125,6 +128,9 @@ export function setTab(t, opts = {}) {
     (!data.lastBoard || Date.now() - data.boardFetchedAt > 4000)
   ) {
     loadBoard();
+  }
+  if (nextTab === "yield") {
+    refreshDailyYieldCard(false);
   }
 }
 

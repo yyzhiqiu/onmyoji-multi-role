@@ -23,6 +23,7 @@ const hooks = {
   renderRoles: () => {},
   renderQueue: () => {},
   renderActivity: () => {},
+  renderYield: () => {},
   syncScanFromText: () => {},
   tickRvCountdowns: () => {},
 };
@@ -50,6 +51,9 @@ export function renderActivePane() {
   } else if (state.tab === "act") {
     dirtyPanes.act = false;
     hooks.renderActivity();
+  } else if (state.tab === "yield") {
+    dirtyPanes.yield = false;
+    hooks.renderYield();
   }
 }
 
@@ -59,6 +63,7 @@ export function renderPaneIfDirty(tab) {
   if (tab === "roles") hooks.renderRoles();
   else if (tab === "queue") hooks.renderQueue();
   else if (tab === "act") hooks.renderActivity();
+  else if (tab === "yield") hooks.renderYield();
 }
 
 export async function loadCatalog(forceRecycle = false) {

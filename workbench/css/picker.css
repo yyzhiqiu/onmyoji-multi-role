@@ -655,6 +655,10 @@
   min-height: 320px;
 }
 
+#paneYield {
+  min-height: 220px;
+}
+
 /* Roles list */
 .manage-banner {
   display: flex;
@@ -2559,7 +2563,7 @@ html[data-theme="dark"]:not(.in-portal) .hero .phase-stepper {
   margin: 0;
   background: none;
   border-radius: 0;
-  gap: 30px;
+  gap: 24px;
   scroll-margin-top: 78px;
 }
 
@@ -2610,7 +2614,8 @@ html[data-theme="dark"]:not(.in-portal) .hero .phase-stepper {
 }
 
 #paneQueue,
-#paneAct {
+#paneAct,
+#paneYield {
   padding: 8px var(--pad) 20px;
 }
 
@@ -3123,7 +3128,7 @@ body.managing .role .row {
     padding-inline: 24px;
   }
   .picker-main .tabs {
-    gap: 20px;
+    gap: 16px;
   }
   .tabs button,
   .tabs button.on {
@@ -3757,7 +3762,7 @@ body.managing .role .row {
     overflow: visible;
   }
   .picker-main .tabs {
-    gap: 22px;
+    gap: 18px;
     scroll-margin-top: 55px;
   }
   .tabs button,
@@ -4082,7 +4087,8 @@ body.managing .role .row {
   }
 
   #paneQueue,
-  #paneAct {
+  #paneAct,
+  #paneYield {
     padding: 4px 0 16px;
   }
   .q-roles-bar {
@@ -4307,7 +4313,7 @@ body.managing .role .row {
     margin: 0;
   }
   .picker-main .tabs {
-    gap: 15px;
+    gap: 12px;
   }
   .toolbar:has(.sync-state.stale) .brand-mark {
     display: none;

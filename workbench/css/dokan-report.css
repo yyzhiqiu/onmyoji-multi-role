@@ -1,29 +1,39 @@
 /* Dokan Battle Report & 4-Role Daily Yield Summary */
 
 .yield-summary-card {
-  grid-column: 1 / -1;
-  background: var(--card);
-  border: 1px solid var(--line);
-  border-radius: var(--radius, 14px);
-  box-shadow: var(--shadow);
-  padding: 14px 18px;
   display: flex;
   flex-direction: column;
   gap: 10px;
+  padding: 6px 0 2px;
   min-width: 0;
 }
 
-.yield-summary-card[hidden],
-body.managing .yield-summary-card {
+.yield-summary-card[hidden] {
   display: none;
+}
+
+.ys-empty {
+  padding: 28px 14px;
+  text-align: center;
+  border-radius: 12px;
+  border: 1px dashed var(--line-strong);
+  background: var(--subrail);
+  color: var(--ink3);
+  font-size: 13px;
+  line-height: 1.5;
 }
 
 .ys-head {
   display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ys-head-top {
+  display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  flex-wrap: wrap;
 }
 
 .ys-title-wrap {
@@ -120,8 +130,8 @@ body.managing .yield-summary-card {
 
 .ys-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr));
-  gap: 8px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
 }
 
 .ys-role-card {
@@ -553,6 +563,32 @@ body.managing .yield-summary-card {
   opacity: .7;
 }
 
+.dk-mail-tag {
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+
+.dk-more-shots-btn {
+  min-height: 36px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  background: transparent;
+  border: 1px dashed var(--line-strong);
+  color: var(--ink2);
+  display: inline-flex;
+  align-items: center;
+}
+
+.dk-more-shots-btn:hover,
+.dk-more-shots-btn.on {
+  background: var(--card);
+  border-style: solid;
+  border-color: var(--accent-ring);
+  color: var(--accent-ink);
+}
+
 .dk-timeline-empty {
   font-size: 11px;
   color: var(--ink3);
@@ -607,8 +643,7 @@ body.managing .yield-summary-card {
 
 @media (max-width: 640px) {
   .yield-summary-card {
-    padding: 12px;
-    margin-top: 8px;
+    padding: 4px 0 2px;
   }
   .ys-grid {
     grid-template-columns: 1fr;

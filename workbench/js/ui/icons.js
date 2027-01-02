@@ -64,6 +64,7 @@ const UI_ICON_PATHS = {
   queue:
     '<rect x="3" y="4.5" width="18" height="16" rx="3"/><path d="M7 2.5v4m10-4v4M3 10h18M7 14h3m4 0h3M7 17h3"/>',
   act: '<path d="M4 10A8.5 8.5 0 1 1 5.4 17M3 4v6h5.5M12 7v5l3 2"/>',
+  yield: '<path d="M4 19h16M7 15V9m5 6V5m5 10v-3"/>',
   manage:
     '<path d="M3 6h9m4 0h5M3 12h4m4 0h10M3 18h11m4 0h3"/><circle cx="14" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="16" cy="18" r="2"/>',
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.3 2"/>',

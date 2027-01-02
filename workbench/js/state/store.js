@@ -7,7 +7,7 @@ import {
   resolveRoleById,
 } from "../core/selectors.js";
 
-export const TABS = ["roles", "queue", "act"];
+export const TABS = ["roles", "queue", "act", "yield"];
 
 export const state = {
   tab: "roles",
@@ -80,7 +80,7 @@ export function isInPortal() {
 }
 
 export const pendingSwitches = Object.create(null);
-export const dirtyPanes = { roles: false, queue: false, act: false };
+export const dirtyPanes = { roles: false, queue: false, act: false, yield: false };
 export const runtime = {
   drag: null,
   swipeLockX: false,

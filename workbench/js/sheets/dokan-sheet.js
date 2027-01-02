@@ -19,6 +19,7 @@ const ctx = {
   compareMode: false,
   compareDateA: "",
   compareDateB: "",
+  expandedRounds: new Set(),
 };
 
 let dokanOpenSeq = 0;
@@ -30,9 +31,12 @@ function showDokanErr(msg) {
   el.hidden = !msg;
 }
 
-function buildShotGalleryList(round, pid) {
+function buildShotGallery(round, pid) {
   const list = [];
-  for (const shot of round.timeline || []) {
+  const indexByTimeline = new Map();
+  const tl = round.timeline || [];
+  for (let i = 0; i < tl.length; i++) {
+    const shot = tl[i];
     let url = "";
     if (shot.mode === "archive" && shot.archiveFile) {
       url = api.dokanShotUrl(shot.archiveFile);
@@ -40,13 +44,14 @@ function buildShotGalleryList(round, pid) {
       url = api.diagShotUrl(pid, shot.diagTask);
     }
     if (!url) continue;
+    indexByTimeline.set(shot.index ?? i, list.length);
     list.push({
       url,
-      label: `R${round.round} ${round.guildName} · ${shot.label}`,
+      label: `第 ${round.round} 场 ${round.guildName} · ${shot.label}`,
       stamp: round.at ? round.at.slice(5, 16) : "",
     });
   }
-  return list;
+  return { list, indexByTimeline };
 }
 
 function renderComparePanel(view) {
@@ -75,6 +80,13 @@ function renderComparePanel(view) {
       .map((d) => `<option value="${esc(d)}"${d === selected ? " selected" : ""}>${esc(d)}</option>`)
       .join("");
 
+  const hasRewardTotals =
+    diff.summaryA.totalMedals +
+      diff.summaryB.totalMedals +
+      diff.summaryA.totalGold +
+      diff.summaryB.totalGold >
+    0;
+
   return (
     `<div class="dk-compare-card">` +
     `<div class="dk-compare-hd">` +
@@ -88,8 +100,11 @@ function renderComparePanel(view) {
     `<div class="dk-compare-grid">` +
     `<div class="dk-cmp-item"><span>场次差</span><strong class="num">${esc(formatSignedDelta(diff.roundsDelta, " 场"))}</strong></div>` +
     `<div class="dk-cmp-item"><span>均赏金差</span><strong class="num">${esc(formatSignedDelta(diff.avgBountyDeltaWan, " 万"))}</strong></div>` +
-    `<div class="dk-cmp-item"><span>勋章差</span><strong class="num">${esc(formatSignedDelta(diff.medalsDelta))}</strong></div>` +
-    `<div class="dk-cmp-item"><span>金币差</span><strong class="num">${esc(diff.goldDelta >= 0 ? "+" : "-")}${esc(formatCompactGold(Math.abs(diff.goldDelta)))}</strong></div>` +
+    (hasRewardTotals
+      ? `<div class="dk-cmp-item"><span>勋章差</span><strong class="num">${esc(formatSignedDelta(diff.medalsDelta))}</strong></div>` +
+        `<div class="dk-cmp-item"><span>金币差</span><strong class="num">${esc(diff.goldDelta >= 0 ? "+" : "-")}${esc(formatCompactGold(Math.abs(diff.goldDelta)))}</strong></div>`
+      : `<div class="dk-cmp-item"><span>${esc(dA.slice(5))} 命中率</span><strong class="num">${esc(diff.summaryA.hitRateText)}</strong></div>` +
+        `<div class="dk-cmp-item"><span>${esc(dB.slice(5))} 命中率</span><strong class="num">${esc(diff.summaryB.hitRateText)}</strong></div>`) +
     `</div>` +
     `</div>`
   );
@@ -127,12 +142,17 @@ function renderDokanSheet() {
   ].join("");
 
   const sm = view.summary;
+  const rewardKpiHtml =
+    sm.totalMedals > 0 || sm.totalGold > 0
+      ? `<div class="dk-kpi"><span>累计勋章 / 金币</span><strong class="num">+${sm.totalMedals} / +${esc(formatCompactGold(sm.totalGold))}</strong></div>`
+      : `<div class="dk-kpi"><span>奖励结算</span><strong class="dk-tone-${sm.hitCount > 0 ? "ok" : "muted"}">${sm.hitCount > 0 ? "邮件发放" : "—"}</strong><small>${sm.hitCount > 0 ? "大退场次自动发至邮箱" : "暂无结算数字"}</small></div>`;
+
   const kpiHtml =
     `<div class="dk-kpis">` +
     `<div class="dk-kpi"><span>战报场次</span><strong class="num">${sm.totalRounds} 场 / ${sm.totalDays} 天</strong></div>` +
     `<div class="dk-kpi"><span>10分大退命中率</span><strong class="num dk-tone-${sm.hitRateText === "—" ? "muted" : "ok"}">${esc(sm.hitRateText)}</strong><small class="num">${sm.hitCount}命中 · ${sm.missCount}续打</small></div>` +
     `<div class="dk-kpi"><span>场均赏金</span><strong class="num">${esc(String(sm.avgBountyWan))} 万</strong></div>` +
-    `<div class="dk-kpi"><span>累计勋章 / 金币</span><strong class="num">+${sm.totalMedals} / +${esc(formatCompactGold(sm.totalGold))}</strong></div>` +
+    rewardKpiHtml +
     `</div>`;
 
   const toolbarHtml =
@@ -154,37 +174,45 @@ function renderDokanSheet() {
           .map((role) => {
             const roundsHtml = role.rounds
               .map((rd, rIdx) => {
-                const shots = buildShotGalleryList(rd, role.pid);
+                const { indexByTimeline } = buildShotGallery(rd, role.pid);
+                const expandKey = `${day.date}:${role.pid}:${rIdx}`;
+                const isExpanded = ctx.expandedRounds.has(expandKey);
+                const shownShots = isExpanded ? rd.timeline : rd.keyTimeline;
+
                 const shotBtnsHtml = rd.timeline.length
                   ? '<div class="dk-timeline">' +
-                    rd.timeline
-                      .map((shot, sIdx) => {
-                        const clickable = shot.mode === "archive" || shot.mode === "diag";
-                        if (!clickable) {
+                    shownShots
+                      .map((shot) => {
+                        const galleryIdx = indexByTimeline.get(shot.index);
+                        if (galleryIdx === undefined) {
                           return `<span class="dk-shot-chip disabled">${esc(shot.label)}</span>`;
                         }
-                        const galleryIdx = shots.findIndex((x) =>
-                          shot.mode === "archive"
-                            ? x.url.includes(encodeURIComponent(shot.archiveFile))
-                            : x.url.includes(encodeURIComponent(shot.diagTask)),
-                        );
-                        return `<button type="button" class="dk-shot-chip" data-dk-shot-pid="${esc(role.pid)}" data-dk-day="${esc(day.date)}" data-dk-ridx="${rIdx}" data-dk-sidx="${Math.max(0, galleryIdx >= 0 ? galleryIdx : sIdx)}">${esc(shot.label)}</button>`;
+                        return `<button type="button" class="dk-shot-chip" data-dk-shot-pid="${esc(role.pid)}" data-dk-day="${esc(day.date)}" data-dk-ridx="${rIdx}" data-dk-sidx="${galleryIdx}">${esc(shot.label)}</button>`;
                       })
                       .join("") +
+                    (rd.extraShotCount > 0
+                      ? `<button type="button" class="dk-more-shots-btn${isExpanded ? " on" : ""}" data-dk-toggle-shots="${esc(expandKey)}" aria-expanded="${isExpanded ? "true" : "false"}">${isExpanded ? "收起过程图" : `全部过程图 (${rd.timeline.length})`}</button>`
+                      : "") +
                     "</div>"
                   : '<div class="dk-timeline-empty">暂无阶段截图</div>';
 
-                const hlHtml = rd.highlights.length
-                  ? `<div class="dk-hl-row">${rd.highlights
-                      .slice(0, 4)
-                      .map((h) => `<span class="dk-hl-tag">${esc(h)}</span>`)
-                      .join("")}</div>`
-                  : "";
+                const rewardMetaParts = [];
+                if (rd.medals > 0) rewardMetaParts.push(`<span>勋章 +${rd.medals}</span>`);
+                if (rd.gold > 0) rewardMetaParts.push(`<span>金币 +${esc(formatCompactGold(rd.gold))}</span>`);
+                if (!rewardMetaParts.length && rd.forceCloseStatus === "hit") {
+                  rewardMetaParts.push('<span class="dk-mail-tag">奖励邮件发放</span>');
+                }
+
+                const noteParts = [];
+                if (rd.fcBadge.detail) noteParts.push(rd.fcBadge.detail);
+                if (rd.outcomeLabel && (!rd.fcBadge.detail || !rd.fcBadge.detail.includes(rd.outcomeLabel))) {
+                  noteParts.push(rd.outcomeLabel);
+                }
 
                 return (
                   `<article class="dk-round-card">` +
                   `<div class="dk-round-hd">` +
-                  `<span class="dk-round-num num">R${rd.round}</span>` +
+                  `<span class="dk-round-num">第 ${rd.round} 场</span>` +
                   `<strong class="dk-guild-name">${esc(rd.guildName)}</strong>` +
                   `<span class="dk-fc-badge dk-tone-${esc(rd.fcBadge.tone)}" title="${esc(rd.fcBadge.detail)}">${esc(rd.fcBadge.text)}</span>` +
                   `</div>` +
@@ -192,27 +220,38 @@ function renderDokanSheet() {
                   `<span>赏金 ${rd.bountyWan !== null && rd.bountyWan !== undefined ? esc(String(rd.bountyWan)) + "万" : "—"}</span>` +
                   `<span>防守 ${rd.defensePeople !== null && rd.defensePeople !== undefined ? esc(String(rd.defensePeople)) + "人" : "—"}</span>` +
                   `<span>消耗 ${rd.challengeCostWan !== null && rd.challengeCostWan !== undefined ? esc(String(rd.challengeCostWan)) + "万" : "—"}</span>` +
-                  `<span>勋章 +${rd.medals}</span>` +
-                  `<span>金币 +${esc(formatCompactGold(rd.gold))}</span>` +
+                  rewardMetaParts.join("") +
                   `</div>` +
-                  (rd.fcBadge.detail ? `<div class="dk-fc-note">${esc(rd.fcBadge.detail)}</div>` : "") +
-                  hlHtml +
+                  (noteParts.length ? `<div class="dk-fc-note">${esc(noteParts.join(" · "))}</div>` : "") +
                   shotBtnsHtml +
                   `</article>`
                 );
               })
               .join("");
 
+            const hasRoundRewardDiff =
+              role.roundDiff &&
+              ((role.roundDiff.medals_delta || 0) !== 0 ||
+                (role.roundDiff.gold_delta || 0) !== 0 ||
+                role.dayTotals.medals > 0 ||
+                role.dayTotals.gold > 0);
             const diffHtml =
               role.roundDiff && (ctx.compareMode || role.rounds.length >= 2)
                 ? `<div class="dk-round-diff${ctx.compareMode ? " highlight" : ""}">` +
-                  `<span>两场对比 (${esc(role.roundDiff.guild_a || "R1")} → ${esc(role.roundDiff.guild_b || "R2")})：</span>` +
+                  `<span>两场对比 (${esc(role.roundDiff.guild_a || "第1场")} → ${esc(role.roundDiff.guild_b || "第2场")})：</span>` +
                   `<span class="num">赏金 ${esc(formatSignedDelta(role.roundDiff.bounty_delta_wan, "万"))}</span>` +
                   `<span class="num">防守 ${esc(formatSignedDelta(role.roundDiff.defense_people_delta, "人"))}</span>` +
-                  `<span class="num">勋章 ${esc(formatSignedDelta(role.roundDiff.medals_delta))}</span>` +
-                  `<span class="num">金币 ${esc(role.roundDiff.gold_delta >= 0 ? "+" : "-")}${esc(formatCompactGold(Math.abs(role.roundDiff.gold_delta || 0)))}</span>` +
+                  (hasRoundRewardDiff
+                    ? `<span class="num">勋章 ${esc(formatSignedDelta(role.roundDiff.medals_delta))}</span>` +
+                      `<span class="num">金币 ${esc(role.roundDiff.gold_delta >= 0 ? "+" : "-")}${esc(formatCompactGold(Math.abs(role.roundDiff.gold_delta || 0)))}</span>`
+                    : "") +
                   `</div>`
                 : "";
+
+            const daySumParts = [`当日 ${role.dayTotals.roundCount} 场`];
+            if (role.dayTotals.bountyWan > 0) daySumParts.push(`赏金 ${role.dayTotals.bountyWan} 万`);
+            if (role.dayTotals.medals > 0) daySumParts.push(`勋章 +${role.dayTotals.medals}`);
+            if (role.dayTotals.hitRateText !== "—") daySumParts.push(`大退命中 ${role.dayTotals.hitRateText}`);
 
             return (
               `<div class="dk-role-block">` +
@@ -220,7 +259,7 @@ function renderDokanSheet() {
               `<div class="dk-role-id"><strong>${esc(role.roleName)}</strong>` +
               (role.zone ? `<span class="dk-role-zone">${esc(role.zone)}</span>` : "") +
               `</div>` +
-              `<div class="dk-role-day-sum num">当日 ${role.dayTotals.roundCount}场 · 赏金 ${role.dayTotals.bountyWan}万 · 勋章 +${role.dayTotals.medals} · 命中 ${esc(role.dayTotals.hitRateText)}</div>` +
+              `<div class="dk-role-day-sum num">${esc(daySumParts.join(" · "))}</div>` +
               `</div>` +
               `<div class="dk-rounds-grid">${roundsHtml}</div>` +
               diffHtml +
@@ -265,6 +304,7 @@ export async function openDokanSheet(opts = {}) {
   ctx.filterDate = typeof opts.date === "string" ? opts.date : "";
   ctx.filterPid = typeof opts.pid === "string" ? opts.pid : "";
   ctx.compareMode = Boolean(opts.compare);
+  ctx.expandedRounds.clear();
   openOverlay("dokanSheet", { initialFocusEl: $("dokanClose") });
   await fetchDokanReport();
 }
@@ -317,6 +357,17 @@ export function initDokanSheet() {
         return;
       }
 
+      const toggleBtn = e.target.closest("[data-dk-toggle-shots]");
+      if (toggleBtn) {
+        const key = toggleBtn.getAttribute("data-dk-toggle-shots") || "";
+        if (key) {
+          if (ctx.expandedRounds.has(key)) ctx.expandedRounds.delete(key);
+          else ctx.expandedRounds.add(key);
+          renderDokanSheet();
+        }
+        return;
+      }
+
       const shotBtn = e.target.closest("[data-dk-shot-pid]");
       if (shotBtn) {
         const pid = shotBtn.getAttribute("data-dk-shot-pid") || "";
@@ -328,9 +379,9 @@ export function initDokanSheet() {
         const roleObj = dayObj && dayObj.roles.find((r) => r.pid === pid);
         const roundObj = roleObj && roleObj.rounds[rIdx];
         if (!roundObj) return;
-        const shots = buildShotGalleryList(roundObj, pid);
-        if (shots.length) {
-          openShotGallery(shots, sIdx);
+        const { list } = buildShotGallery(roundObj, pid);
+        if (list.length) {
+          openShotGallery(list, sIdx);
         }
       }
     });

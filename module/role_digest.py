@@ -15,16 +15,95 @@ _DIAG_TASK_RE = re.compile(r"^[A-Za-z0-9_]+$")
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 _STAGE_LABELS = {
-    "Target": "目标寮详情",
-    "Daruma": "达摩奖励",
+    "EntryMap": "进图巡检",
+    "PreStageEnd": "准点开刷",
+    "WaveNoTarget": "本波未刷到",
+    "Target": "选定目标寮",
+    "CdNotice": "冷却提示",
+    "OpenConfirm": "开馆确认",
+    "Gather": "道馆集结",
+    "BattleStart": "开始进攻",
+    "ForceCloseM2Prep": "第2人准备",
+    "ForceCloseTrigger": "触发大退",
+    "ForceClose": "触发大退",
+    "ForceCloseResumeModal": "续打弹窗",
+    "ForceCloseResumed": "续打接回",
+    "ForceCloseMaster": "大退后馆主",
+    "ForceCloseYard": "重进庭院",
+    "MemberEnd": "成员清空",
     "Master": "馆主阶段",
-    "VoteBefore": "投票前",
-    "VoteAfter": "投票后",
+    "Abandon": "放弃突破",
+    "AbandonModal": "放弃弹窗",
+    "VoteBefore": "投票界面",
+    "VoteClick1": "点击再战",
+    "VoteClick2": "再次点击再战",
+    "VoteConfirmModal": "投票确认弹窗",
+    "VoteAfter": "投票生效",
+    "VoteSettled": "投票返图",
+    "LobbyExitBefore": "退厅前",
+    "LobbyExitAfter": "退厅后",
+    "Daruma": "达摩奖励",
     "Rank": "战绩排名",
     "Reward": "战利品结算",
-    "Abandon": "放弃确认",
-    "ForceClose": "大退节点",
 }
+
+_KEY_STAGES = frozenset({
+    "Target",
+    "ForceCloseTrigger",
+    "ForceClose",
+    "ForceCloseResumeModal",
+    "ForceCloseYard",
+    "Master",
+    "VoteAfter",
+    "Daruma",
+    "Rank",
+    "Reward",
+})
+
+_OUTCOME_LABELS = {
+    "returned_map": "已放弃并投再战",
+    "force_closed_final": "末场大退交后台",
+    "won": "已攻破",
+    "finished": "已结束",
+    "timeout": "流程超时",
+    "no_permission": "无放弃权限",
+    "cooldown": "冷却跳过",
+    "no_medals": "勋章不足",
+    "not_found": "未刷到目标",
+    "failed": "挑战失败",
+    "fatal_today": "今日已终止",
+    "master": "停在馆主",
+    "force_close_ready": "大退就绪",
+    "resumed_battle": "续打完成",
+    "in_dokan": "仍在道馆内",
+    "lobby": "停在道馆大厅",
+    "yard": "已返庭院",
+    "started": "已开战",
+}
+
+_HAS_CJK_RE = re.compile(r"[\u4e00-\u9fff]")
+
+
+def _translate_stage(stage: str) -> str:
+    s = str(stage or "").strip()
+    if not s:
+        return "过程截图"
+    if s in _STAGE_LABELS:
+        return _STAGE_LABELS[s]
+    if _HAS_CJK_RE.search(s):
+        return s
+    return "过程截图"
+
+
+def _translate_outcome(outcome: str) -> str:
+    o = str(outcome or "").strip()
+    if not o:
+        return ""
+    if o in _OUTCOME_LABELS:
+        return _OUTCOME_LABELS[o]
+    if _HAS_CJK_RE.search(o):
+        return o
+    return ""
 
 _MEDAL_PATTERNS = (
     re.compile(r"(?:寮)?勋章\s*[+＋:：]?\s*(\d+(?:\.\d+)?)\s*(万)?"),
@@ -168,7 +247,8 @@ def _build_timeline(shots: Any, pid: str, *, rotation_dir: Path | None = None) -
             url_hint = f"/rp/{pid}/diagnostic/{diag_task}"
         out.append({
             "stage": stage,
-            "label": _STAGE_LABELS.get(stage, stage or "节点截图"),
+            "label": _translate_stage(stage),
+            "is_key": stage in _KEY_STAGES,
             "archive_file": archive_file,
             "diag_task": diag_task,
             "mode": mode,
@@ -213,6 +293,7 @@ def _enrich_dokan_record(raw: dict[str, Any], *, rotation_dir: Path | None = Non
         "defense_people": defense_people,
         "challenge_cost_wan": challenge_cost_wan,
         "outcome": outcome,
+        "outcome_label": _translate_outcome(outcome),
         "medals": medals,
         "gold": gold,
         "highlights": highlights,

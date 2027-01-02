@@ -9,6 +9,8 @@ import {
   formatCompactGold,
   formatForceCloseBadge,
   formatSignedDelta,
+  translateDokanOutcome,
+  translateDokanStage,
 } from "../../workbench/js/core/dokan-report-model.js";
 
 const PID_A = "r000000000000000000000001";
@@ -208,4 +210,60 @@ test("buildDokanReportView and compareDokanDays compute filters, timeline, and d
   assert.equal(formatCompactGold(150000), "15万");
   assert.equal(formatSignedDelta(40, "万"), "+40万");
   assert.equal(formatForceCloseBadge("hit").tone, "ok");
+});
+
+test("translateDokanStage, translateDokanOutcome, and keyTimeline hide raw English codes", () => {
+  assert.equal(translateDokanStage("EntryMap", "EntryMap"), "进图巡检");
+  assert.equal(translateDokanStage("ForceCloseTrigger", "ForceCloseTrigger"), "触发大退");
+  assert.equal(translateDokanStage("VoteSettled", ""), "投票返图");
+  assert.equal(translateDokanStage("FutureUnknownCode", "FutureUnknownCode"), "过程截图");
+  assert.equal(translateDokanStage("Rank", "结算排行"), "结算排行");
+  assert.equal(translateDokanOutcome("returned_map"), "已放弃并投再战");
+  assert.equal(translateDokanOutcome("force_closed_final"), "末场大退交后台");
+  assert.equal(translateDokanOutcome("unknown_ascii_code"), "");
+
+  const view = buildDokanReportView({
+    dates: ["2026-12-28"],
+    roles: [{ id: PID_A, name: "role_A", zone: "一区" }],
+    by_day: [
+      {
+        date: "2026-12-28",
+        roles: [
+          {
+            pid: PID_A,
+            role_name: "role_A",
+            zone: "一区",
+            rounds: [
+              {
+                round: 1,
+                guild_name: "测试寮",
+                outcome: "returned_map",
+                force_close_status: "hit",
+                timeline: [
+                  { stage: "EntryMap", label: "EntryMap", mode: "diag", diag_task: "Dokan_R1_EntryMap" },
+                  { stage: "Target", label: "Target", mode: "diag", diag_task: "Dokan_R1_Target" },
+                  { stage: "OpenConfirm", label: "OpenConfirm", mode: "diag", diag_task: "Dokan_R1_OpenConfirm" },
+                  { stage: "ForceCloseTrigger", label: "ForceCloseTrigger", mode: "diag", diag_task: "Dokan_R1_ForceCloseTrigger" },
+                  { stage: "VoteSettled", label: "VoteSettled", mode: "diag", diag_task: "Dokan_R1_VoteSettled" },
+                ],
+              },
+            ],
+            day_totals: { round_count: 1, bounty_wan: 300, medals: 0, gold: 0, hit_rate: 100 },
+          },
+        ],
+      },
+    ],
+  });
+
+  const rd = view.days[0].roles[0].rounds[0];
+  assert.equal(rd.outcomeLabel, "已放弃并投再战");
+  assert.deepEqual(
+    rd.timeline.map((x) => x.label),
+    ["进图巡检", "选定目标寮", "开馆确认", "触发大退", "投票返图"],
+  );
+  assert.deepEqual(
+    rd.keyTimeline.map((x) => x.label),
+    ["选定目标寮", "触发大退"],
+  );
+  assert.equal(rd.extraShotCount, 3);
 });

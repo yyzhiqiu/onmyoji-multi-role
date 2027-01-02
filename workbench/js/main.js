@@ -4,7 +4,12 @@ import { findDiagnosticShots, getRoleDiagnostics } from "./core/ops-model.js";
 import { hasNotice } from "./core/selectors.js";
 import { closeFilterMenu, initActivityPane, renderActivity } from "./features/activity-pane.js";
 import { configureCtrlCard, initCtrlCard, renderCtrlCard, renderHeartbeat } from "./features/ctrl-card.js";
-import { initOverviewChrome, refreshDailyYieldCard, renderProgressPanel } from "./features/overview-widgets.js";
+import {
+  initOverviewChrome,
+  refreshDailyYieldCard,
+  renderDailyYieldCard,
+  renderProgressPanel,
+} from "./features/overview-widgets.js";
 import { initPreview, openPreviewAndScroll, setPreviewOpen } from "./features/preview.js";
 import { renderQueue } from "./features/queue-pane.js";
 import {
@@ -119,6 +124,7 @@ function wireModuleCallbacks() {
     },
     renderQueue,
     renderActivity,
+    renderYield: renderDailyYieldCard,
     syncScanFromText,
     tickRvCountdowns,
   });

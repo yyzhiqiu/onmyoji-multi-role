@@ -88,12 +88,35 @@ export function renderProgressPanel() {
 export function renderDailyYieldCard() {
   const card = $("yieldSummaryCard");
   if (!card) return;
-  const view = !state.managing ? buildDailyYieldView(yieldCache.digest, data.lastRoles) : null;
-  if (!view || (!view.roles.length && !view.totals.dokanRoundsToday)) {
-    card.hidden = true;
-    return;
+  const view = buildDailyYieldView(yieldCache.digest, data.lastRoles);
+  const dot = $("yieldTabDot");
+  if (dot) {
+    dot.hidden = !(view && view.totals && view.totals.cardAlertCount > 0);
   }
   card.hidden = false;
+
+  if (!yieldCache.digest && yieldCache.inFlight) {
+    setHtml(
+      "yieldSummary",
+      card,
+      '<div class="ys-empty">正在读取多号日常收益与道馆战报…</div>',
+    );
+    return;
+  }
+
+  if (!view || (!view.roles.length && !view.totals.dokanRoundsToday)) {
+    setHtml(
+      "yieldSummary",
+      card,
+      `<div class="ys-head"><div class="ys-head-top">` +
+        `<div class="ys-title-wrap"><strong class="ys-title">今日收益总账</strong></div>` +
+        `<button type="button" class="ys-open-btn" data-open-dokan-report>道馆战报 &amp; 对比${uiIconSvg("next", 14)}</button>` +
+        `</div></div>` +
+        `<div class="ys-empty">今日暂无结界蹭卡与道馆记录，可点击右上角查看近 14 天道馆战报。</div>`,
+    );
+    return;
+  }
+
   const t = view.totals;
   const alertHtml = view.alerts.length
     ? `<div class="ys-alert-strip"><span>库存预警：${esc(view.alerts.map((a) => `${a.roleName || a.role_name || a.pid || ""}·${a.message}`).join("；"))}</span></div>`
@@ -105,7 +128,7 @@ export function renderDailyYieldCard() {
         ? r.roundChips
             .map(
               (c) =>
-                `<span class="ys-dk-chip ${esc(c.fcTone)}">R${c.round} ${esc(c.guildName)}${c.bountyWan !== null && c.bountyWan !== undefined ? `(${esc(String(c.bountyWan))}万)` : ""}·${esc(c.fcText)}</span>`,
+                `<span class="ys-dk-chip ${esc(c.fcTone)}">第${c.round}场 ${esc(c.guildName)}${c.bountyWan !== null && c.bountyWan !== undefined ? `(${esc(String(c.bountyWan))}万)` : ""}·${esc(c.fcText)}</span>`,
             )
             .join("")
         : '<span class="ys-dk-chip">今日暂无道馆</span>';
@@ -124,16 +147,18 @@ export function renderDailyYieldCard() {
 
   const html =
     `<div class="ys-head">` +
+    `<div class="ys-head-top">` +
     `<div class="ys-title-wrap">` +
-    `<strong class="ys-title">多号日常收益总账</strong>` +
+    `<strong class="ys-title">今日收益总账</strong>` +
     (view.shortDate ? `<span class="ys-date num">${esc(view.shortDate)}</span>` : "") +
-    `<div class="ys-meta-pills">` +
-    `<span class="ys-pill num">太鼓 ${t.taikoRoles} / 斗鱼 ${t.fishRoles}</span>` +
-    `<span class="ys-pill num">道馆 ${t.dokanRoundsToday}场 · 大退命中 ${esc(t.hitRateText)}</span>` +
-    `<span class="ys-pill ${t.cardAlertCount > 0 ? "warn" : "ok"} num">${t.cardAlertCount > 0 ? `预警 ${t.cardAlertCount}` : "库存正常"}</span>` +
-    `</div>` +
     `</div>` +
     `<button type="button" class="ys-open-btn" data-open-dokan-report>道馆战报 &amp; 对比${uiIconSvg("next", 14)}</button>` +
+    `</div>` +
+    `<div class="ys-meta-pills">` +
+    `<span class="ys-pill num">太鼓 ${t.taikoRoles} / 斗鱼 ${t.fishRoles}</span>` +
+    `<span class="ys-pill num">道馆 ${t.dokanRoundsToday} 场 · 大退命中 ${esc(t.hitRateText)}</span>` +
+    `<span class="ys-pill ${t.cardAlertCount > 0 ? "warn" : "ok"} num">${t.cardAlertCount > 0 ? `预警 ${t.cardAlertCount}` : "库存正常"}</span>` +
+    `</div>` +
     `</div>` +
     alertHtml +
     `<div class="ys-grid">${rolesHtml}</div>`;

@@ -3,6 +3,95 @@
  * Kept 100% DOM-free so Node.js unit tests run directly.
  */
 
+export const STAGE_LABELS_ZH = Object.freeze({
+  EntryMap: "进图巡检",
+  PreStageEnd: "准点开刷",
+  WaveNoTarget: "本波未刷到",
+  Target: "选定目标寮",
+  CdNotice: "冷却提示",
+  OpenConfirm: "开馆确认",
+  Gather: "道馆集结",
+  BattleStart: "开始进攻",
+  ForceCloseM2Prep: "第2人准备",
+  ForceCloseTrigger: "触发大退",
+  ForceClose: "触发大退",
+  ForceCloseResumeModal: "续打弹窗",
+  ForceCloseResumed: "续打接回",
+  ForceCloseMaster: "大退后馆主",
+  ForceCloseYard: "重进庭院",
+  MemberEnd: "成员清空",
+  Master: "馆主阶段",
+  Abandon: "放弃突破",
+  AbandonModal: "放弃弹窗",
+  VoteBefore: "投票界面",
+  VoteClick1: "点击再战",
+  VoteClick2: "再次点击再战",
+  VoteConfirmModal: "投票确认弹窗",
+  VoteAfter: "投票生效",
+  VoteSettled: "投票返图",
+  LobbyExitBefore: "退厅前",
+  LobbyExitAfter: "退厅后",
+  Daruma: "达摩奖励",
+  Rank: "战绩排名",
+  Reward: "战利品结算",
+});
+
+export const KEY_DOKAN_STAGES = new Set([
+  "Target",
+  "ForceCloseTrigger",
+  "ForceClose",
+  "ForceCloseResumeModal",
+  "ForceCloseYard",
+  "Master",
+  "VoteAfter",
+  "Daruma",
+  "Rank",
+  "Reward",
+]);
+
+export const OUTCOME_LABELS_ZH = Object.freeze({
+  returned_map: "已放弃并投再战",
+  force_closed_final: "末场大退交后台",
+  won: "已攻破",
+  finished: "已结束",
+  timeout: "流程超时",
+  no_permission: "无放弃权限",
+  cooldown: "冷却跳过",
+  no_medals: "勋章不足",
+  not_found: "未刷到目标",
+  failed: "挑战失败",
+  fatal_today: "今日已终止",
+  master: "停在馆主",
+  force_close_ready: "大退就绪",
+  resumed_battle: "续打完成",
+  in_dokan: "仍在道馆内",
+  lobby: "停在道馆大厅",
+  yard: "已返庭院",
+  started: "已开战",
+});
+
+const HAS_CJK_RE = /[\u4e00-\u9fff]/;
+
+export function translateDokanStage(stage, rawLabel = "") {
+  const s = String(stage || "").trim();
+  const l = String(rawLabel || "").trim();
+  if (l && HAS_CJK_RE.test(l)) return l;
+  if (s && STAGE_LABELS_ZH[s]) return STAGE_LABELS_ZH[s];
+  if (l && STAGE_LABELS_ZH[l]) return STAGE_LABELS_ZH[l];
+  if (s && HAS_CJK_RE.test(s)) return s;
+  return "过程截图";
+}
+
+export function translateDokanOutcome(outcome, rawLabel = "") {
+  const o = String(outcome || "").trim();
+  const l = String(rawLabel || "").trim();
+  if (l && HAS_CJK_RE.test(l)) return l;
+  if (o && OUTCOME_LABELS_ZH[o]) return OUTCOME_LABELS_ZH[o];
+  if (l && OUTCOME_LABELS_ZH[l]) return OUTCOME_LABELS_ZH[l];
+  if (o && HAS_CJK_RE.test(o)) return o;
+  return "";
+}
+
 export function formatCompactGold(val) {
   const n = Number(val);
   if (!Number.isFinite(n) || n <= 0) return "0";
@@ -248,14 +337,28 @@ export function buildDokanReportView(report, filters = {}) {
         totalGold += Number(rd.gold) || 0;
 
         const fcBadge = formatForceCloseBadge(rd.force_close_status, rd.force_close_note);
-        const timeline = (Array.isArray(rd.timeline) ? rd.timeline : []).map((shot) => ({
-          stage: String(shot.stage || ""),
-          label: String(shot.label || shot.stage || "截图"),
-          archiveFile: String(shot.archive_file || ""),
-          diagTask: String(shot.diag_task || ""),
-          mode: String(shot.mode || "none"),
-          urlHint: String(shot.url_hint || ""),
-        }));
+        const timeline = (Array.isArray(rd.timeline) ? rd.timeline : []).map((shot, idx) => {
+          const stage = String(shot.stage || "");
+          return {
+            index: idx,
+            stage,
+            label: translateDokanStage(stage, shot.label),
+            isKey: typeof shot.is_key === "boolean" ? shot.is_key : KEY_DOKAN_STAGES.has(stage),
+            archiveFile: String(shot.archive_file || ""),
+            diagTask: String(shot.diag_task || ""),
+            mode: String(shot.mode || "none"),
+            urlHint: String(shot.url_hint || ""),
+          };
+        });
+        const matchedKey = timeline.filter((shot) => shot.isKey);
+        const keyTimeline =
+          matchedKey.length > 0
+            ? matchedKey
+            : timeline.length <= 3
+              ? timeline
+              : [timeline[0], timeline[timeline.length - 1]];
+        const outcome = String(rd.outcome || "");
+        const outcomeLabel = translateDokanOutcome(outcome, rd.outcome_label);
 
         return {
           round: Number(rd.round) || 1,
@@ -264,12 +367,16 @@ export function buildDokanReportView(report, filters = {}) {
           bountyWan: rd.bounty_wan,
           defensePeople: rd.defense_people,
           challengeCostWan: rd.challenge_cost_wan,
-          outcome: String(rd.outcome || ""),
+          outcome,
+          outcomeLabel,
           medals: Number(rd.medals) || 0,
           gold: Number(rd.gold) || 0,
           highlights: Array.isArray(rd.highlights) ? rd.highlights : [],
+          forceCloseStatus: String(rd.force_close_status || "none"),
           fcBadge,
           timeline,
+          keyTimeline,
+          extraShotCount: Math.max(0, timeline.length - keyTimeline.length),
         };
       });
 

@@ -246,6 +246,66 @@ class TestDokanDigestAndReport(unittest.TestCase):
             self.assertEqual(role_a["round_diff"]["medals_delta"], 10)
             self.assertEqual(role_a["round_diff"]["gold_delta"], 30000)
 
+    def test_dokan_stage_and_outcome_labels_are_pure_chinese(self):
+        with tempfile.TemporaryDirectory() as td:
+            rot_dir = Path(td)
+            rec_dir = rot_dir / "dokan_records"
+            rec_dir.mkdir(parents=True)
+            db_path = rot_dir / "accounts.sqlite"
+            _create_sqlite_db(db_path)
+
+            all_stages = [
+                "EntryMap", "PreStageEnd", "WaveNoTarget", "Target", "CdNotice",
+                "OpenConfirm", "Gather", "BattleStart", "ForceCloseM2Prep",
+                "ForceCloseTrigger", "ForceCloseResumeModal", "ForceCloseResumed",
+                "ForceCloseMaster", "ForceCloseYard", "MemberEnd", "Master",
+                "Abandon", "AbandonModal", "VoteBefore", "VoteClick1", "VoteClick2",
+                "VoteConfirmModal", "VoteAfter", "VoteSettled", "LobbyExitBefore",
+                "LobbyExitAfter", "Daruma", "Rank", "Reward", "UnknownFutureStage",
+            ]
+            (rec_dir / "records.jsonl").write_text(
+                json.dumps({
+                    "date": "2026-12-28",
+                    "at": "2026-12-28 20:40:00",
+                    "pid": PID_A,
+                    "round": 1,
+                    "guild_name": "测试福利寮",
+                    "bounty_wan": 420,
+                    "defense_people": 130,
+                    "challenge_cost_wan": 50,
+                    "outcome": "returned_map",
+                    "shots": [
+                        {"stage": st, "archive_file": "", "diag_task": f"Dokan_R1_{st}"}
+                        for st in all_stages
+                    ],
+                    "force_close": {"round": 1, "wait_minutes": 10, "finished_on_return": True},
+                }, ensure_ascii=False) + "\n",
+                encoding="utf-8",
+            )
+            stubs = {
+                "module": _stub_mod("module", __path__=[str(REPO_ROOT / "module")]),
+                "module.role_clock": load_module_from_path("module.role_clock", REPO_ROOT / "module" / "role_clock.py"),
+                "module.role_store": _stub_mod("module.role_store", D=rot_dir, database=_db_ctx_factory(db_path)),
+                "module.role_profiles": _stub_mod("module.role_profiles", available=_roles_fixture),
+            }
+            with isolated_modules(stubs):
+                rd = load_module_from_path("module.role_digest", REPO_ROOT / "module" / "role_digest.py")
+                report = rd.build_dokan_report(days=0, rotation_dir=rot_dir, roles=_roles_fixture())
+
+            round_rec = report["by_day"][0]["roles"][0]["rounds"][0]
+            self.assertEqual(round_rec["outcome_label"], "已放弃并投再战")
+            timeline = round_rec["timeline"]
+            self.assertEqual(len(timeline), len(all_stages))
+            for item in timeline:
+                self.assertRegex(item["label"], r"[\u4e00-\u9fff]", f"Stage {item['stage']} leaked English: {item['label']}")
+                self.assertNotEqual(item["label"], item["stage"])
+            by_stage = {item["stage"]: item for item in timeline}
+            self.assertEqual(by_stage["EntryMap"]["label"], "进图巡检")
+            self.assertFalse(by_stage["EntryMap"]["is_key"])
+            self.assertEqual(by_stage["ForceCloseTrigger"]["label"], "触发大退")
+            self.assertTrue(by_stage["ForceCloseTrigger"]["is_key"])
+            self.assertEqual(by_stage["UnknownFutureStage"]["label"], "过程截图")
+
     def test_build_daily_yield_digest_four_roles_and_alerts(self):
         with tempfile.TemporaryDirectory() as td:
             rot_dir = Path(td)

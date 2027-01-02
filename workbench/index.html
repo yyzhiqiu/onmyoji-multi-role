@@ -79,13 +79,13 @@
       <div class="digest-acc acc-wrap" id="digestAcc"><div class="acc-in">
         <section class="digest-card" id="digestCard" aria-label="任务进度明细" hidden></section>
       </div></div>
-      <section class="yield-summary-card" id="yieldSummaryCard" aria-label="多号日常收益总账" hidden></section>
       <div class="picker-main">
         <div class="work-head">
           <nav class="tabs" id="tabBar" role="tablist" aria-label="调度视图">
             <button type="button" role="tab" id="tabRoles" class="on" data-tab="roles" aria-selected="true" aria-controls="paneRoles" tabindex="0"><span class="tab-lbl">角色<span class="tab-extra">列表</span></span><span class="role-count num" id="mobileCount"></span></button>
             <button type="button" role="tab" id="tabQueue" data-tab="queue" aria-selected="false" aria-controls="paneQueue" tabindex="-1"><span class="tab-lbl"><span class="tab-extra">调度</span>队列</span><span class="tab-badge num" id="queueTabBadge" hidden></span></button>
             <button type="button" role="tab" id="tabAct" data-tab="act" aria-selected="false" aria-controls="paneAct" tabindex="-1"><span class="tab-lbl"><span class="tab-extra">最近</span>动态</span><span class="tab-dot" id="actTabDot" hidden></span></button>
+            <button type="button" role="tab" id="tabYield" data-tab="yield" aria-selected="false" aria-controls="paneYield" tabindex="-1"><span class="tab-lbl"><span class="tab-extra">收益</span>战报</span><span class="tab-dot" id="yieldTabDot" hidden></span></button>
             <span class="tab-ink" id="tabInk" aria-hidden="true"></span>
           </nav>
           <button type="button" id="manageShortcut" title="管理角色" aria-label="管理角色"><span>管理角色</span></button>
@@ -111,6 +111,9 @@
                 <div class="filter-menu" id="filterMenu" role="menu" aria-label="按角色筛选动态"></div>
               </div>
               <div class="card act-card" id="actCard"></div>
+            </section>
+            <section class="pane pane-inactive" id="paneYield" role="tabpanel" aria-labelledby="tabYield" aria-hidden="true">
+              <section class="yield-summary-card" id="yieldSummaryCard" aria-label="多号日常收益总账"></section>
             </section>
           </div>
         </div>
