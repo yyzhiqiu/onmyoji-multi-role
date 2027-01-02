@@ -1,15 +1,23 @@
 from lxml import etree
 
 from module.device.method.adb import Adb
+from module.device.method.node_http import NodeHttp
 from module.device.method.uiautomator_2 import Uiautomator2
 from module.device.method.utils import HierarchyButton
 # from module.device.method.wsa import WSA
 from module.logger import logger
 
 
-class AppControl(Adb, Uiautomator2):
+class AppControl(NodeHttp, Adb, Uiautomator2):
     hierarchy: etree._Element
     _app_u2_family = ['uiautomator2', 'minitouch', 'scrcpy']
+
+    def _is_node_http_mode(self) -> bool:
+        dev_cfg = self.config.script.device
+        return (
+            dev_cfg.control_method == 'node_http'
+            or dev_cfg.screenshot_method == 'node_http'
+        )
 
     def app_is_running(self) -> bool:
         # 桌面模式：窗口存在 且 已完成登录（自动启动的客户端停在登录页，需先走登录流程）
@@ -18,7 +26,9 @@ class AppControl(Adb, Uiautomator2):
         method = self.config.script.device.control_method
         # if self.is_wsa:
         #     package = self.app_current_wsa()
-        if method in AppControl._app_u2_family:
+        if self._is_node_http_mode():
+            package = self.app_current_node_http()
+        elif method in AppControl._app_u2_family:
             package = self.app_current_uiautomator2()
         else:
             package = self.app_current_adb()
@@ -32,7 +42,9 @@ class AppControl(Adb, Uiautomator2):
         logger.info(f'App start: {self.package}')
         # if self.config.Emulator_Serial == 'wsa-0':
         #     self.app_start_wsa(display=0)
-        if method in AppControl._app_u2_family:
+        if self._is_node_http_mode():
+            self.app_start_node_http()
+        elif method in AppControl._app_u2_family:
             self.app_start_uiautomator2()
         else:
             self.app_start_adb()

@@ -9,6 +9,7 @@ embedded HTTP/1.1 server on remote Android phones, providing:
 from __future__ import annotations
 
 from functools import wraps
+import re
 from typing import Any
 
 import cv2
@@ -30,6 +31,37 @@ from module.logger import logger
 NODE_HTTP_REMOTE_PORT = 53517
 NODE_HTTP_JPEG_QUALITY = 75
 NODE_HTTP_TIMEOUT = 6.0
+
+_DISPLAY_SECTION_RE = re.compile(
+    r'^\s*(?:Display:\s*mDisplayId=|Display\s*#)(\d+)\b',
+    re.MULTILINE,
+)
+_DISPLAY_FOCUS_PATTERNS = (
+    re.compile(r'mCurrentFocus=Window\{[^}]*\s+([A-Za-z0-9_.]+)/([^\s}]+)'),
+    re.compile(r'mFocusedApp=.*ActivityRecord\{[^}]*\s+([A-Za-z0-9_.]+)/([^\s}]+)'),
+    re.compile(r'(?:topResumedActivity|mResumedActivity|ResumedActivity)[:=][^\n]*?\s+([A-Za-z0-9_.]+)/([^\s}]+)'),
+)
+
+
+def parse_display_focused_package(dumpsys_text: str, display_id: int) -> str:
+    """Extract the focused/resumed package name for a specific Android display ID."""
+    if not dumpsys_text or display_id < 0:
+        return ''
+    matches = list(_DISPLAY_SECTION_RE.finditer(dumpsys_text))
+    if not matches:
+        return ''
+    target = str(int(display_id))
+    for idx, match in enumerate(matches):
+        if match.group(1) != target:
+            continue
+        start = match.end()
+        end = matches[idx + 1].start() if idx + 1 < len(matches) else len(dumpsys_text)
+        section = dumpsys_text[start:end]
+        for pat in _DISPLAY_FOCUS_PATTERNS:
+            found = pat.search(section)
+            if found:
+                return found.group(1).strip()
+    return ''
 
 
 def _retry_node_http(func):
@@ -218,3 +250,32 @@ class NodeHttp(Adb):
         if resp.status_code != 200:
             raise RuntimeError(f'node_http /launch failed status={resp.status_code}: {resp.text[:160]}')
         return resp.text.strip()
+
+    def app_current_node_http(self) -> str:
+        """Return foreground package on the CloudPhoneNode virtual display (fallback to default display)."""
+        vd_id = self.node_http_virtual_display_id()
+        if vd_id <= 0:
+            return self.app_current_adb()
+        out = self.adb_shell(['dumpsys', 'window', 'displays'])
+        pkg = parse_display_focused_package(out, vd_id)
+        if pkg:
+            return pkg
+        # If the virtual display ID disappeared (e.g. daemon restarted), refresh once
+        if f'mDisplayId={vd_id}' not in out:
+            refreshed_id = self.node_http_virtual_display_id(refresh=True)
+            if refreshed_id > 0 and refreshed_id != vd_id:
+                vd_id = refreshed_id
+                pkg = parse_display_focused_package(out, vd_id)
+                if pkg:
+                    return pkg
+        out_act = self.adb_shell(['dumpsys', 'activity', 'activities'])
+        return parse_display_focused_package(out_act, vd_id)
+
+    def app_start_node_http(self, package_name: str | None = None) -> bool:
+        """Launch target package onto the CloudPhoneNode virtual display when active."""
+        pkg = (package_name or getattr(self, 'package', '') or 'com.netease.onmyoji').strip()
+        vd_id = self.node_http_virtual_display_id()
+        if vd_id <= 0:
+            return self.app_start_adb(package_name=pkg)
+        self.launch_app_node_http(package=pkg)
+        return True

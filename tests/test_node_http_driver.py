@@ -21,6 +21,8 @@ class TestNodeHttpDriver(unittest.TestCase):
             def __init__(self):
                 self.forwarded = []
                 self.reconnected = 0
+                self.shell_outputs = {}
+                self.package = "com.netease.onmyoji"
 
             def adb_forward(self, remote):
                 self.forwarded.append(remote)
@@ -28,6 +30,15 @@ class TestNodeHttpDriver(unittest.TestCase):
 
             def adb_reconnect(self):
                 self.reconnected += 1
+
+            def adb_shell(self, cmd):
+                return self.shell_outputs.get(tuple(cmd), "")
+
+            def app_current_adb(self):
+                return "com.fallback.main"
+
+            def app_start_adb(self, package_name=None):
+                return True
 
         class _FakeArray:
             def __init__(self, data, shape=None):
@@ -233,6 +244,43 @@ class TestNodeHttpDriver(unittest.TestCase):
         self.assertIn("from module.device.method.node_http import NodeHttp", ctl_src)
         self.assertIn("'node_http': self.click_node_http", ctl_src)
         self.assertIn("self.swipe_node_http", ctl_src)
+
+        ac_src = repo_path("module", "device", "app_control.py").read_text(encoding="utf-8")
+        self.assertIn("self.app_current_node_http()", ac_src)
+        self.assertIn("self.app_start_node_http()", ac_src)
+
+    def test_virtual_display_app_current_and_start(self):
+        stubs, _, _ = self._load_node_http()
+        with isolated_modules(stubs, clear_prefixes=("node_http_app_test",)):
+            mod = load_module_from_path("node_http_app_test", repo_path("module", "device", "method", "node_http.py"))
+            sample_displays = """
+  Display: mDisplayId=0 stacks=7
+    mCurrentFocus=Window{ef17b52 mode=0 rootTaskId=48 u0 com.exitgate.node/com.exitgate.node.MainActivity}
+    mFocusedApp=ActivityRecord{878d4de u0 com.exitgate.node/.MainActivity t48}
+  Display: mDisplayId=6 stacks=1
+    mCurrentFocus=Window{33ba9f4 mode=0 rootTaskId=49 u0 com.netease.onmyoji/com.netease.onmyoji.Client}
+    mFocusedApp=ActivityRecord{6c3206b u0 com.netease.onmyoji/.Client t49}
+"""
+            self.assertEqual(mod.parse_display_focused_package(sample_displays, 0), "com.exitgate.node")
+            self.assertEqual(mod.parse_display_focused_package(sample_displays, 6), "com.netease.onmyoji")
+            self.assertEqual(mod.parse_display_focused_package(sample_displays, 9), "")
+
+            drv = mod.NodeHttp()
+            r_info = MagicMock()
+            r_info.status_code = 200
+            r_info.json.return_value = {"ok": True, "virtual_display_id": 6}
+            r_info.raise_for_status.return_value = None
+            r_launch = MagicMock()
+            r_launch.status_code = 200
+            r_launch.text = "ok display=6"
+
+            sess = drv.node_http_session
+            sess.next_responses = [r_info, r_launch]
+            drv.shell_outputs[("dumpsys", "window", "displays")] = sample_displays
+
+            self.assertEqual(drv.app_current_node_http(), "com.netease.onmyoji")
+            self.assertTrue(drv.app_start_node_http())
+            self.assertEqual(sess.calls[-1][2]["params"], {"pkg": "com.netease.onmyoji", "activity": ".tag0"})
 
 
 if __name__ == "__main__":
