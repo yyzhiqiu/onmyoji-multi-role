@@ -1,21 +1,25 @@
 # This Python file uses the following encoding: utf-8
 # @author runhey
 # github https://github.com/runhey
+from __future__ import annotations
+
 import atexit
 import multiprocessing
-import pickle
 import socket
 import time
 from typing import Any, Dict, List, Optional
 
-import numpy as np
-import zerorpc
+try:
+    import numpy as np
+except ImportError:  # pragma: no cover - allow pure-Python unit tests without numpy
+    np = None
 
 from module.exception import ScriptError
 from module.logger import logger
-from module.ocr.ppocr import TextSystem
 
 _OCR_SERVER_PROCESS: Optional[multiprocessing.Process] = None
+_ALLOWED_DTYPES = frozenset({"uint8", "float32", "float64", "int32", "uint16"})
+_MAX_IMAGE_BYTES = 32 * 1024 * 1024  # 32 MB hard safety cap
 
 
 def _normalize_address(address: str) -> str:
@@ -37,12 +41,59 @@ def _is_port_in_use(host: str, port: int) -> bool:
     try:
         s.settimeout(0.5)
         s.connect((host, port))
-        s.shutdown(2)
+        s.shutdown(socket.SHUT_RDWR)
         return True
     except Exception:
         return False
     finally:
         s.close()
+
+
+def pack_image_payload(image: np.ndarray) -> Dict[str, Any]:
+    """Serialize an ndarray without pickle so RPC never executes untrusted code."""
+    arr = np.ascontiguousarray(image)
+    dtype_str = str(arr.dtype)
+    if dtype_str not in _ALLOWED_DTYPES:
+        arr = np.ascontiguousarray(arr.astype(np.uint8))
+        dtype_str = "uint8"
+    raw = arr.tobytes()
+    if len(raw) > _MAX_IMAGE_BYTES:
+        raise ValueError(f"OCR image payload too large: {len(raw)} bytes")
+    return {
+        "shape": [int(dim) for dim in arr.shape],
+        "dtype": dtype_str,
+        "data": raw,
+    }
+
+
+def unpack_image_payload(payload: Dict[str, Any]) -> np.ndarray:
+    """Validate and deserialize a packed ndarray payload safely (no pickle)."""
+    if not isinstance(payload, dict):
+        raise ValueError("Invalid OCR image payload type")
+    shape = payload.get("shape")
+    if shape is None:
+        shape = payload.get(b"shape")
+    dtype_raw = payload.get("dtype")
+    if dtype_raw is None:
+        dtype_raw = payload.get(b"dtype")
+    dtype_str = dtype_raw.decode("ascii", "ignore") if isinstance(dtype_raw, (bytes, bytearray)) else str(dtype_raw or "")
+    raw = payload.get("data")
+    if raw is None:
+        raw = payload.get(b"data")
+    if dtype_str not in _ALLOWED_DTYPES:
+        raise ValueError(f"Unsupported OCR dtype: {dtype_str!r}")
+    if not isinstance(shape, (list, tuple)) or not (2 <= len(shape) <= 3):
+        raise ValueError(f"Invalid OCR image shape: {shape!r}")
+    dims = tuple(int(d) for d in shape)
+    if any(d <= 0 or d > 16384 for d in dims):
+        raise ValueError(f"OCR image dimensions out of range: {dims!r}")
+    if not isinstance(raw, (bytes, bytearray)) or len(raw) > _MAX_IMAGE_BYTES:
+        raise ValueError("Invalid OCR image raw buffer")
+    dtype = np.dtype(dtype_str)
+    expected = int(np.prod(dims)) * dtype.itemsize
+    if len(raw) != expected:
+        raise ValueError(f"OCR payload size mismatch: got {len(raw)}, expected {expected}")
+    return np.frombuffer(raw, dtype=dtype).reshape(dims).copy()
 
 
 def ensure_ocr_server_started() -> bool:
@@ -56,10 +107,11 @@ def ensure_ocr_server_started() -> bool:
         port = int(deploy_config.OcrServerPort)
     else:
         _, port = _split_host_port(str(deploy_config.OcrClientAddress))
-    host = "0.0.0.0"
+    # Strictly loopback-only: never expose OCR RPC on 0.0.0.0 in --network=host mode.
+    host = "127.0.0.1"
 
-    if _is_port_in_use("127.0.0.1", port):
-        logger.info(f"OCR server already running on port {port}")
+    if _is_port_in_use(host, port):
+        logger.info(f"OCR server already running on {host}:{port}")
         return True
 
     global _OCR_SERVER_PROCESS
@@ -75,11 +127,15 @@ def ensure_ocr_server_started() -> bool:
     )
     _OCR_SERVER_PROCESS.start()
     logger.info(f"Start OCR server on {host}:{port}")
-    for _ in range(50):
-        if _is_port_in_use("127.0.0.1", port):
+    for _ in range(200):
+        if _is_port_in_use(host, port):
+            logger.info(f"OCR server ready on {host}:{port}")
             return True
+        if not _OCR_SERVER_PROCESS.is_alive():
+            logger.error("OCR server process exited unexpectedly during startup")
+            return False
         time.sleep(0.1)
-    logger.error(f"OCR server is not ready on port {port}")
+    logger.error(f"OCR server is not ready on {host}:{port}")
     return False
 
 
@@ -112,14 +168,21 @@ def shutdown_ocr_server(timeout: float = 2.0) -> bool:
 
 
 def run_ocr_server(host: str, port: int) -> None:
+    import zerorpc
+
+    bind_host = "127.0.0.1" if host in ("", "0.0.0.0") else host
     server = zerorpc.Server(OcrServer())
-    server.bind(f"tcp://{host}:{port}")
+    server.bind(f"tcp://{bind_host}:{port}")
     server.run()
 
 
 class OcrServer:
     def __init__(self) -> None:
+        from module.ocr.cloud_ocr import BaiduCloudOcrClient
+        from module.ocr.ppocr import TextSystem
+
         self.model = TextSystem()
+        self.cloud = BaiduCloudOcrClient()
 
     def ping(self) -> bool:
         return True
@@ -131,24 +194,34 @@ class OcrServer:
             return np.rot90(image)
         return image
 
-    def ocr_single_line(self, image_bytes: bytes):
-        image = pickle.loads(image_bytes)
+    def ocr_single_line(self, image_payload: Dict[str, Any]):
+        image = unpack_image_payload(image_payload)
         result, score = self.model.ocr_single_line(image)
         return result, float(score)
 
     def detect_and_ocr(
         self,
-        image_bytes: bytes,
+        image_payload: Dict[str, Any],
         drop_score: float = 0.5,
         unclip_ratio: Optional[float] = None,
         box_thresh: Optional[float] = None,
         vertical: bool = False,
     ) -> List[Dict[str, Any]]:
-        image = pickle.loads(image_bytes)
+        image = unpack_image_payload(image_payload)
         if not vertical:
-            results = self.model.detect_and_ocr(image, drop_score=drop_score,
-                                                unclip_ratio=unclip_ratio,
-                                                box_thresh=box_thresh)
+            cloud_hits = self.cloud.try_detect_and_ocr(
+                image,
+                drop_score=drop_score,
+                vertical=False,
+            )
+            if cloud_hits is not None:
+                return cloud_hits
+            results = self.model.detect_and_ocr(
+                image,
+                drop_score=drop_score,
+                unclip_ratio=unclip_ratio,
+                box_thresh=box_thresh,
+            )
             return [
                 {"box": r.box.tolist(), "ocr_text": r.ocr_text, "score": float(r.score)}
                 for r in results
@@ -162,9 +235,12 @@ class OcrServer:
 
         self.model.text_recognizer = vertical_text_recognizer
         try:
-            results = self.model.detect_and_ocr(image, drop_score=drop_score,
-                                                unclip_ratio=unclip_ratio,
-                                                box_thresh=box_thresh)
+            results = self.model.detect_and_ocr(
+                image,
+                drop_score=drop_score,
+                unclip_ratio=unclip_ratio,
+                box_thresh=box_thresh,
+            )
         finally:
             self.model.text_recognizer = text_recognizer
 
@@ -177,17 +253,29 @@ class OcrServer:
 class ModelProxy:
     is_proxy = True
 
-    def __init__(self, address: str) -> None:
+    def __init__(self, address: str, timeout: int = 15) -> None:
+        import zerorpc
+
         self.address = _normalize_address(address)
-        self.client = zerorpc.Client()
+        self.client = zerorpc.Client(timeout=timeout)
         try:
             self.client.connect(self.address)
             self.client.ping()
         except Exception as e:
+            try:
+                self.client.close()
+            except Exception:
+                pass
             raise ScriptError(f"OCR server connection failed: {self.address}") from e
 
+    def close(self) -> None:
+        try:
+            self.client.close()
+        except Exception:
+            pass
+
     def ocr_single_line(self, image: np.ndarray):
-        payload = pickle.dumps(image, protocol=4)
+        payload = pack_image_payload(image)
         return self.client.ocr_single_line(payload)
 
     def detect_and_ocr(
@@ -198,9 +286,10 @@ class ModelProxy:
         box_thresh: Optional[float] = None,
         vertical: bool = False,
     ):
-        payload = pickle.dumps(image, protocol=4)
+        payload = pack_image_payload(image)
         results = self.client.detect_and_ocr(payload, drop_score, unclip_ratio, box_thresh, vertical)
         from ppocronnx.predict_system import BoxedResult
+
         return [
             BoxedResult(np.array(item["box"]), None, item["ocr_text"], item["score"])
             for item in results

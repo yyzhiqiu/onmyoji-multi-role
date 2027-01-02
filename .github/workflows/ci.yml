@@ -126,6 +126,7 @@ jobs:
             tests/test_launch_and_handoff_timeouts.py
             tests/test_log_scan_fixes.py
             tests/test_notice_and_skip.py
+            tests/test_ops_and_ocr_optimizations.py
             tests/test_p0_recovery.py
             tests/test_perf_dispatcher_digest.py
             tests/test_prod_reliability_fixes.py

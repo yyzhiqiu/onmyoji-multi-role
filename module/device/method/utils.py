@@ -39,7 +39,7 @@ def random_port(port_range):
         return new_port
 
 
-def recv_all(stream, chunk_size=4096, recv_interval=0.000) -> bytes:
+def recv_all(stream, chunk_size=262144, recv_interval=0.000) -> bytes:
     """
     Args:
         stream:

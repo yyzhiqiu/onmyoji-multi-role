@@ -15,6 +15,7 @@ import time
 from filelock import FileLock, Timeout
 
 from module import role_board as board
+from module import role_maintenance
 from module import role_profiles as profiles
 from module.config.anti_ban import AntiBanGuard
 from module.config.config import Config
@@ -2017,6 +2018,18 @@ def serve():
                 if not choice:
                     if time.monotonic() >= idle_check_at:
                         idle_check_at = time.monotonic() + 30
+                        try:
+                            maint = role_maintenance.maybe_run_daily_maintenance()
+                            if maint:
+                                logger.info(
+                                    f"每日自动巡检维护完成 | 日期={maint.get('day')} | "
+                                    f"备份={Path(maint['backup_path']).name if maint.get('backup_path') else '无'} | "
+                                    f"清理旧备份={maint.get('backups_pruned', 0)} | "
+                                    f"清理日志={maint.get('logs_pruned', 0)} | "
+                                    f"清理诊断={maint.get('diags_pruned', 0)}"
+                                )
+                        except Exception:
+                            logger.exception('每日自动巡检维护失败')
                         item = role_idle.candidate(plan)
                         if item:
                             try:

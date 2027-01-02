@@ -1183,6 +1183,16 @@ class BattleWait(BaseTask, GeneralBattleAssets):
 
         return HookSignal.CONTINUE
 
+    def _set_screenshot_interval_safe(self, interval=None) -> None:
+        """Switch device screenshot interval if available (e.g. 'combat' vs default)."""
+        device = getattr(self, 'device', None)
+        setter = getattr(device, 'screenshot_interval_set', None)
+        if callable(setter):
+            try:
+                setter(interval)
+            except Exception as exc:
+                logger.warning(f'Failed to set screenshot interval {interval!r}: {exc}')
+
     def _bw_success_default(self, pub: PublicContext, pri: PrivateContext) -> HookSignal:
         state: PerBattleSuccess = pri.per_battle
         options: OptionSuccessDefault = pri.options
@@ -1196,6 +1206,7 @@ class BattleWait(BaseTask, GeneralBattleAssets):
             state.click_stage_2 = PerBattleSuccess.reward_exclude_click(self, pri.options.excludes_2, name='reward_exclude_click_2')
 
         if self.appear_then_click(self.I_WIN, interval=0.8):
+            self._set_screenshot_interval_safe()
             self.click(state.click_stage_1)
             return HookSignal.CONTINUE
         appear_ghost, appear_reward, appear_gold, appear_skin = (
@@ -1206,6 +1217,7 @@ class BattleWait(BaseTask, GeneralBattleAssets):
         )
         if not any([appear_ghost, appear_reward, appear_gold, appear_skin]):
             return HookSignal.CONTINUE
+        self._set_screenshot_interval_safe()
         logger.info('Win battle')
         timer = Timer(20).start()
         while 1:
@@ -1247,6 +1259,7 @@ class BattleWait(BaseTask, GeneralBattleAssets):
 
     def _bw_failure_default(self, pub: PublicContext, pri: PrivateContext) -> HookSignal:
         if self.appear(self.I_FALSE, threshold=0.8):
+            self._set_screenshot_interval_safe()
             logger.warning('False battle')
             self.ui_click_until_disappear(self.I_FALSE, timeout=20)
             pub.per_battle.success = BattleResult.FAILURE
@@ -1272,6 +1285,7 @@ class BattleWait(BaseTask, GeneralBattleAssets):
             logger.info('Prepare stage finish')
             state.done = True
             self.refresh_long_time()
+            self._set_screenshot_interval_safe('combat')
             return runtime.hook_enabled_update(
                 enable=('green', 'red', 'echo'),
                 disable=('prepare', 'preset'),
@@ -1574,6 +1588,7 @@ class BattleWait(BaseTask, GeneralBattleAssets):
             state.click_stage_1 = PerBattleSuccess.reward_exclude_click(self, options.excludes_1, name='success_exclude_click')
         action_click = state.click_stage_1
         if self.appear_then_click(self.I_WIN, interval=0.8):
+            self._set_screenshot_interval_safe()
             return HookSignal.CONTINUE
         appear_ghost, appear_reward, appear_gold, appear_skin = (
             self.appear(self.I_GREED_GHOST),
@@ -1583,6 +1598,7 @@ class BattleWait(BaseTask, GeneralBattleAssets):
         )
         if not any([appear_ghost, appear_reward, appear_gold, appear_skin]):
             return HookSignal.CONTINUE
+        self._set_screenshot_interval_safe()
         logger.info('Win battle')
         timer = Timer(20).start()
         while 1:
@@ -1629,6 +1645,7 @@ class BattleWait(BaseTask, GeneralBattleAssets):
         if not self.appear(self.I_UI_REWARD):
             return HookSignal.CONTINUE
 
+        self._set_screenshot_interval_safe()
         logger.info('Win battle')
         timer = Timer(20).start()
         while 1:
@@ -1712,20 +1729,23 @@ class BattleWait(BaseTask, GeneralBattleAssets):
 
         battle_timeout = kwargs.get('timeout', 1800)
         deadline = time.monotonic() + float(battle_timeout) if battle_timeout is not None else None
-        while True:
-            if deadline is not None and time.monotonic() >= deadline:
-                raise GameStuckError(f'Battle wait timed out after {battle_timeout}s')
-            self.screenshot()
-            hook_enabled = runtime.hook_enabled()
-            # self.state_show()
-            for handler in handlers:
-                if runtime.hook2event(handler.__name__) not in hook_enabled:
-                    continue
-                result = handler()
-                if handler.__name__.startswith('_bw_completion') and result == HookSignal.DONE:
-                    return runtime.pub_ctx.per_battle.success == BattleResult.SUCCESS
-                if result == HookSignal.CONTINUE:
-                    continue
+        try:
+            while True:
+                if deadline is not None and time.monotonic() >= deadline:
+                    raise GameStuckError(f'Battle wait timed out after {battle_timeout}s')
+                self.screenshot()
+                hook_enabled = runtime.hook_enabled()
+                # self.state_show()
+                for handler in handlers:
+                    if runtime.hook2event(handler.__name__) not in hook_enabled:
+                        continue
+                    result = handler()
+                    if handler.__name__.startswith('_bw_completion') and result == HookSignal.DONE:
+                        return runtime.pub_ctx.per_battle.success == BattleResult.SUCCESS
+                    if result == HookSignal.CONTINUE:
+                        continue
+        finally:
+            self._set_screenshot_interval_safe()
 
     @classmethod
     def setup_hook(cls, handlers: list[Callable]):

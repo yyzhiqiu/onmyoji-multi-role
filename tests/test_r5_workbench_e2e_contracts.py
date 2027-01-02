@@ -42,7 +42,8 @@ class TestWorkbenchE2EContracts(unittest.TestCase):
         self.assertEqual(dups, [], f"Duplicate DOM IDs in workbench/index.html: {dups}")
 
         for ref in re.findall(r'(?:src|href)="(\./[^"]+)"', html):
-            asset = (wb_dir / ref[2:]).resolve()
+            clean_ref = ref.split("?", 1)[0].split("#", 1)[0]
+            asset = (wb_dir / clean_ref[2:]).resolve()
             self.assertTrue(asset.is_file(), f"Missing relative workbench asset referenced by index.html: {ref}")
 
     def test_mock_server_endpoints_match_oasroute_and_r1_contracts(self):
