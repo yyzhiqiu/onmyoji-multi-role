@@ -1,3 +1,4 @@
+import { translateDokanStage } from "../core/dokan-report-model.js";
 import { esc, mdHm } from "../core/format.js";
 import { buildReadableLogEntries, parseRecentLogPayload } from "../core/log-parser.js";
 import { getRoleDiagnostics } from "../core/ops-model.js";
@@ -17,9 +18,20 @@ const logCtx = {
   onlyProblems: false,
   hasHist: false,
   detailOpen: false,
+  diagOpen: false,
 };
 
 function syncLogDetailVisibility() {
+  const diagBar = $("logDiagBar");
+  if (diagBar) {
+    diagBar.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-log-diag-toggle]");
+      if (!btn) return;
+      logCtx.diagOpen = !logCtx.diagOpen;
+      if (logCtx.pid) renderLogDiagBar(logCtx.pid);
+    });
+  }
+
   const toggleBtn = $("logSheetRawHd");
   const toolbar = $("logToolbar");
   const pre = $("logSheetPre");
@@ -100,6 +112,15 @@ function renderFilteredLogPre() {
   }
 }
 
+function formatDiagShotLabel(taskCode) {
+  const raw = String(taskCode || "").trim();
+  const dk = raw.match(/^Dokan_R(\d+)_([A-Za-z0-9_]+)$/i);
+  if (dk) {
+    return `道馆第${dk[1]}场·${translateDokanStage(dk[2])}`;
+  }
+  return rvTr(raw, raw);
+}
+
 function renderLogDiagBar(pid) {
   const bar = $("logDiagBar");
   if (!bar) return;
@@ -109,19 +130,27 @@ function renderLogDiagBar(pid) {
     bar.replaceChildren();
     return;
   }
+  const open = !!logCtx.diagOpen;
+  const chipsHtml = open
+    ? `<div class="ld-chips">` +
+      shots
+        .slice(0, 16)
+        .map((s) => {
+          const url = api.diagShotUrl(pid, s.task, s.at);
+          const label = formatDiagShotLabel(s.task);
+          const stamp = s.at ? mdHm(s.at) : "";
+          return `<button type="button" class="ld-chip" data-open-shot-gallery="${esc(pid)}:${esc(s.task)}" data-open-shot-url="${esc(url)}" title="${esc(`${label}${stamp ? " · " + stamp : ""}`)}">${esc(label)}${stamp ? ` <span class="num">${esc(stamp)}</span>` : ""}</button>`;
+        })
+        .join("") +
+      `</div>`
+    : "";
+  bar.classList.toggle("is-open", open);
   bar.innerHTML =
-    `<span class="ld-lbl">现场与收益截图</span>` +
-    `<div class="ld-chips">` +
-    shots
-      .slice(0, 16)
-      .map((s) => {
-        const url = api.diagShotUrl(pid, s.task, s.at);
-        const label = rvTr(s.task, s.task);
-        const stamp = s.at ? mdHm(s.at) : "";
-        return `<button type="button" class="ld-chip" data-open-shot-gallery="${esc(pid)}:${esc(s.task)}" data-open-shot-url="${esc(url)}" title="${esc(`${label}${stamp ? " · " + stamp : ""}`)}">${esc(label)}${stamp ? ` <span class="num">${esc(stamp)}</span>` : ""}</button>`;
-      })
-      .join("") +
-    `</div>`;
+    `<button type="button" class="ld-tog" data-log-diag-toggle aria-expanded="${open ? "true" : "false"}">` +
+    `<span class="ld-tog-l"><span class="ld-lbl">现场与收益截图</span><span class="ld-cnt num">${shots.length} 张</span></span>` +
+    `<span class="log-tog-ico" aria-hidden="true">${open ? chevUpSvg(13) : chevDownSvg(13)}</span>` +
+    `</button>` +
+    chipsHtml;
   bar.hidden = false;
 }
 
@@ -134,6 +163,7 @@ export async function openLogSheet(pid) {
   logCtx.fullText = "";
   logCtx.hasHist = false;
   logCtx.detailOpen = false;
+  logCtx.diagOpen = false;
 
   const r = roleById(pid);
   $("logSheetWho").textContent = r
@@ -248,6 +278,16 @@ export function initLogSheet() {
     const pid = logCtx.pid || rvState.pid;
     if (pid) refreshLogSheet(pid);
   });
+
+  const diagBar = $("logDiagBar");
+  if (diagBar) {
+    diagBar.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-log-diag-toggle]");
+      if (!btn) return;
+      logCtx.diagOpen = !logCtx.diagOpen;
+      if (logCtx.pid) renderLogDiagBar(logCtx.pid);
+    });
+  }
 
   const toggleBtn = $("logSheetRawHd");
   if (toggleBtn) {

@@ -498,6 +498,31 @@ class TestWelfareDokanRecognition(unittest.TestCase):
         self.assertEqual(rec["defense_people"], 148)
         self.assertEqual(rec["shots"][0]["diag_task"], "Dokan_R1_Rank")
 
+    def test_dokan_script_stripped_noisy_debug_checkpoints(self):
+        src = Path(__file__).resolve().parents[1] / "tasks" / "Dokan" / "script_task.py"
+        text = src.read_text(encoding="utf-8")
+        # Intermediate debug stages removed once force-close flow stabilized
+        for noisy in (
+            "stage='EntryMap'",
+            "stage='PreStageEnd'",
+            "stage='WaveNoTarget'",
+            "stage='OpenConfirm'",
+            "stage='Gather'",
+            "stage='BattleStart'",
+            "stage='ForceCloseM2Prep'",
+            "stage='ForceCloseYard'",
+            "stage='MemberEnd'",
+            "stage='VoteBefore'",
+            "stage='VoteClick1'",
+            "stage='VoteSettled'",
+            "stage='LobbyExitBefore'",
+            "stage='LobbyExitAfter'",
+        ):
+            self.assertNotIn(noisy, text, f"Noisy debug shot {noisy} should be removed")
+        # Core milestone shots remain
+        for keep in ("stage='Target'", "stage='ForceCloseTrigger'", "stage='VoteAfter'"):
+            self.assertIn(keep, text, f"Core milestone shot {keep} must remain")
+
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             (root / "records.jsonl").write_text("{}\n", encoding="utf-8")
