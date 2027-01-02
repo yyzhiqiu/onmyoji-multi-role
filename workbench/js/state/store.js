@@ -27,6 +27,7 @@ export const state = {
   statActive: null,
   lastSyncAt: 0,
   authExpired: false,
+  paneActive: true,
 };
 
 export const data = {
@@ -90,9 +91,41 @@ export const runtime = {
 };
 
 const authHandlers = [];
+const activityHandlers = new Set();
 
 export function onAuthExpired(fn) {
   if (typeof fn === "function") authHandlers.push(fn);
+}
+
+export function isPageActive(doc = globalThis.document) {
+  return Boolean(state.paneActive) && !(doc && doc.hidden);
+}
+
+export function onPageActivityChange(fn) {
+  if (typeof fn !== "function") return () => {};
+  activityHandlers.add(fn);
+  return () => activityHandlers.delete(fn);
+}
+
+export function notifyPageActivityChange(active = isPageActive()) {
+  const next = Boolean(active);
+  activityHandlers.forEach((fn) => {
+    try {
+      fn(next);
+    } catch (_) {}
+  });
+}
+
+export function setPaneActive(nextActive, doc = globalThis.document) {
+  const normalized = Boolean(nextActive);
+  const prevEffective = isPageActive(doc);
+  state.paneActive = normalized;
+  const nextEffective = isPageActive(doc);
+  const changed = prevEffective !== nextEffective;
+  if (changed) {
+    notifyPageActivityChange(nextEffective);
+  }
+  return { changed, active: nextEffective };
 }
 
 export const homeUrl = detectHomeUrl();

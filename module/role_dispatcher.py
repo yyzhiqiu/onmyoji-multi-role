@@ -1067,10 +1067,8 @@ def foster_recheck_minutes(db, job):
     return (5, 15, 30)[consecutive]
 
 
-def _same_role_in_yard(pid, row):
+def _same_role_in_yard(pid, row, *, observed_page=None):
     """满足“同账号已登录 + 最近结束任务为同一角色 + 当前仍在庭院/设置页”时返回页面名，否则返回 None。"""
-    from module.role_vision import initial_page
-
     with database() as db:
         owner = db.execute("SELECT v FROM meta WHERE k='emulator_login_account'").fetchone()
         if not owner or owner[0] != row['account']:
@@ -1080,7 +1078,13 @@ def _same_role_in_yard(pid, row):
         ).fetchone()
         if not last_end or last_end[0] != pid or last_end[1] == '异常':
             return None
-    page = initial_page()
+    if isinstance(observed_page, tuple) and observed_page:
+        page = observed_page[0]
+    elif isinstance(observed_page, str) and observed_page:
+        page = observed_page
+    else:
+        from module.role_vision import initial_page
+        page = initial_page()
     if page in ('yard', 'profile'):
         return page
     return None
@@ -1304,13 +1308,13 @@ def run_job(pid, command, due):
                 except RotationError as exc:
                     raise HandoffUnavailable('模拟器交接等待：启动游戏后尚未回到登录入口，本轮任务尚未开始') from exc
 
-            prepare_switch_surface(pid, command, config, device)
+            surface_page = prepare_switch_surface(pid, command, config, device)
 
             def verify_stage():
                 board.record(pid, command, "核对身份", "信息", "已进入庭院，核对游戏内角色身份")
 
             verified_identity = None
-            reuse_page = _same_role_in_yard(pid, row)
+            reuse_page = _same_role_in_yard(pid, row, observed_page=surface_page)
             if reuse_page:
                 if _can_fast_relay_in_yard(pid, row, reuse_page, require_marker=True):
                     verify_stage()
@@ -1642,7 +1646,9 @@ def run_job(pid, command, due):
         ):
             try:
                 from module.role_resource_collector import maybe_capture_daily_resources
-                maybe_capture_daily_resources(pid, config, device, row=row)
+                cap_res = maybe_capture_daily_resources(pid, config, device, row=row)
+                if isinstance(cap_res, dict) and cap_res.get("exited_to_yard") is False:
+                    cleanup_errors.append("资源盘点后退出纳物库回庭院未完成")
             except Exception as exc:
                 logger.warning(f"资源盘点 | 顺路采集调用异常: {exc}")
 
@@ -2228,6 +2234,7 @@ def serve():
                         else:
                             why = None
                         oom_skip_notice = False
+                        crash_notify_args = None
                         with database() as db:
                             phase = board.recent_phase(db, pid)
                             last = db.execute(
@@ -2255,16 +2262,24 @@ def serve():
                                 board.add(db, pid, command, phase, '提醒', f'已跳过本轮（{why}），下次计划 {next_str}')
                                 profiles.add_notice(pid, command, why, kind='skipped', next_run=next_str, db=db)
                                 w_label = _role_display_label(db, pid)
-                                _safe_notify_alert(
+                                crash_notify_args = (
                                     'oom_kill' if '内存不足' in str(why) else 'task_skipped',
-                                    pid=pid,
-                                    role_label=w_label,
-                                    task=command,
-                                    detail=str(why),
-                                    next_run=next_str,
-                                    attach_diagnostic=True,
+                                    w_label,
+                                    str(why),
+                                    next_str,
                                 )
                             _mark_emulator_dirty(why or '子进程异常退出', db=db)
+                        if crash_notify_args is not None:
+                            ev_kind, w_label, detail_str, next_str = crash_notify_args
+                            _safe_notify_alert(
+                                ev_kind,
+                                pid=pid,
+                                role_label=w_label,
+                                task=command,
+                                detail=detail_str,
+                                next_run=next_str,
+                                attach_diagnostic=True,
+                            )
                     elif code == 0:
                         job_key = (pid, command, due_str)
                         end_detail = _recent_end_detail(pid, command, started_epoch)

@@ -5,12 +5,17 @@ import { toast } from "../ui/toast.js";
 let previewUnmountTimer = null;
 let previewSafetyTimer = null;
 
-function mountPreview() {
+function mountPreview(immediateUnmount = false) {
   const slot = $("previewSlot");
   if (!slot) return;
   clearTimeout(previewUnmountTimer);
   clearTimeout(previewSafetyTimer);
   if (!state.previewOpen) {
+    if (immediateUnmount) {
+      slot.classList.remove("loaded");
+      slot.replaceChildren();
+      return;
+    }
     previewUnmountTimer = setTimeout(() => {
       if (!state.previewOpen) {
         slot.classList.remove("loaded");
@@ -39,7 +44,7 @@ function mountPreview() {
   }, 3500);
 }
 
-export function setPreviewOpen(open) {
+export function setPreviewOpen(open, opts = {}) {
   state.previewOpen = !!open;
   const acc = $("previewAcc");
   const btn = $("btnScreen");
@@ -48,7 +53,7 @@ export function setPreviewOpen(open) {
     btn.classList.toggle("on", state.previewOpen);
     btn.setAttribute("aria-expanded", state.previewOpen ? "true" : "false");
   }
-  mountPreview();
+  mountPreview(Boolean(opts && opts.immediate));
 }
 
 export function openPreviewAndScroll() {

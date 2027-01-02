@@ -1,19 +1,26 @@
 import { buildDigestView } from "../core/digest-model.js";
 import { buildDailyYieldView } from "../core/dokan-report-model.js";
 import { esc, fmtCountdown, fmtPlanTime, hm } from "../core/format.js";
-import { buildHealthView } from "../core/ops-model.js";
+import { buildHealthView, buildSystemHealthView } from "../core/ops-model.js";
 import { ROLE_SERIES_COLOR_COUNT } from "../core/resource-trend-model.js";
 import { nextItem, nextUrgency } from "../core/selectors.js";
-import { api, boardRoleName, data, serverNowSec, state } from "../state/store.js";
+import { api, boardRoleName, data, isPageActive, serverNowSec, state } from "../state/store.js";
 import { $, setHtml } from "../ui/dom.js";
 import { uiIconSvg } from "../ui/icons.js";
 
 const DAILY_YIELD_TTL_MS = 60000;
+const SYSTEM_HEALTH_TTL_MS = 60000;
 const yieldCache = {
   fetchedAt: 0,
   inFlight: null,
   digest: null,
 };
+const sysHealthCache = {
+  fetchedAt: 0,
+  inFlight: null,
+  payload: null,
+};
+let onSystemHealthUpdated = () => {};
 
 function summaryTitleHtml(titleHtml, moreLabel) {
   return `<span class="summary-title"><strong>${titleHtml}</strong><span class="summary-more">${moreLabel}${uiIconSvg("next", 14)}</span></span>`;
@@ -82,8 +89,10 @@ export function renderProgressPanel() {
       `<span class="meters">${meterHtml("今日", sm.dayDone, sm.dayTotal)}${meterHtml("本周", sm.weekDone, sm.weekTotal)}</span>` +
       `</button>${healthBtn}`,
   );
-  maybeRefreshDailyYield();
-  renderDailyYieldCard();
+  if (state.tab === "yield") {
+    maybeRefreshDailyYield();
+    renderDailyYieldCard();
+  }
 }
 
 export function renderDailyYieldCard() {
@@ -226,11 +235,57 @@ export async function refreshDailyYieldCard(force = false) {
 }
 
 function maybeRefreshDailyYield() {
-  if (state.authExpired || state.managing) return;
+  if (state.authExpired || state.managing || state.tab !== "yield") return;
   const now = Date.now();
   if (now - yieldCache.fetchedAt >= DAILY_YIELD_TTL_MS) {
     refreshDailyYieldCard(false);
   }
+}
+
+export async function refreshSystemHealth(force = false) {
+  if (state.authExpired) return null;
+  if (!force && !isPageActive()) return sysHealthCache.payload;
+  const now = Date.now();
+  if (!force && sysHealthCache.fetchedAt > 0 && now - sysHealthCache.fetchedAt < SYSTEM_HEALTH_TTL_MS) {
+    return sysHealthCache.payload;
+  }
+  if (sysHealthCache.inFlight) return sysHealthCache.inFlight;
+  sysHealthCache.inFlight = api
+    .fetchSystemHealth()
+    .then((res) => {
+      if (res && typeof res === "object") {
+        sysHealthCache.payload = res;
+      } else if (force && !sysHealthCache.payload) {
+        sysHealthCache.payload = null;
+      }
+      sysHealthCache.fetchedAt = Date.now();
+      onSystemHealthUpdated();
+      return sysHealthCache.payload;
+    })
+    .catch(() => null)
+    .finally(() => {
+      sysHealthCache.inFlight = null;
+    });
+  return sysHealthCache.inFlight;
+}
+
+export function buildSystemHealthStripHtml(overrideRaw) {
+  const raw = overrideRaw !== undefined ? overrideRaw : sysHealthCache.payload;
+  const view = buildSystemHealthView(raw);
+  if (!view || !view.items.length) return "";
+  const itemsHtml = view.items
+    .map((it, idx) => {
+      const sep = idx > 0 ? '<span class="sh-sep" aria-hidden="true">·</span>' : "";
+      const dot = it.key === "ocr" ? '<span class="sh-dot" aria-hidden="true"></span>' : "";
+      const numCls = it.key === "ocr" ? "" : " num";
+      return (
+        sep +
+        `<span class="sh-item tone-${esc(it.tone)}">${dot}<span class="sh-k">${esc(it.label)}</span>` +
+        `<span class="sh-v${numCls}">${esc(it.value)}</span></span>`
+      );
+    })
+    .join("");
+  return `<div class="sys-health-strip" aria-label="运行环境状态">${itemsHtml}</div>`;
 }
 
 export function renderSideFeed() {
@@ -372,7 +427,10 @@ export function buildIdleHeroHtml(board, nowSec) {
   );
 }
 
-export function initOverviewChrome({ setTab, renderRoles, saveDigestOpen }) {
+export function initOverviewChrome({ setTab, renderRoles, renderDigest, saveDigestOpen }) {
+  if (typeof renderDigest === "function") {
+    onSystemHealthUpdated = renderDigest;
+  }
   document.querySelectorAll("#tabBar [data-tab]").forEach((btn) => {
     const tab = btn.dataset.tab;
     if (tab && !btn.querySelector("svg")) {
@@ -415,6 +473,9 @@ export function initOverviewChrome({ setTab, renderRoles, saveDigestOpen }) {
       saveDigestOpen(state.digestOpen);
       renderProgressPanel();
       renderRoles();
+      if (state.digestOpen) {
+        refreshSystemHealth(false);
+      }
     });
   }
 }

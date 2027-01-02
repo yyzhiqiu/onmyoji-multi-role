@@ -20,7 +20,12 @@
             header Strict-Transport-Security "max-age=31536000; includeSubDomains"
             header X-Content-Type-Options nosniff
             header X-Frame-Options SAMEORIGIN
-            header Cache-Control "private, no-cache"
+            @stamped_assets {
+                path *.js *.css *.svg *.woff2
+                query v=*
+            }
+            header @stamped_assets Cache-Control "private, max-age=604800, immutable"
+            header ?Cache-Control "private, no-cache"
             root * /srv/workbench
             file_server
         }
@@ -54,10 +59,10 @@
                 uri /panel-session
                 header_up X-Real-IP {remote_host}
             }
-            header Cache-Control "private, no-store"
+            header ?Cache-Control "private, no-store"
             header X-Content-Type-Options nosniff
 
-            @oasroute path_regexp allowedoas ^/(role-catalog(/(scan|board|recycle|dokan-report|daily-digest|resource-trends|dokan-shot/[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{6}_[A-Za-z0-9_-]+\.(jpg|png)|notify(/(test|daily-digest))?|r[0-9a-f]{24}/manage))?|rp/r[0-9a-f]{24}/(info|acknowledge|schedule|tasks_summary|i18n|diagnostic/[A-Za-z0-9_]+|reauth/(start|status|qr|refresh|cancel|clear)|test|script_menu|config_(list|all)|home/(test|home_menu|additional_translate)|ws/oas1|oas1/recent-log|oas1/[A-Za-z0-9_]+/(args|sync_next_run|copy_to)|oas1/[A-Za-z0-9_]+/[A-Za-z0-9_]+/[A-Za-z0-9_]+/value))$
+            @oasroute path_regexp allowedoas ^/(role-catalog(/(scan|board|recycle|dokan-report|daily-digest|resource-trends|system-health|dokan-shot/[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{6}_[A-Za-z0-9_-]+\.(jpg|png)|notify(/(test|daily-digest))?|r[0-9a-f]{24}/manage))?|rp/r[0-9a-f]{24}/(info|acknowledge|schedule|tasks_summary|i18n|diagnostic/[A-Za-z0-9_]+|reauth/(start|status|qr|refresh|cancel|clear)|test|script_menu|config_(list|all)|home/(test|home_menu|additional_translate)|ws/oas1|oas1/recent-log|oas1/[A-Za-z0-9_]+/(args|sync_next_run|copy_to)|oas1/[A-Za-z0-9_]+/[A-Za-z0-9_]+/[A-Za-z0-9_]+/value))$
             reverse_proxy @oasroute engine:22288 {
                 header_up X-Real-IP {remote_host}
                 header_up X-Engine-Token {$ENGINE_INTERNAL_TOKEN}

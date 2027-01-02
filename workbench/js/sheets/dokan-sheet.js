@@ -7,7 +7,14 @@ import { esc } from "../core/format.js";
 import { api, data } from "../state/store.js";
 import { $ } from "../ui/dom.js";
 import { closeOverlay, openOverlay, registerOverlay } from "../ui/overlay.js";
-import { openShotGallery } from "./check-sheet.js";
+
+const callbacks = {
+  openShotGallery: null,
+};
+
+export function configureDokanSheet(opts) {
+  Object.assign(callbacks, opts);
+}
 
 const ctx = {
   loading: false,
@@ -354,8 +361,8 @@ export function initDokanSheet() {
         const roundObj = roleObj && roleObj.rounds[rIdx];
         if (!roundObj) return;
         const { list } = buildShotGallery(roundObj, pid);
-        if (list.length) {
-          openShotGallery(list, sIdx);
+        if (list.length && callbacks.openShotGallery) {
+          callbacks.openShotGallery(list, sIdx);
         }
       }
     });

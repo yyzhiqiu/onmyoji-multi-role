@@ -1882,6 +1882,44 @@ body.managing .role-body { padding-left: 2px; }
 .hl-clean { font-size: 12px; color: var(--green); font-weight: 600; }
 .hl-empty { padding: 12px 0; text-align: center; color: var(--ink3); font-size: 12px; }
 
+/* Compact system health strip inside expanded overview/stats panel */
+.sys-health-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 7px;
+  margin-top: 6px;
+  padding: 6px 9px;
+  border-radius: 9px;
+  background: var(--subrail);
+  border: 1px solid var(--line);
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--ink3);
+}
+.sys-health-strip .sh-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+.sys-health-strip .sh-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ink3);
+  flex: none;
+}
+.sys-health-strip .sh-item.tone-ok .sh-dot { background: var(--green); }
+.sys-health-strip .sh-item.tone-warn .sh-dot { background: var(--amber); }
+.sys-health-strip .sh-item.tone-err .sh-dot { background: var(--red); }
+.sys-health-strip .sh-k { color: var(--ink3); font-weight: 500; }
+.sys-health-strip .sh-v { color: var(--ink2); font-weight: 600; }
+.sys-health-strip .sh-item.tone-ok .sh-v { color: var(--ink); }
+.sys-health-strip .sh-item.tone-warn .sh-v { color: var(--amber); }
+.sys-health-strip .sh-item.tone-err .sh-v { color: var(--red); }
+.sys-health-strip .sh-sep { color: var(--ink3); opacity: .45; user-select: none; }
+
 /* Diagnostic screenshot drawer in log sheet & activity rows */
 .log-diag-bar {
   margin-top: 8px;

@@ -6,7 +6,16 @@ import {
   parseRecentLogPayload,
 } from "../core/log-parser.js";
 import { getRoleDiagnostics } from "../core/ops-model.js";
-import { api, data, roleById, rvState, rvTr, state } from "../state/store.js";
+import {
+  api,
+  data,
+  isPageActive,
+  onPageActivityChange,
+  roleById,
+  rvState,
+  rvTr,
+  state,
+} from "../state/store.js";
 import { $ } from "../ui/dom.js";
 import { chevDownSvg, chevUpSvg } from "../ui/icons.js";
 import { closeOverlay, isOverlayOpen, openOverlay, registerOverlay } from "../ui/overlay.js";
@@ -48,7 +57,7 @@ function syncLogLiveBadge() {
     isOverlayOpen("logSheet") &&
       logCtx.pid &&
       isLogRoleRunning(logCtx.pid) &&
-      !document.hidden &&
+      isPageActive() &&
       !state.authExpired &&
       !logCtx.query.trim(),
   );
@@ -62,7 +71,7 @@ function scheduleLogLivePoll(delayMs = 5000) {
     !isOverlayOpen("logSheet") ||
     !logCtx.pid ||
     !isLogRoleRunning(logCtx.pid) ||
-    document.hidden ||
+    !isPageActive() ||
     state.authExpired
   ) {
     return;
@@ -70,7 +79,7 @@ function scheduleLogLivePoll(delayMs = 5000) {
   const targetPid = logCtx.pid;
   logCtx.liveTimer = setTimeout(() => {
     logCtx.liveTimer = null;
-    if (!isOverlayOpen("logSheet") || logCtx.pid !== targetPid || document.hidden || state.authExpired) {
+    if (!isOverlayOpen("logSheet") || logCtx.pid !== targetPid || !isPageActive() || state.authExpired) {
       syncLogLiveBadge();
       return;
     }
@@ -394,8 +403,8 @@ export function initLogSheet() {
     },
   });
 
-  document.addEventListener("visibilitychange", () => {
-    if (document.hidden) {
+  onPageActivityChange((active) => {
+    if (!active) {
       stopLogLivePoll();
       syncLogLiveBadge();
     } else if (isOverlayOpen("logSheet") && logCtx.pid && isLogRoleRunning(logCtx.pid)) {

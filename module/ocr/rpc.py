@@ -6,6 +6,7 @@ from __future__ import annotations
 import atexit
 import multiprocessing
 import socket
+import threading
 import time
 from typing import Any, Dict, List, Optional
 
@@ -115,9 +116,15 @@ def ensure_ocr_server_started() -> bool:
         return True
 
     global _OCR_SERVER_PROCESS
-    if _OCR_SERVER_PROCESS is not None and _OCR_SERVER_PROCESS.is_alive():
-        logger.info("OCR server process already started")
-        return True
+    if _OCR_SERVER_PROCESS is not None:
+        if _OCR_SERVER_PROCESS.is_alive():
+            logger.info("OCR server process already started")
+            return True
+        try:
+            _OCR_SERVER_PROCESS.join(timeout=0.1)
+        except Exception:
+            pass
+        _OCR_SERVER_PROCESS = None
 
     _OCR_SERVER_PROCESS = multiprocessing.Process(
         target=run_ocr_server,
@@ -167,11 +174,58 @@ def shutdown_ocr_server(timeout: float = 2.0) -> bool:
         _OCR_SERVER_PROCESS = None
 
 
+def ocr_server_status() -> Dict[str, Any]:
+    """Return lightweight status of the shared local OCR RPC server (zero subprocesses)."""
+    use_ocr = False
+    start_ocr = False
+    host = "127.0.0.1"
+    port = 22268
+    try:
+        from module.server.setting import State
+
+        deploy_config = getattr(State, "deploy_config", None)
+        if deploy_config is not None:
+            use_ocr = bool(getattr(deploy_config, "UseOcrServer", False))
+            start_ocr = bool(getattr(deploy_config, "StartOcrServer", False))
+            raw_addr = str(getattr(deploy_config, "OcrClientAddress", "") or "").strip()
+            if raw_addr:
+                parsed_host, parsed_port = _split_host_port(raw_addr)
+                if parsed_host:
+                    host = parsed_host
+                port = parsed_port
+            if getattr(deploy_config, "OcrServerPort", None):
+                port = int(deploy_config.OcrServerPort)
+    except Exception:
+        pass
+
+    check_host = "127.0.0.1" if host in ("", "0.0.0.0") else host
+    address = f"{check_host}:{port}"
+
+    proc = _OCR_SERVER_PROCESS
+    proc_alive = bool(proc is not None and proc.is_alive())
+    pid = int(proc.pid) if (proc_alive and getattr(proc, "pid", None)) else None
+
+    if proc_alive:
+        alive = True
+    elif use_ocr or start_ocr:
+        alive = _is_port_in_use(check_host, port)
+    else:
+        alive = False
+
+    return {
+        "enabled": use_ocr,
+        "start_enabled": start_ocr,
+        "address": address,
+        "alive": alive,
+        "pid": pid,
+    }
+
+
 def run_ocr_server(host: str, port: int) -> None:
     import zerorpc
 
     bind_host = "127.0.0.1" if host in ("", "0.0.0.0") else host
-    server = zerorpc.Server(OcrServer())
+    server = zerorpc.Server(OcrServer(), heartbeat=None)
     server.bind(f"tcp://{bind_host}:{port}")
     server.run()
 
@@ -183,6 +237,7 @@ class OcrServer:
 
         self.model = TextSystem()
         self.cloud = BaiduCloudOcrClient()
+        self._model_lock = threading.Lock()
 
     def ping(self) -> bool:
         return True
@@ -196,7 +251,8 @@ class OcrServer:
 
     def ocr_single_line(self, image_payload: Dict[str, Any]):
         image = unpack_image_payload(image_payload)
-        result, score = self.model.ocr_single_line(image)
+        with self._model_lock:
+            result, score = self.model.ocr_single_line(image)
         return result, float(score)
 
     def detect_and_ocr(
@@ -216,33 +272,35 @@ class OcrServer:
             )
             if cloud_hits is not None:
                 return cloud_hits
-            results = self.model.detect_and_ocr(
-                image,
-                drop_score=drop_score,
-                unclip_ratio=unclip_ratio,
-                box_thresh=box_thresh,
-            )
+            with self._model_lock:
+                results = self.model.detect_and_ocr(
+                    image,
+                    drop_score=drop_score,
+                    unclip_ratio=unclip_ratio,
+                    box_thresh=box_thresh,
+                )
             return [
                 {"box": r.box.tolist(), "ocr_text": r.ocr_text, "score": float(r.score)}
                 for r in results
             ]
 
-        text_recognizer = self.model.text_recognizer
+        with self._model_lock:
+            text_recognizer = self.model.text_recognizer
 
-        def vertical_text_recognizer(img_crop_list):
-            img_crop_list = [self._rotate_vertical(i) for i in img_crop_list]
-            return text_recognizer(img_crop_list)
+            def vertical_text_recognizer(img_crop_list):
+                img_crop_list = [self._rotate_vertical(i) for i in img_crop_list]
+                return text_recognizer(img_crop_list)
 
-        self.model.text_recognizer = vertical_text_recognizer
-        try:
-            results = self.model.detect_and_ocr(
-                image,
-                drop_score=drop_score,
-                unclip_ratio=unclip_ratio,
-                box_thresh=box_thresh,
-            )
-        finally:
-            self.model.text_recognizer = text_recognizer
+            self.model.text_recognizer = vertical_text_recognizer
+            try:
+                results = self.model.detect_and_ocr(
+                    image,
+                    drop_score=drop_score,
+                    unclip_ratio=unclip_ratio,
+                    box_thresh=box_thresh,
+                )
+            finally:
+                self.model.text_recognizer = text_recognizer
 
         return [
             {"box": r.box.tolist(), "ocr_text": r.ocr_text, "score": float(r.score)}
@@ -253,11 +311,11 @@ class OcrServer:
 class ModelProxy:
     is_proxy = True
 
-    def __init__(self, address: str, timeout: int = 15) -> None:
+    def __init__(self, address: str, timeout: int = 20) -> None:
         import zerorpc
 
         self.address = _normalize_address(address)
-        self.client = zerorpc.Client(timeout=timeout)
+        self.client = zerorpc.Client(timeout=timeout, heartbeat=None)
         try:
             self.client.connect(self.address)
             self.client.ping()

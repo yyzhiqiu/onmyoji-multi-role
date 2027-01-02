@@ -1115,6 +1115,26 @@ def overview(pid="", errors=False, lite: bool = False):
             expired = expired_accounts(db=db) or {}
         except Exception:
             expired = {}
+        notice_counts: dict[str, int] = {}
+        if visible:
+            try:
+                has_notices_tbl = db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='role_notices'"
+                ).fetchone()
+                if has_notices_tbl:
+                    marks = ','.join('?' for _ in visible)
+                    for nr in db.execute(
+                        f"SELECT pid, COUNT(*) FROM role_notices WHERE acked=0 AND pid IN ({marks}) GROUP BY pid",
+                        visible,
+                    ).fetchall():
+                        notice_counts[str(nr[0])] = int(nr[1] or 0)
+            except Exception:
+                notice_counts = {}
+        for r in rows:
+            entry = names[r["id"]]
+            entry["auth_expired"] = bool(r["account"] in expired)
+            entry["problem"] = str(_row_val(r, "problem", "") or "")
+            entry["notice_count"] = int(notice_counts.get(r["id"], 0))
         digest = compute_harvest_digest(db, rows, now_dt=now_dt)
         diagnostics = {}
         health_7d = None
@@ -1212,6 +1232,7 @@ def overview(pid="", errors=False, lite: bool = False):
             "ready": plan["ready"],
             "next": nxt,
             "blocked": plan.get("blocked", []),
+            "quiet": plan["quiet"],
             "digest": digest,
         }
     return {

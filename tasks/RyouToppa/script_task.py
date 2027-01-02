@@ -206,7 +206,7 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, RyouToppaAssets):
 
             # 设置长任务标志,用来寻找寮突可进攻的目标
             self.device.stuck_record_add('PREPARE_BEFORE_BATTLE')
-            if not self.has_ticket():
+            if not self.has_ticket(screenshot=False):
                 logger.info("We have no chance to attack. Try again after 1 hour.")
                 exit_reason = 'no_ticket'
                 break
@@ -389,7 +389,7 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, RyouToppaAssets):
         logger.info(f'Click {self.I_START_TOPPA_BUTTON.name} (started={started})')
         return started
 
-    def has_ticket(self) -> bool:
+    def has_ticket(self, *, screenshot: bool = True) -> bool:
         """
         如果没有票了，那么就返回False
         :return:
@@ -397,12 +397,25 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, RyouToppaAssets):
         # 21点后、次日5点前无限进攻机会（05:00 重置后恢复计数）
         if datetime.now().hour >= 21 or datetime.now().hour < 5:
             return True
-        self.wait_until_appear(self.I_TOPPA_RECORD)
-        self.screenshot()
+        if screenshot:
+            has_img = getattr(getattr(self, 'device', None), 'image', None) is not None
+            appear_fn = getattr(self, 'appear', None)
+            already_visible = has_img and callable(appear_fn) and appear_fn(self.I_TOPPA_RECORD, threshold=0.6)
+            if not already_visible:
+                self.wait_until_appear(self.I_TOPPA_RECORD)
+                if getattr(getattr(self, 'device', None), 'image', None) is None:
+                    self.screenshot()
         cu, res, total = self.O_NUMBER.ocr(self.device.image)
-        if cu == 0 and cu + res == total:
-            logger.warning(f'Execute round failed, no ticket')
+        if total <= 0:
+            logger.warning(f'RyouToppa ticket OCR parse miss ({cu}, {res}, {total}), retrying once after 0.5s')
+            time.sleep(0.5)
+            self.screenshot()
+            cu, res, total = self.O_NUMBER.ocr(self.device.image)
+        if total > 0 and cu == 0 and cu + res == total:
+            logger.warning('Execute round failed, no ticket')
             return False
+        if total <= 0:
+            logger.warning('RyouToppa ticket OCR still unreadable after retry (total=0), assuming tickets remain')
         return True
 
     def _check_area_state(self, index: int, *, screenshot: bool = True) -> str:

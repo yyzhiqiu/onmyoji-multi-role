@@ -5,16 +5,22 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <meta name="color-scheme" content="light" />
 <meta name="theme-color" content="#f5f8f8" />
-<link rel="icon" href="data:," />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-status-bar-style" content="default" />
+<meta name="apple-mobile-web-app-title" content="任务调度" />
+<link rel="manifest" href="./manifest.json" />
+<link rel="icon" type="image/svg+xml" href="./icons/favicon.svg" />
+<link rel="apple-touch-icon" sizes="180x180" href="./icons/icon-180.png" />
 <title>任务调度 · 阴阳师</title>
-<script src="./js/theme-boot.js?v=20270103a"></script>
-<link rel="stylesheet" href="./css/tokens.css?v=20270103a" />
-<link rel="stylesheet" href="./css/base.css?v=20270103a" />
-<link rel="stylesheet" href="./css/components.css?v=20270103a" />
-<link rel="stylesheet" href="./css/picker.css?v=20270103a" />
-<link rel="stylesheet" href="./css/roleview.css?v=20270103a" />
-<link rel="stylesheet" href="./css/dokan-report.css?v=20270103a" />
-<link rel="modulepreload" href="./js/main.js?v=20270103a" />
+<script src="./js/theme-boot.js?v=20270103b"></script>
+<link rel="stylesheet" href="./css/tokens.css?v=20270103b" />
+<link rel="stylesheet" href="./css/base.css?v=20270103b" />
+<link rel="stylesheet" href="./css/components.css?v=20270103b" />
+<link rel="stylesheet" href="./css/picker.css?v=20270103b" />
+<link rel="stylesheet" href="./css/roleview.css?v=20270103b" />
+<link rel="stylesheet" href="./css/dokan-report.css?v=20270103b" />
+<link rel="modulepreload" href="./js/main.js?v=20270103b" />
 <link rel="modulepreload" href="./js/state/store.js" />
 <link rel="modulepreload" href="./js/services/poller.js" />
 <link rel="modulepreload" href="./js/services/cache.js" />
@@ -181,6 +187,11 @@
           </div>
         </div>
         <button type="button" class="rv-quiet-strip" id="rvQuietStrip" hidden><span class="qt-k">免打扰</span><span class="qt-v" id="rvQuietStripText"></span><span class="qt-go">管理</span></button>
+        <div class="rv-offline-hint" id="rvOfflineHint" role="status" hidden>
+          <span class="rv-off-dot" aria-hidden="true"></span>
+          <span class="rv-off-txt" id="rvOfflineText"></span>
+          <button type="button" class="rv-off-retry" id="rvOfflineRetry">立即重试</button>
+        </div>
         <div class="rv-hero-foot">
           <span class="rv-sum-stat">已启用 <strong class="num" id="rvEnabledCnt">-/-</strong></span>
           <span class="rv-sum-sep" aria-hidden="true"></span>
@@ -358,7 +369,10 @@
     <div class="grab" aria-hidden="true"></div>
     <div class="sheet-head-row">
       <div class="sheet-head-titles">
-        <h2 id="notifyTitle">邮件异常通知配置</h2>
+        <div class="sheet-title-line">
+          <h2 id="notifyTitle">邮件异常通知配置</h2>
+          <span class="sheet-dirty-pill" id="notifyDirtyBadge" hidden>未保存</span>
+        </div>
         <div class="who-line" id="notifySub">支持配置多个全局邮箱，或为每个角色单独追加 / 独立覆盖 / 静默</div>
       </div>
       <button type="button" class="sheet-x" data-sheet-close aria-label="关闭"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>
@@ -441,6 +455,6 @@
 </div>
 
 <div id="toast" role="status" aria-live="polite"></div>
-<script type="module" src="./js/main.js?v=20270103a"></script>
+<script type="module" src="./js/main.js?v=20270103b"></script>
 </body>
 </html>

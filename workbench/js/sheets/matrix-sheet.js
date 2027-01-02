@@ -17,9 +17,40 @@ export function configureMatrixSheet(opts) {
   Object.assign(callbacks, opts);
 }
 
+export function captureMatrixScroll(bodyEl) {
+  const wrap =
+    bodyEl && typeof bodyEl.querySelector === "function"
+      ? bodyEl.querySelector("#mxWrap")
+      : null;
+  const scroller =
+    bodyEl && typeof bodyEl.closest === "function"
+      ? bodyEl.closest(".sheet-scroll")
+      : null;
+  return {
+    scrollLeft: wrap ? Number(wrap.scrollLeft) || 0 : 0,
+    scrollTop: scroller ? Number(scroller.scrollTop) || 0 : 0,
+    scroller,
+  };
+}
+
+export function restoreMatrixScroll(bodyEl, saved) {
+  if (!saved) return;
+  const wrap =
+    bodyEl && typeof bodyEl.querySelector === "function"
+      ? bodyEl.querySelector("#mxWrap")
+      : null;
+  if (wrap && saved.scrollLeft > 0) {
+    wrap.scrollLeft = saved.scrollLeft;
+  }
+  if (saved.scroller && saved.scrollTop > 0) {
+    saved.scroller.scrollTop = saved.scrollTop;
+  }
+}
+
 export function renderMatrixSheet() {
   const body = $("matrixBody");
   if (!body) return;
+  const savedScroll = captureMatrixScroll(body);
   const board = data.lastBoard;
   const view = buildMatrixView(board && board.matrix, data.lastRoles, board && board.live);
   if (!view || !view.rows.length) {
@@ -78,6 +109,8 @@ export function renderMatrixSheet() {
     `<thead><tr><th class="mx-corner">角色</th>${headCols}</tr></thead>` +
     `<tbody>${bodyRows}</tbody>` +
     `</table></div></div>`;
+
+  restoreMatrixScroll(body, savedScroll);
 
   const wrapOuter = $("mxWrapOuter");
   const wrap = $("mxWrap");
@@ -232,7 +265,15 @@ async function handleRunNow(pid, task, isEnabled = true) {
 }
 
 export function initMatrixSheet() {
-  registerOverlay("matrixSheet");
+  registerOverlay("matrixSheet", {
+    onClose() {
+      const wrap = $("mxWrap");
+      if (wrap) wrap.scrollLeft = 0;
+      const body = $("matrixBody");
+      const scroller = body && typeof body.closest === "function" ? body.closest(".sheet-scroll") : null;
+      if (scroller) scroller.scrollTop = 0;
+    },
+  });
   const closeBtn = $("matrixClose");
   if (closeBtn) closeBtn.addEventListener("click", closeMatrixSheet);
   const refreshBtn = $("matrixRefresh");

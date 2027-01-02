@@ -1,12 +1,12 @@
 import { isEdgeBackGestureStart } from "../core/back-nav.js";
 import { hm } from "../core/format.js";
 import { loadBoard, refreshAll, renderPaneIfDirty } from "../services/poller.js";
-import { TABS, data, runtime, state } from "../state/store.js";
+import { TABS, data, isPageActive, onPageActivityChange, runtime, state } from "../state/store.js";
 import { $, $all } from "../ui/dom.js";
 import { hasOpenSheet } from "../ui/overlay.js";
 import { toast } from "../ui/toast.js";
 import { fitMid } from "./ctrl-card.js";
-import { refreshDailyYieldCard, renderSideFeed } from "./overview-widgets.js";
+import { refreshDailyYieldCard, refreshSystemHealth, renderSideFeed } from "./overview-widgets.js";
 import { refreshResourceTrends } from "./resource-trends.js";
 
 export function tabIndex(t) {
@@ -339,10 +339,13 @@ function initPullToRefresh() {
   }
 
   document.addEventListener("touchcancel", reset, { passive: true });
+  onPageActivityChange((active) => {
+    if (!active) reset();
+  });
   document.addEventListener(
     "visibilitychange",
     () => {
-      if (document.hidden) reset();
+      if (!isPageActive()) reset();
     },
     { passive: true },
   );
@@ -411,7 +414,13 @@ function initPullToRefresh() {
       }, 8000);
       try {
         // Deliberately do NOT reload the embedded scrcpy iframe on pull-to-refresh
-        await refreshAll(state.binOpen || state.managing);
+        const jobs = [
+          refreshAll(state.binOpen || state.managing),
+          refreshDailyYieldCard(true),
+          refreshResourceTrends(true),
+        ];
+        if (state.digestOpen) jobs.push(refreshSystemHealth(true));
+        await Promise.all(jobs);
         if (data.boardErrText) {
           toast("部分状态同步失败，请稍后重试");
         } else {

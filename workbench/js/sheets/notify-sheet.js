@@ -16,7 +16,7 @@ import { api, data } from "../state/store.js";
 import { $ } from "../ui/dom.js";
 import { confirmDialog } from "../ui/confirm-modal.js";
 import { closeSvg } from "../ui/icons.js";
-import { closeOverlay, openOverlay, registerOverlay } from "../ui/overlay.js";
+import { closeOverlay, openOverlay, registerOverlay, requestCloseOverlay } from "../ui/overlay.js";
 import { toast } from "../ui/toast.js";
 
 const ctx = {
@@ -31,6 +31,19 @@ const ctx = {
   pendingGlobalText: "",
   pendingRoleText: Object.create(null),
 };
+
+export function hasUnsavedNotifyChanges(stateObj = ctx) {
+  if (!stateObj) return false;
+  if (stateObj.dirty) return true;
+  if (String(stateObj.pendingGlobalText || "").trim()) return true;
+  const roleText = stateObj.pendingRoleText || {};
+  return Object.values(roleText).some((v) => String(v || "").trim());
+}
+
+function syncNotifyDirtyUi() {
+  const badge = $("notifyDirtyBadge");
+  if (badge) badge.hidden = !hasUnsavedNotifyChanges();
+}
 
 function showErrMsg(msg) {
   const el = $("notifyError");
@@ -117,6 +130,7 @@ function renderNotifySheet() {
   const body = $("notifyBody");
   const acts = $("notifyActions");
   if (!body || !acts) return;
+  syncNotifyDirtyUi();
 
   if (ctx.loading || !ctx.draft) {
     body.innerHTML = '<div class="nt-loading">正在读取邮件通知配置…</div>';
@@ -414,15 +428,34 @@ export function closeNotifySheet() {
   closeOverlay("notifySheet");
 }
 
+function requestCloseNotifySheet() {
+  requestCloseOverlay("notifySheet");
+}
+
 export function initNotifySheet() {
   registerOverlay("notifySheet", {
+    beforeClose() {
+      if (ctx.loading || ctx.saving || !hasUnsavedNotifyChanges()) return true;
+      return confirmDialog({
+        title: "放弃未保存的邮件通知配置？",
+        message: "当前对邮件告警与收件人路由的修改尚未保存，关闭后将丢失这些更改。",
+        confirmText: "放弃修改",
+        cancelText: "继续编辑",
+        tone: "danger",
+      });
+    },
     onClose() {
+      notifyOpenSeq += 1;
       ctx.focusPid = null;
+      ctx.dirty = false;
+      ctx.pendingGlobalText = "";
+      ctx.pendingRoleText = Object.create(null);
+      syncNotifyDirtyUi();
     },
   });
 
   const closeBtn = $("notifyClose");
-  if (closeBtn) closeBtn.addEventListener("click", closeNotifySheet);
+  if (closeBtn) closeBtn.addEventListener("click", requestCloseNotifySheet);
 
   const body = $("notifyBody");
   if (body) {
@@ -522,55 +555,42 @@ export function initNotifySheet() {
     body.addEventListener("input", (e) => {
       if (!ctx.draft) return;
       const t = e.target;
+      let changed = false;
       if (t.id === "ntGlobalInput") {
         ctx.pendingGlobalText = t.value;
-        ctx.dirty = true;
-        return;
-      }
-      if (t.hasAttribute("data-nt-role-input")) {
+        changed = true;
+      } else if (t.hasAttribute("data-nt-role-input")) {
         const pid = t.getAttribute("data-nt-role-input");
         ctx.pendingRoleText[pid] = t.value;
-        ctx.dirty = true;
-        return;
-      }
-      if (t.id === "ntCooldownMin") {
+        changed = true;
+      } else if (t.id === "ntCooldownMin") {
         ctx.draft.cooldown_minutes = t.value === "" ? 0 : Number(t.value);
-        ctx.dirty = true;
-        return;
-      }
-      if (t.id === "ntBodyPrefix") {
+        changed = true;
+      } else if (t.id === "ntBodyPrefix") {
         ctx.draft.body_prefix = t.value;
-        ctx.dirty = true;
-        return;
-      }
-      if (t.id === "ntDailyDigestTime") {
+        changed = true;
+      } else if (t.id === "ntDailyDigestTime") {
         ctx.draft.daily_digest_time = t.value;
-        ctx.dirty = true;
-        return;
-      }
-      if (t.id === "ntSmtpHost") {
+        changed = true;
+      } else if (t.id === "ntSmtpHost") {
         ctx.draft.smtp_host = t.value;
-        ctx.dirty = true;
-        return;
-      }
-      if (t.id === "ntSmtpPort") {
+        changed = true;
+      } else if (t.id === "ntSmtpPort") {
         ctx.draft.smtp_port = Number(t.value) || 0;
-        ctx.dirty = true;
-        return;
-      }
-      if (t.id === "ntSmtpUser") {
+        changed = true;
+      } else if (t.id === "ntSmtpUser") {
         ctx.draft.username = t.value;
-        ctx.dirty = true;
-        return;
-      }
-      if (t.id === "ntSmtpPass") {
+        changed = true;
+      } else if (t.id === "ntSmtpPass") {
         ctx.draft.password = t.value;
-        ctx.dirty = true;
-        return;
-      }
-      if (t.id === "ntSenderName") {
+        changed = true;
+      } else if (t.id === "ntSenderName") {
         ctx.draft.sender_name = t.value;
+        changed = true;
+      }
+      if (changed) {
         ctx.dirty = true;
+        syncNotifyDirtyUi();
       }
     });
 
@@ -587,6 +607,7 @@ export function initNotifySheet() {
       if (t.id === "ntUseSsl") {
         ctx.draft.use_ssl = Boolean(t.checked);
         ctx.dirty = true;
+        syncNotifyDirtyUi();
       }
     });
 

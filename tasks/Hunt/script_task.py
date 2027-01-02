@@ -237,6 +237,17 @@ class ScriptTask(GameUi, GeneralBattle, GeneralInvite, SwitchSoul, HuntAssets):
         :param random_click_swipt_enable:
         :return:
         """
+        def _set_screenshot_interval(interval=None):
+            setter = getattr(getattr(self, 'device', None), 'screenshot_interval_set', None)
+            if callable(setter):
+                try:
+                    if interval is None:
+                        setter()
+                    else:
+                        setter(interval)
+                except Exception as exc:
+                    logger.warning(f'Failed to set screenshot interval {interval!r}: {exc}')
+
         # 阴界之门 / 麒麟
         self.device.stuck_record_add('BATTLE_STATUS_S')
         self.device.click_record_clear()
@@ -246,33 +257,47 @@ class ScriptTask(GameUi, GeneralBattle, GeneralInvite, SwitchSoul, HuntAssets):
         stuck_timer.start()
         extensions_left = 3  # 阴界之门 70 轮在低帧率容器下约需 11-12 分钟，最多续期 3 次（总上限 ~14 分钟）
         overall_deadline = _time.monotonic() + 1200
-        while _time.monotonic() < overall_deadline:
-            self.screenshot()
-            detect_rec = getattr(self.device, 'detect_record', None)
-            if detect_rec is not None and 'BATTLE_STATUS_S' not in detect_rec:
-                self.device.stuck_record_add('BATTLE_STATUS_S')
-            if self.appear(self.I_WIN):
-                logger.info('Battle win')
-                self.ui_click_until_disappear(self.I_WIN)
-                return True
-            # 如果出现失败 就点击，返回False
-            if self.appear(self.I_FALSE, threshold=0.8):
-                logger.info("Battle result is false")
-                self.ui_click_until_disappear(self.I_FALSE)
-                return False
-            if self.appear(self.I_PREPARE_HIGHLIGHT) and self._prepare_button_is_bright():
-                if self.appear_then_click(self.I_PREPARE_HIGHLIGHT, interval=4.0):
-                    logger.info('Netherworld click prepare after maybe failed')
+        combat_throttled = False
+        try:
+            while _time.monotonic() < overall_deadline:
+                self.screenshot()
+                detect_rec = getattr(self.device, 'detect_record', None)
+                if detect_rec is not None and 'BATTLE_STATUS_S' not in detect_rec:
                     self.device.stuck_record_add('BATTLE_STATUS_S')
-                    continue
-            # 每 3 分钟续期一次防卡死计时（最多 3 次），避免阴界之门正常自动战斗被误判超时
-            if extensions_left > 0 and stuck_timer.reached():
-                extensions_left -= 1
-                stuck_timer.reset()
-                self.device.stuck_record_clear()
-                self.device.stuck_record_add('BATTLE_STATUS_S')
-        logger.warning('Hunt battle_wait reached 20min hard deadline')
-        return False
+                if self.appear(self.I_WIN):
+                    _set_screenshot_interval()
+                    combat_throttled = False
+                    logger.info('Battle win')
+                    self.ui_click_until_disappear(self.I_WIN)
+                    return True
+                # 如果出现失败 就点击，返回False
+                if self.appear(self.I_FALSE, threshold=0.8):
+                    _set_screenshot_interval()
+                    combat_throttled = False
+                    logger.info("Battle result is false")
+                    self.ui_click_until_disappear(self.I_FALSE)
+                    return False
+                if self.appear(self.I_PREPARE_HIGHLIGHT) and self._prepare_button_is_bright():
+                    if combat_throttled:
+                        _set_screenshot_interval()
+                        combat_throttled = False
+                    if self.appear_then_click(self.I_PREPARE_HIGHLIGHT, interval=4.0):
+                        logger.info('Netherworld click prepare after maybe failed')
+                        self.device.stuck_record_add('BATTLE_STATUS_S')
+                        continue
+                elif not combat_throttled:
+                    _set_screenshot_interval('combat')
+                    combat_throttled = True
+                # 每 3 分钟续期一次防卡死计时（最多 3 次），避免阴界之门正常自动战斗被误判超时
+                if extensions_left > 0 and stuck_timer.reached():
+                    extensions_left -= 1
+                    stuck_timer.reset()
+                    self.device.stuck_record_clear()
+                    self.device.stuck_record_add('BATTLE_STATUS_S')
+            logger.warning('Hunt battle_wait reached 20min hard deadline')
+            return False
+        finally:
+            _set_screenshot_interval()
 
 
 if __name__ == '__main__':

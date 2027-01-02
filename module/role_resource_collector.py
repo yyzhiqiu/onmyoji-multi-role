@@ -232,28 +232,46 @@ def _read_top_bar_popup(
     return fallback_val
 
 
+def _to_vision_bgr(img: Any) -> Any:
+    """Convert an RGB device screenshot into a BGR frame for ``role_vision.kind`` safely."""
+    if img is None:
+        return None
+    try:
+        bgr = prepare_bgr_crop(img, roi=None, color="rgb")
+        if bgr is not None:
+            return bgr
+    except Exception:
+        pass
+    return img
+
+
 def _exit_bag_to_yard(config: Any, device: Any) -> bool:
-    from module.role_vision import frame as vision_frame, kind as vision_kind
+    from module.role_vision import kind as vision_kind
     from tasks.GameUi.game_ui import GameUi
     from tasks.GameUi.page import page_main
 
-    # Dismiss any active currency tooltip first, then tap top-left back button
+    # Dismiss any active currency tooltip first, then tap top-left back button.
+    # Reuse a single device.screenshot() frame per retry iteration and NEVER return True on error.
     for _ in range(3):
-        _tap(device, _FALLBACK_BACK_BTN[0], _FALLBACK_BACK_BTN[1], "退出纳物库")
+        try:
+            _tap(device, _FALLBACK_BACK_BTN[0], _FALLBACK_BACK_BTN[1], "退出纳物库")
+        except Exception as exc:
+            logger.warning(f"资源盘点 | 点击退出纳物库异常: {exc}")
+            continue
         time.sleep(0.75)
         try:
-            if vision_kind(vision_frame()) == "yard":
+            img = device.screenshot()
+        except Exception as exc:
+            logger.warning(f"资源盘点 | 退出纳物库截屏异常: {exc}")
+            continue
+        if img is None:
+            continue
+        try:
+            if vision_kind(_to_vision_bgr(img)) == "yard":
                 return True
-        except Exception:
-            pass
-        img = device.screenshot()
-        in_bag, _ = _is_bag_frame(img)
-        if not in_bag:
-            try:
-                if vision_kind(vision_frame()) == "yard":
-                    return True
-            except Exception:
-                return True
+        except Exception as exc:
+            logger.warning(f"资源盘点 | 校验庭院画面异常: {exc}")
+            continue
     try:
         device.stuck_record_clear()
         device.click_record_clear()
@@ -264,11 +282,14 @@ def _exit_bag_to_yard(config: Any, device: Any) -> bool:
         return False
 
 
-def capture_resources_in_bag(config: Any, device: Any, *, pid: str = "") -> dict[str, int | None] | None:
+def capture_resources_in_bag(config: Any, device: Any, *, pid: str = "") -> dict[str, Any] | None:
     """Open 纳物库 from courtyard, read 蓝票/金币/体力/勾玉, and return to courtyard."""
     if not _open_bag_from_yard(device, pid=pid):
         return None
 
+    result: dict[str, Any] | None = None
+    capture_exc: Exception | None = None
+    exited_to_yard = False
     try:
         img = device.screenshot()
         fw, fh = _frame_dims(img)
@@ -303,14 +324,30 @@ def capture_resources_in_bag(config: Any, device: Any, *, pid: str = "") -> dict
         else:
             jade = jade_fallback
 
-        return {
+        result = {
             "jade": jade,
             "ap": ap,
             "blue_tickets": blue_tickets,
             "gold": gold,
         }
+    except Exception as exc:
+        capture_exc = exc
     finally:
-        _exit_bag_to_yard(config, device)
+        exited_to_yard = _exit_bag_to_yard(config, device)
+
+    if capture_exc is not None:
+        logger.warning(f"资源盘点 | 纳物库读取异常: {capture_exc}")
+        return {
+            "jade": None,
+            "ap": None,
+            "blue_tickets": None,
+            "gold": None,
+            "exited_to_yard": exited_to_yard,
+        }
+
+    assert result is not None
+    result["exited_to_yard"] = exited_to_yard
+    return result
 
 
 def maybe_capture_daily_resources(
@@ -323,6 +360,8 @@ def maybe_capture_daily_resources(
     """Piggyback daily resource snapshot once per role per day right after a task ends in yard.
 
     Never raises: any error is caught and logged so normal scheduling is never impacted.
+    Reports ``exited_to_yard: bool`` whenever the bag was entered so callers can mark the
+    emulator dirty if returning to yard failed.
     """
     if not pid or device is None:
         return None
@@ -335,17 +374,26 @@ def maybe_capture_daily_resources(
             role_label = f"{row.get('zone', '')} · {row.get('manual_name') or row.get('name') or pid[:6]}".strip(" ·")
         logger.info(f"资源盘点 | {role_label or pid[:6]} | 今日首次任务收尾，顺路进纳物库记录资源 (第 {attempt} 次尝试)")
         captured = capture_resources_in_bag(config, device, pid=pid)
-        if not captured or all(captured.get(k) is None for k in ("jade", "ap", "blue_tickets", "gold")):
+        if not captured:
             logger.warning(f"资源盘点 | {role_label or pid[:6]} | 本次未识别到有效资源数值")
             return None
-        saved = save_resource_snapshot(
-            pid,
-            jade=captured.get("jade"),
-            ap=captured.get("ap"),
-            blue_tickets=captured.get("blue_tickets"),
-            gold=captured.get("gold"),
-            source="bag",
+        exited_to_yard = bool(captured.get("exited_to_yard", True))
+        if all(captured.get(k) is None for k in ("jade", "ap", "blue_tickets", "gold")):
+            logger.warning(f"资源盘点 | {role_label or pid[:6]} | 本次未识别到有效资源数值")
+            if not exited_to_yard:
+                return {"saved": False, "exited_to_yard": False}
+            return None
+        saved = dict(
+            save_resource_snapshot(
+                pid,
+                jade=captured.get("jade"),
+                ap=captured.get("ap"),
+                blue_tickets=captured.get("blue_tickets"),
+                gold=captured.get("gold"),
+                source="bag",
+            )
         )
+        saved["exited_to_yard"] = exited_to_yard
         logger.info(
             f"资源盘点 | {role_label or pid[:6]} | 已保存快照: "
             f"勾玉={saved['jade']} 体力={saved['ap']} 蓝票={saved['blue_tickets']} 金币={saved['gold']}"

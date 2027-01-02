@@ -307,6 +307,73 @@ def popup(im, bgr=False, force=False):
     return last_decision
 
 
+def _resolve_displaced_identity(db, account: str, target_row, *, verified_yard_raw: str = '') -> tuple[str, str]:
+    """Resolve the displaced role's (pid, role_label) belonging to ``account`` instead of blaming an incoming target."""
+    if isinstance(target_row, dict) and target_row.get('account') == account:
+        t_pid = str(target_row.get('id') or '')
+        t_zone = str(target_row.get('zone') or '').strip()
+        t_name = str(target_row.get('manual_name') or target_row.get('name') or '').strip()
+        return t_pid, f'{t_zone} · {t_name}'.strip(' ·')
+
+    preferred_pid = ''
+    if verified_yard_raw:
+        try:
+            import json as _json
+            marker = _json.loads(verified_yard_raw)
+            if isinstance(marker, dict) and marker.get('account') == account and marker.get('pid'):
+                preferred_pid = str(marker['pid']).strip()
+        except Exception:
+            pass
+
+    for sql, params in (
+        (
+            """SELECT w.id, w.zone, COALESCE(p.manual_name, r.name, '') AS display_name
+               FROM workspace w
+               LEFT JOIN role r ON r.a=w.account AND r.zone=w.zone
+               LEFT JOIN role_preferences p ON p.a=w.account AND p.zone=w.zone
+               WHERE w.account=?
+               ORDER BY (w.id=?) DESC, (COALESCE(p.archived_at,0)=0) DESC, w.enabled DESC, w.rowid ASC
+               LIMIT 1""",
+            (account, preferred_pid),
+        ),
+        (
+            """SELECT w.id, w.zone, COALESCE(r.name, '') AS display_name
+               FROM workspace w
+               LEFT JOIN role r ON r.a=w.account AND r.zone=w.zone
+               WHERE w.account=?
+               ORDER BY (w.id=?) DESC, w.rowid ASC
+               LIMIT 1""",
+            (account, preferred_pid),
+        ),
+        (
+            """SELECT id, zone, '' AS display_name
+               FROM workspace
+               WHERE account=?
+               ORDER BY (id=?) DESC, rowid ASC
+               LIMIT 1""",
+            (account, preferred_pid),
+        ),
+    ):
+        try:
+            hit = db.execute(sql, params).fetchone()
+            if hit:
+                pid = str(hit[0] or '')
+                zone = str(hit[1] or '').strip()
+                name = str(hit[2] or '').strip() or pid[:6]
+                return pid, f'{zone} · {name}'.strip(' ·')
+        except Exception:
+            continue
+
+    try:
+        arow = db.execute("SELECT label FROM acct WHERE id=?", (account,)).fetchone()
+        if arow and arow[0]:
+            return '', str(arow[0]).strip()
+    except Exception:
+        pass
+
+    return '', f'账号 {str(account)[:8]}'
+
+
 def observe(im, bgr=False):
     if not target:
         return
@@ -316,6 +383,8 @@ def observe(im, bgr=False):
     if not result:
         return
     now_ts = time.time()
+    alert_pid = ''
+    alert_label = ''
     with database() as db:
         ensure_displacement_table(db)
         owner = db.execute("SELECT v FROM meta WHERE k='emulator_login_account'").fetchone()
@@ -329,17 +398,21 @@ def observe(im, bgr=False):
             db.execute('INSERT OR REPLACE INTO displaced_account VALUES(?,?,1)', (account, until))
         else:
             until = float(row['until'])
+        if newly_displaced:
+            yard_row = db.execute("SELECT v FROM meta WHERE k='verified_yard_role'").fetchone()
+            yard_raw = str(yard_row[0] or '') if yard_row else ''
+            alert_pid, alert_label = _resolve_displaced_identity(
+                db, account, target, verified_yard_raw=yard_raw
+            )
         db.execute("INSERT OR REPLACE INTO meta(k,v) VALUES('verified_yard_role','')")
     until_str = from_timestamp_shanghai(until).strftime('%H:%M:%S')
     if newly_displaced:
         try:
             from module import role_notify
-            t_zone = target.get('zone', '') if isinstance(target, dict) else ''
-            t_name = (target.get('manual_name') or target.get('name') or '') if isinstance(target, dict) else ''
             role_notify.send_alert(
                 'displaced',
-                pid=(target.get('id', '') if isinstance(target, dict) else ''),
-                role_label=f'{t_zone} · {t_name}'.strip(' ·'),
+                pid=alert_pid,
+                role_label=alert_label,
                 detail=f'游戏提示其他设备登录，同账号角色冷却至 {until_str}',
                 sync=True,
             )

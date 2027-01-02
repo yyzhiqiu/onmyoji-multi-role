@@ -7,6 +7,7 @@ import { configureCtrlCard, initCtrlCard, renderCtrlCard, renderHeartbeat } from
 import {
   initOverviewChrome,
   refreshDailyYieldCard,
+  refreshSystemHealth,
   renderDailyYieldCard,
   renderProgressPanel,
 } from "./features/overview-widgets.js";
@@ -18,19 +19,6 @@ import {
 } from "./features/resource-trends.js";
 import { initPreview, openPreviewAndScroll, setPreviewOpen } from "./features/preview.js";
 import { renderQueue } from "./features/queue-pane.js";
-import {
-  closeRoleView,
-  closeRvMoreMenu,
-  closeRvRoleMenu,
-  configureRoleCatalog,
-  initRoleCatalog,
-  openRoleView,
-  renderRvCatalog,
-  renderRvHeader,
-  renderRvHero,
-  stopRvPolling,
-  tickRvCountdowns,
-} from "./features/role-catalog.js";
 import {
   archiveRole,
   configureRolesPane,
@@ -51,14 +39,6 @@ import {
   syncPaneHeight,
   syncTabInk,
 } from "./features/tabs-gestures.js";
-import {
-  closeTaskDetail,
-  confirmLeaveDirtyTask,
-  configureTaskEditor,
-  initTaskEditor,
-  openTaskDetail,
-  renderRvTask,
-} from "./features/task-editor.js";
 import { hydrateCache, loadDigestOpen, saveDigestOpen } from "./services/cache.js";
 import {
   initVisibilityLifecycle,
@@ -70,36 +50,6 @@ import {
   stopBoardPolling,
 } from "./services/poller.js";
 import {
-  closeCheckSheet,
-  configureCheckSheet,
-  initCheckSheet,
-  openCheckSheet,
-  openShotFull,
-  openShotGallery,
-} from "./sheets/check-sheet.js";
-import { initCopySheet, openCopySheet } from "./sheets/copy-sheet.js";
-import { initDokanSheet, openDokanSheet } from "./sheets/dokan-sheet.js";
-import { initLogSheet, openLogSheet } from "./sheets/log-sheet.js";
-import {
-  configureMatrixSheet,
-  initMatrixSheet,
-  openMatrixSheet,
-  refreshMatrixSheetIfOpen,
-} from "./sheets/matrix-sheet.js";
-import { initNotifySheet, openNotifySheet } from "./sheets/notify-sheet.js";
-import {
-  clearManualAuth,
-  configureReauthSheet,
-  initReauthSheet,
-  openReauthSheet,
-} from "./sheets/reauth-sheet.js";
-import {
-  configureQuietSheet,
-  initQuietSheet,
-  openQuietSheet,
-} from "./sheets/quiet-sheet.js";
-import { initRenameModal, openRenameModal } from "./sheets/rename-modal.js";
-import {
   api,
   data,
   homeUrl,
@@ -109,6 +59,7 @@ import {
   runtime,
   rvState,
   rvTr,
+  setPaneActive,
   state,
 } from "./state/store.js";
 import { $, showAuthExpiredBanner, showErr } from "./ui/dom.js";
@@ -117,9 +68,292 @@ import { moonSvg, sunSvg } from "./ui/icons.js";
 import { closeAllOverlays, closeTopOverlay, hasOpenSheet, initOverlaySystem } from "./ui/overlay.js";
 import { toast } from "./ui/toast.js";
 
+const loaded = Object.create(null);
+const pendingLoads = Object.create(null);
+
+function makeLazyLoader(key, importer, setup) {
+  return function loadModule() {
+    if (loaded[key]) return Promise.resolve(loaded[key]);
+    if (!pendingLoads[key]) {
+      pendingLoads[key] = importer()
+        .then((mod) => {
+          if (typeof setup === "function") setup(mod);
+          loaded[key] = mod;
+          return mod;
+        })
+        .catch((err) => {
+          delete pendingLoads[key];
+          toast("模块加载失败，请检查网络后重试");
+          throw err;
+        });
+    }
+    return pendingLoads[key];
+  };
+}
+
 function syncRoleViewHeaderAndHero() {
-  renderRvHeader();
-  renderRvHero();
+  if (!loaded.roleCatalog) return;
+  loaded.roleCatalog.renderRvHeader();
+  loaded.roleCatalog.renderRvHero();
+}
+
+function closeRvMoreMenuIfLoaded(restoreFocus = false) {
+  if (loaded.roleCatalog) loaded.roleCatalog.closeRvMoreMenu(restoreFocus);
+}
+
+function closeRvRoleMenuIfLoaded(restoreFocus = false) {
+  if (loaded.roleCatalog) loaded.roleCatalog.closeRvRoleMenu(restoreFocus);
+}
+
+function stopRvPollingIfLoaded() {
+  if (loaded.roleCatalog) loaded.roleCatalog.stopRvPolling();
+}
+
+function tickRvCountdownsIfLoaded() {
+  if (loaded.roleCatalog) loaded.roleCatalog.tickRvCountdowns();
+}
+
+function refreshMatrixSheetIfLoaded() {
+  if (loaded.matrixSheet) loaded.matrixSheet.refreshMatrixSheetIfOpen();
+}
+
+const loadRoleCatalog = makeLazyLoader(
+  "roleCatalog",
+  () => import("./features/role-catalog.js"),
+  (mod) => {
+    mod.configureRoleCatalog({
+      openTaskDetail: lazyOpenTaskDetail,
+      closeTaskDetail: (opts) => (loaded.taskEditor ? loaded.taskEditor.closeTaskDetail(opts) : true),
+      renderRvTask: lazyRenderRvTask,
+      confirmLeaveDirtyTask: () =>
+        loaded.taskEditor ? loaded.taskEditor.confirmLeaveDirtyTask() : Promise.resolve(true),
+      openCheckSheet: lazyOpenCheckSheet,
+      openReauthSheet: lazyOpenReauthSheet,
+      openQuietSheet: lazyOpenQuietSheet,
+      openNotifySheet: lazyOpenNotifySheet,
+      openLogSheet: lazyOpenLogSheet,
+      toggleSchedule,
+      initPicker,
+    });
+    mod.initRoleCatalog();
+  },
+);
+
+const loadTaskEditor = makeLazyLoader(
+  "taskEditor",
+  () => import("./features/task-editor.js"),
+  (mod) => {
+    mod.configureTaskEditor({
+      openCopySheet: lazyOpenCopySheet,
+      openQuietSheet: lazyOpenQuietSheet,
+    });
+    mod.initTaskEditor();
+  },
+);
+
+const loadCheckSheet = makeLazyLoader(
+  "checkSheet",
+  () => import("./sheets/check-sheet.js"),
+  (mod) => {
+    mod.configureCheckSheet({
+      openReauth: lazyOpenReauthSheet,
+      clearManualAuth: lazyClearManualAuth,
+      openLogSheet: lazyOpenLogSheet,
+      onRoleViewSync: syncRoleViewHeaderAndHero,
+    });
+    mod.initCheckSheet();
+  },
+);
+
+const loadReauthSheet = makeLazyLoader(
+  "reauthSheet",
+  () => import("./sheets/reauth-sheet.js"),
+  (mod) => {
+    mod.configureReauthSheet({
+      onRoleViewSync: syncRoleViewHeaderAndHero,
+      onOpenPreview: openPreviewAndScroll,
+      onCloseCheckSheet: () => {
+        if (loaded.checkSheet) loaded.checkSheet.closeCheckSheet();
+      },
+    });
+    mod.initReauthSheet();
+  },
+);
+
+const loadCopySheet = makeLazyLoader(
+  "copySheet",
+  () => import("./sheets/copy-sheet.js"),
+  (mod) => {
+    mod.initCopySheet();
+  },
+);
+
+const loadQuietSheet = makeLazyLoader(
+  "quietSheet",
+  () => import("./sheets/quiet-sheet.js"),
+  (mod) => {
+    mod.configureQuietSheet({
+      closeRvRoleMenu: closeRvRoleMenuIfLoaded,
+      onQuietSaved() {
+        if (loaded.roleCatalog) loaded.roleCatalog.renderRvHero();
+        if (rvState.task) {
+          if (loaded.taskEditor) loaded.taskEditor.renderRvTask();
+        } else if (loaded.roleCatalog) {
+          loaded.roleCatalog.renderRvCatalog();
+        }
+      },
+    });
+    mod.initQuietSheet();
+  },
+);
+
+const loadNotifySheet = makeLazyLoader(
+  "notifySheet",
+  () => import("./sheets/notify-sheet.js"),
+  (mod) => {
+    mod.initNotifySheet();
+  },
+);
+
+const loadDokanSheet = makeLazyLoader(
+  "dokanSheet",
+  () => import("./sheets/dokan-sheet.js"),
+  (mod) => {
+    mod.configureDokanSheet({
+      openShotGallery: lazyOpenShotGallery,
+    });
+    mod.initDokanSheet();
+  },
+);
+
+const loadLogSheet = makeLazyLoader(
+  "logSheet",
+  () => import("./sheets/log-sheet.js"),
+  (mod) => {
+    mod.initLogSheet();
+  },
+);
+
+const loadMatrixSheet = makeLazyLoader(
+  "matrixSheet",
+  () => import("./sheets/matrix-sheet.js"),
+  (mod) => {
+    mod.configureMatrixSheet({
+      openTask(pid, task) {
+        lazyOpenRoleView(pid, { push: true, task: task || null }).catch(() => {});
+      },
+    });
+    mod.initMatrixSheet();
+  },
+);
+
+const loadRenameModal = makeLazyLoader(
+  "renameModal",
+  () => import("./sheets/rename-modal.js"),
+  (mod) => {
+    mod.initRenameModal();
+  },
+);
+
+async function lazyOpenRoleView(pid, opts = {}) {
+  const [roleMod] = await Promise.all([
+    loadRoleCatalog(),
+    opts && opts.task ? loadTaskEditor() : Promise.resolve(null),
+  ]);
+  return roleMod.openRoleView(pid, opts);
+}
+
+async function lazyOpenTaskDetail(task, opts = {}) {
+  const mod = await loadTaskEditor();
+  return mod.openTaskDetail(task, opts);
+}
+
+function lazyRenderRvTask(anim) {
+  if (loaded.taskEditor) {
+    loaded.taskEditor.renderRvTask(anim);
+    return;
+  }
+  loadTaskEditor()
+    .then((mod) => {
+      if (rvState.task) mod.renderRvTask(anim);
+    })
+    .catch(() => {});
+}
+
+async function lazyOpenCheckSheet(r, reloadOnDone = false) {
+  const mod = await loadCheckSheet();
+  return mod.openCheckSheet(r, reloadOnDone);
+}
+
+async function lazyOpenShotFull(url, title = "") {
+  const mod = await loadCheckSheet();
+  return mod.openShotFull(url, title);
+}
+
+async function lazyOpenShotGallery(shots, startIndex = 0) {
+  const mod = await loadCheckSheet();
+  return mod.openShotGallery(shots, startIndex);
+}
+
+async function lazyOpenReauthSheet(r, autoStart = false) {
+  const mod = await loadReauthSheet();
+  return mod.openReauthSheet(r, autoStart);
+}
+
+async function lazyClearManualAuth(role, fromCheckSheet = false) {
+  const mod = await loadReauthSheet();
+  return mod.clearManualAuth(role, fromCheckSheet);
+}
+
+async function lazyOpenCopySheet() {
+  const mod = await loadCopySheet();
+  return mod.openCopySheet();
+}
+
+async function lazyOpenQuietSheet(preselectTask = null, targetPid = null) {
+  const mod = await loadQuietSheet();
+  return mod.openQuietSheet(preselectTask, targetPid);
+}
+
+async function lazyOpenNotifySheet(focusPid = null) {
+  const mod = await loadNotifySheet();
+  return mod.openNotifySheet(focusPid);
+}
+
+async function lazyOpenDokanSheet(opts = {}) {
+  const mod = await loadDokanSheet();
+  return mod.openDokanSheet(opts);
+}
+
+async function lazyOpenLogSheet(pid) {
+  const mod = await loadLogSheet();
+  return mod.openLogSheet(pid);
+}
+
+async function lazyOpenMatrixSheet() {
+  const mod = await loadMatrixSheet();
+  return mod.openMatrixSheet();
+}
+
+async function lazyOpenRenameModal(pid) {
+  const mod = await loadRenameModal();
+  return mod.openRenameModal(pid);
+}
+
+function parseRoleRoute(href = location.href) {
+  const url = new URL(href);
+  const pid = url.searchParams.get("role");
+  const task = url.searchParams.get("task");
+  if (pid) return { pid, task };
+  const hash = String(url.hash || "");
+  const m = hash.match(/^#role\/([^/?#]+)(?:\/([^/?#]+))?/);
+  if (m) {
+    return {
+      pid: decodeURIComponent(m[1]),
+      task: m[2] ? decodeURIComponent(m[2]) : null,
+    };
+  }
+  return { pid: null, task: null };
 }
 
 function wireModuleCallbacks() {
@@ -128,7 +362,7 @@ function wireModuleCallbacks() {
     renderHeartbeat,
     renderRoles: () => {
       renderRoles();
-      refreshMatrixSheetIfOpen();
+      refreshMatrixSheetIfLoaded();
     },
     renderQueue,
     renderActivity,
@@ -137,71 +371,31 @@ function wireModuleCallbacks() {
       renderResourceTrends();
     },
     syncScanFromText,
-    tickRvCountdowns,
-  });
-
-  configureMatrixSheet({
-    openTask(pid, task) {
-      openRoleView(pid, { push: true, task: task || null });
-    },
+    tickRvCountdowns: tickRvCountdownsIfLoaded,
   });
 
   configureCtrlCard({
     syncTabInk,
-    openCheckSheet,
-    openReauthSheet,
+    openCheckSheet: (r, reload) => {
+      lazyOpenCheckSheet(r, reload).catch(() => {});
+    },
+    openReauthSheet: (r, autoStart) => {
+      lazyOpenReauthSheet(r, autoStart).catch(() => {});
+    },
   });
 
   configureRolesPane({
     setTab,
     syncPaneHeight,
-    openCheckSheet,
-    onRoleViewSync: syncRoleViewHeaderAndHero,
-  });
-
-  configureRoleCatalog({
-    openTaskDetail,
-    closeTaskDetail,
-    renderRvTask,
-    confirmLeaveDirtyTask,
-    openCheckSheet,
-    openReauthSheet,
-    openQuietSheet,
-    openNotifySheet,
-    openLogSheet,
-    toggleSchedule,
-    initPicker,
-  });
-
-  configureTaskEditor({
-    openCopySheet,
-    openQuietSheet,
-  });
-
-  configureCheckSheet({
-    openReauth: openReauthSheet,
-    clearManualAuth,
-    onRoleViewSync: syncRoleViewHeaderAndHero,
-  });
-
-  configureReauthSheet({
-    onRoleViewSync: syncRoleViewHeaderAndHero,
-    onOpenPreview: openPreviewAndScroll,
-    onCloseCheckSheet: closeCheckSheet,
-  });
-
-  configureQuietSheet({
-    closeRvRoleMenu,
-    onQuietSaved() {
-      renderRvHero();
-      if (rvState.task) renderRvTask();
-      else renderRvCatalog();
+    openCheckSheet: (r, reload) => {
+      lazyOpenCheckSheet(r, reload).catch(() => {});
     },
+    onRoleViewSync: syncRoleViewHeaderAndHero,
   });
 
   onAuthExpired((err) => {
     stopBoardPolling();
-    stopRvPolling();
+    stopRvPollingIfLoaded();
     stopScanUi();
     pauseClock();
     showAuthExpiredBanner(
@@ -284,21 +478,21 @@ function bindGlobalClicks() {
     const ra = e.target.closest("[data-reauth]");
     if (ra) {
       e.stopPropagation();
-      openReauthSheet(roleById(ra.getAttribute("data-reauth")), false);
+      lazyOpenReauthSheet(roleById(ra.getAttribute("data-reauth")), false).catch(() => {});
       return;
     }
 
     const qo = e.target.closest("[data-quiet-open]");
     if (qo) {
       e.stopPropagation();
-      openQuietSheet(null, qo.getAttribute("data-quiet-open"));
+      lazyOpenQuietSheet(null, qo.getAttribute("data-quiet-open")).catch(() => {});
       return;
     }
 
     const ck = e.target.closest("[data-check]");
     if (ck) {
       e.stopPropagation();
-      openCheckSheet(roleById(ck.getAttribute("data-check")), false);
+      lazyOpenCheckSheet(roleById(ck.getAttribute("data-check")), false).catch(() => {});
       return;
     }
 
@@ -322,7 +516,7 @@ function bindGlobalClicks() {
 
     const rn = e.target.closest("[data-rename]");
     if (rn) {
-      openRenameModal(rn.getAttribute("data-rename"));
+      lazyOpenRenameModal(rn.getAttribute("data-rename")).catch(() => {});
       return;
     }
 
@@ -348,7 +542,11 @@ function bindGlobalClicks() {
         const ch = card.querySelector(".role-chev");
         if (ch) ch.innerHTML = '<span class="spin-xs"></span>';
       }
-      requestAnimationFrame(() => openRoleView(pid, { push: true }));
+      requestAnimationFrame(() => {
+        lazyOpenRoleView(pid, { push: true }).catch(() => {
+          if (card) card.classList.remove("opening");
+        });
+      });
       return;
     }
 
@@ -373,18 +571,18 @@ function bindGlobalClicks() {
         list = getRoleDiagnostics(diagMap, gPid);
       }
       if (list.length) {
-        openShotGallery(
+        lazyOpenShotGallery(
           list.map((it) => ({
             url: api.diagShotUrl(gPid, it.task, it.at),
             label: rvTr(it.task, it.task),
             stamp: it.at ? mdHm(it.at) : "",
           })),
           startIdx,
-        );
+        ).catch(() => {});
         return;
       }
       const fallbackUrl = galleryTrigger.getAttribute("data-open-shot-url");
-      if (fallbackUrl) openShotFull(fallbackUrl);
+      if (fallbackUrl) lazyOpenShotFull(fallbackUrl).catch(() => {});
       return;
     }
 
@@ -392,7 +590,7 @@ function bindGlobalClicks() {
     if (shotTrigger) {
       e.stopPropagation();
       const url = shotTrigger.getAttribute("data-open-shot-url");
-      if (url) openShotFull(url);
+      if (url) lazyOpenShotFull(url).catch(() => {});
       return;
     }
 
@@ -403,6 +601,7 @@ function bindGlobalClicks() {
         state.digestTab = nextTab;
         renderProgressPanel();
         renderDigest();
+        if (state.digestOpen) refreshSystemHealth(false);
       }
       return;
     }
@@ -414,12 +613,13 @@ function bindGlobalClicks() {
       saveDigestOpen(state.digestOpen);
       renderProgressPanel();
       renderDigest();
+      if (state.digestOpen) refreshSystemHealth(false);
       return;
     }
 
     const dkOpen = e.target.closest("[data-open-dokan-report]");
     if (dkOpen) {
-      openDokanSheet();
+      lazyOpenDokanSheet().catch(() => {});
       return;
     }
 
@@ -455,7 +655,7 @@ function bindGlobalClicks() {
     const qLog = e.target.closest("[data-q-log]");
     if (qLog) {
       e.stopPropagation();
-      openLogSheet(qLog.getAttribute("data-q-log"));
+      lazyOpenLogSheet(qLog.getAttribute("data-q-log")).catch(() => {});
       return;
     }
 
@@ -463,7 +663,7 @@ function bindGlobalClicks() {
     if (qOpen) {
       const qPid = qOpen.getAttribute("data-q-open-pid");
       const qTask = qOpen.getAttribute("data-q-open-task") || null;
-      if (qPid) openRoleView(qPid, { push: true, task: qTask });
+      if (qPid) lazyOpenRoleView(qPid, { push: true, task: qTask }).catch(() => {});
       return;
     }
 
@@ -500,9 +700,9 @@ function bindGlobalClicks() {
       if (ev) {
         const rr = roleById(ev.pid);
         if ((ev.level === "异常" || ev.level === "提醒") && hasNotice(rr)) {
-          openCheckSheet(rr, false);
+          lazyOpenCheckSheet(rr, false).catch(() => {});
         } else {
-          openLogSheet(ev.pid);
+          lazyOpenLogSheet(ev.pid).catch(() => {});
         }
       }
       return;
@@ -524,9 +724,9 @@ function bindGlobalClicks() {
     }
 
     if (!e.target.closest("#actTools")) closeFilterMenu();
-    if (!e.target.closest("#rvRoleMenuBtn,#rvRoleMenu")) closeRvRoleMenu();
+    if (!e.target.closest("#rvRoleMenuBtn,#rvRoleMenu")) closeRvRoleMenuIfLoaded();
     if (!e.target.closest("#toolsMenuWrap")) closeToolsMenu();
-    if (!e.target.closest("#rvMoreWrap")) closeRvMoreMenu();
+    if (!e.target.closest("#rvMoreWrap")) closeRvMoreMenuIfLoaded();
   });
 }
 
@@ -555,11 +755,11 @@ function closeOpenMenu(restoreFocus = false) {
     return true;
   }
   if ($("rvMoreMenu") && $("rvMoreMenu").classList.contains("show")) {
-    closeRvMoreMenu(restoreFocus);
+    closeRvMoreMenuIfLoaded(restoreFocus);
     return true;
   }
   if ($("rvRoleMenu") && $("rvRoleMenu").classList.contains("show")) {
-    closeRvRoleMenu(restoreFocus);
+    closeRvRoleMenuIfLoaded(restoreFocus);
     return true;
   }
   if ($("filterMenu") && $("filterMenu").classList.contains("show")) {
@@ -594,13 +794,13 @@ function handleWorkbenchBack(trigger = "back") {
         $("rvSearch").value = "";
         $("rvSearch").blur();
       }
-      renderRvCatalog();
+      if (loaded.roleCatalog) loaded.roleCatalog.renderRvCatalog();
       return true;
     case "close_task":
-      closeTaskDetail();
+      if (loaded.taskEditor) loaded.taskEditor.closeTaskDetail();
       return true;
     case "close_role":
-      closeRoleView();
+      if (loaded.roleCatalog) loaded.roleCatalog.closeRoleView();
       return true;
     case "exit_managing":
       setManaging(false);
@@ -675,7 +875,7 @@ function bindGlobalKeyboardAndToolbar() {
   if (btnDokanReport) {
     btnDokanReport.addEventListener("click", () => {
       closeToolsMenu();
-      openDokanSheet();
+      lazyOpenDokanSheet().catch(() => {});
     });
   }
 
@@ -683,7 +883,7 @@ function bindGlobalKeyboardAndToolbar() {
   if (btnNotify) {
     btnNotify.addEventListener("click", () => {
       closeToolsMenu();
-      openNotifySheet();
+      lazyOpenNotifySheet().catch(() => {});
     });
   }
 
@@ -691,7 +891,7 @@ function bindGlobalKeyboardAndToolbar() {
   if (btnMatrix) {
     btnMatrix.addEventListener("click", () => {
       closeToolsMenu();
-      openMatrixSheet();
+      lazyOpenMatrixSheet().catch(() => {});
     });
   }
 
@@ -709,11 +909,13 @@ function bindGlobalKeyboardAndToolbar() {
       btnRefresh.disabled = true;
       btnRefresh.classList.add("spinning");
       try {
-        await Promise.all([
+        const jobs = [
           refreshAll(false),
           refreshDailyYieldCard(true),
           refreshResourceTrends(true),
-        ]);
+        ];
+        if (state.digestOpen) jobs.push(refreshSystemHealth(true));
+        await Promise.all(jobs);
         if (data.boardErrText) {
           toast("部分状态同步失败，请稍后重试");
         } else {
@@ -765,25 +967,33 @@ function bindGlobalKeyboardAndToolbar() {
     });
   }
 
+  window.addEventListener("message", (ev) => {
+    if (ev.origin !== location.origin) return;
+    if (!ev.data || ev.data.type !== "ops-pane-visibility") return;
+    const active = Boolean(ev.data.active);
+    if (!active && state.previewOpen) {
+      setPreviewOpen(false, { immediate: true });
+    }
+    setPaneActive(active);
+  });
+
   window.addEventListener("popstate", (ev) => {
     rvState.historyDepth =
       ev && ev.state && typeof ev.state.depth === "number" ? Math.max(0, ev.state.depth) : 0;
     // Bug #7 fix: close ALL overlays including quietSheet & shotFull on popstate!
     closeAllOverlays();
     closeToolsMenu();
-    closeRvMoreMenu();
-    closeRvRoleMenu();
+    closeRvMoreMenuIfLoaded();
+    closeRvRoleMenuIfLoaded();
     closeFilterMenu();
-    const sp = new URL(location.href).searchParams;
-    const pid = sp.get("role");
-    const task = sp.get("task");
+    const { pid, task } = parseRoleRoute(location.href);
     if (!pid) {
-      closeRoleView({ skipPush: true, force: true });
+      if (loaded.roleCatalog) loaded.roleCatalog.closeRoleView({ skipPush: true, force: true });
     } else if (rvState.pid === pid && rvState.summary) {
-      if (task) openTaskDetail(task, { skipPush: true });
-      else closeTaskDetail({ skipPush: true, force: true });
+      if (task) lazyOpenTaskDetail(task, { skipPush: true }).catch(() => {});
+      else if (loaded.taskEditor) loaded.taskEditor.closeTaskDetail({ skipPush: true, force: true });
     } else {
-      openRoleView(pid, { push: false, task });
+      lazyOpenRoleView(pid, { push: false, task }).catch(() => {});
     }
   });
 }
@@ -802,6 +1012,9 @@ async function initPicker() {
     syncTabInk();
     syncPaneHeight(false);
   });
+  if (state.digestOpen) {
+    refreshSystemHealth(false);
+  }
   await Promise.all([loadCatalog(false), loadBoard()]);
 }
 
@@ -812,22 +1025,11 @@ async function boot() {
   initPreview();
   initScan();
   initCtrlCard();
-  initOverviewChrome({ setTab, renderRoles, saveDigestOpen });
+  initOverviewChrome({ setTab, renderRoles, renderDigest, saveDigestOpen });
   initRolesPane();
   initActivityPane();
   initTabsAndGestures();
-  initRoleCatalog();
-  initTaskEditor();
-  initCheckSheet();
-  initReauthSheet();
-  initCopySheet();
-  initQuietSheet();
-  initNotifySheet();
-  initDokanSheet();
   initResourceTrends();
-  initLogSheet();
-  initMatrixSheet();
-  initRenameModal();
   bindGlobalClicks();
   bindGlobalKeyboardAndToolbar();
   initVisibilityLifecycle();
@@ -835,19 +1037,16 @@ async function boot() {
   const authLink = $("authBannerLink");
   if (authLink) authLink.href = loginUrl;
 
-  const sp = new URL(location.href).searchParams;
-  const roleParam = sp.get("role");
-  const taskParam = sp.get("task");
+  const { pid: roleParam, task: taskParam } = parseRoleRoute(location.href);
   if (!roleParam) {
     await initPicker();
     return;
   }
-  await openRoleView(roleParam, { push: false, task: taskParam });
+  await lazyOpenRoleView(roleParam, { push: false, task: taskParam });
 }
 
 boot().catch((e) => {
-  const sp = new URL(location.href).searchParams;
-  const roleParam = sp.get("role");
+  const { pid: roleParam } = parseRoleRoute(location.href);
   if ($("picker").hidden && !roleParam) $("picker").hidden = false;
   if (e && e.isAuthExpired) return;
   showErr((e && e.message) || "加载失败，请刷新重试");

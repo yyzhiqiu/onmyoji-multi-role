@@ -31,6 +31,7 @@ import { toast } from "../ui/toast.js";
 import { renderCtrlCard, renderStats } from "./ctrl-card.js";
 import {
   buildRolePlanHtml,
+  buildSystemHealthStripHtml,
   renderProgressPanel,
   renderSideFeed,
 } from "./overview-widgets.js";
@@ -173,6 +174,7 @@ export function renderDigest() {
           )
           .join("") +
         warnStripHtml) +
+    buildSystemHealthStripHtml() +
     "</div>";
 
   setHtml("digest", digestBox, dgHtml);

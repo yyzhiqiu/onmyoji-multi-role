@@ -1,3 +1,4 @@
+import { computeBackoffMs } from "../core/api-client.js";
 import { planHistoryStep } from "../core/back-nav.js";
 import {
   cssEscape,
@@ -23,6 +24,8 @@ import {
   api,
   data,
   isInPortal,
+  isPageActive,
+  onPageActivityChange,
   pendingSwitches,
   roleById,
   rvFieldCache,
@@ -34,6 +37,7 @@ import {
 import { $, $all, showErr } from "../ui/dom.js";
 import { confirmDialog } from "../ui/confirm-modal.js";
 import { chevDownSvg, chevRightSvg, chevUpSvg } from "../ui/icons.js";
+import { isOverlayOpen } from "../ui/overlay.js";
 import { toast } from "../ui/toast.js";
 import { syncPaneHeight, syncTabInk } from "./tabs-gestures.js";
 
@@ -44,6 +48,11 @@ let heroReauthHandler = null;
 let rvPollTimer = null;
 let rvPollController = null;
 let rvLastSummarySig = "";
+let rvConsecutiveFailures = 0;
+let rvPollErrText = "";
+
+const RV_POLL_BASE_MS = 8000;
+const RV_POLL_MAX_MS = 32000;
 
 export function stopRvPolling() {
   clearTimeout(rvPollTimer);
@@ -54,11 +63,11 @@ export function stopRvPolling() {
   }
 }
 
-function scheduleRvPolling(delayMs = 8000) {
+function scheduleRvPolling(delayMs = RV_POLL_BASE_MS) {
   clearTimeout(rvPollTimer);
   rvPollTimer = null;
   const rvEl = $("roleview");
-  if (document.hidden || state.authExpired || !rvState.pid || (rvEl && rvEl.hidden)) {
+  if (!isPageActive() || state.authExpired || !rvState.pid || (rvEl && rvEl.hidden)) {
     return;
   }
   rvPollTimer = setTimeout(pollRoleViewLive, delayMs);
@@ -68,11 +77,11 @@ async function pollRoleViewLive() {
   clearTimeout(rvPollTimer);
   rvPollTimer = null;
   const rvEl = $("roleview");
-  if (document.hidden || state.authExpired || !rvState.pid || (rvEl && rvEl.hidden)) {
+  if (!isPageActive() || state.authExpired || !rvState.pid || (rvEl && rvEl.hidden)) {
     return;
   }
   if (rvState.loadingCatalog) {
-    scheduleRvPolling(8000);
+    scheduleRvPolling(RV_POLL_BASE_MS);
     return;
   }
   const pid = rvState.pid;
@@ -90,6 +99,8 @@ async function pollRoleViewLive() {
     if (rvPollController !== ac || ac.signal.aborted || rvState.pid !== pid || rvState.openSeq !== seq) {
       return;
     }
+    rvConsecutiveFailures = 0;
+    rvPollErrText = "";
     rvState.role = info;
     rvState.summary = summary;
     rvState.summaryPid = pid;
@@ -102,7 +113,7 @@ async function pollRoleViewLive() {
       }
     }
 
-    if (info && info.running) {
+    if (info && info.running && !isOverlayOpen("logSheet")) {
       try {
         const txt = await api.fetchText(
           `/rp/${encodeURIComponent(pid)}/oas1/recent-log`,
@@ -135,7 +146,7 @@ async function pollRoleViewLive() {
       } catch (_) {
         // Non-critical live step refresh
       }
-    } else if (data.liveStep && data.liveStep.pid === pid) {
+    } else if ((!info || !info.running) && data.liveStep && data.liveStep.pid === pid) {
       data.liveStep = null;
     }
 
@@ -154,13 +165,23 @@ async function pollRoleViewLive() {
       stopRvPolling();
       return;
     }
+    if (rvPollController === ac && isPageActive() && rvState.pid === pid && rvState.openSeq === seq) {
+      rvConsecutiveFailures += 1;
+      const nextMs = computeBackoffMs(rvConsecutiveFailures, RV_POLL_BASE_MS, RV_POLL_MAX_MS);
+      rvPollErrText = `同步连接中断，${Math.round(nextMs / 1000)}s 后重试`;
+      renderRvHero();
+    }
   } finally {
     clearTimeout(deadline);
     if (rvPollController === ac) {
       rvPollController = null;
       const curRvEl = $("roleview");
-      if (!document.hidden && !state.authExpired && rvState.pid === pid && curRvEl && !curRvEl.hidden) {
-        scheduleRvPolling(8000);
+      if (isPageActive() && !state.authExpired && rvState.pid === pid && curRvEl && !curRvEl.hidden) {
+        const delay =
+          rvConsecutiveFailures > 0
+            ? computeBackoffMs(rvConsecutiveFailures, RV_POLL_BASE_MS, RV_POLL_MAX_MS)
+            : RV_POLL_BASE_MS;
+        scheduleRvPolling(delay);
       }
     }
   }
@@ -421,6 +442,13 @@ export function renderRvHero() {
   } else {
     stEl.className = "rv-hero-st";
     stTxt.textContent = "读取中…";
+  }
+
+  const offlineHint = $("rvOfflineHint");
+  const offlineText = $("rvOfflineText");
+  if (offlineHint) {
+    offlineHint.hidden = !rvPollErrText;
+    if (offlineText) offlineText.textContent = rvPollErrText;
   }
 
   if (!rvState.summary || rvState.loadingCatalog) {
@@ -685,6 +713,8 @@ export async function openRoleView(pid, opts = {}) {
   closeRvRoleMenu();
   stopBoardPolling();
   stopRvPolling();
+  rvConsecutiveFailures = 0;
+  rvPollErrText = "";
   $("picker").hidden = true;
   $("roleview").hidden = false;
   showErr("");
@@ -739,6 +769,8 @@ export async function openRoleView(pid, opts = {}) {
       loadI18n(pid),
     ]);
     if (seq !== rvState.openSeq || rvState.pid !== pid) return false;
+    rvConsecutiveFailures = 0;
+    rvPollErrText = "";
     rvState.role = info;
     rvState.summary = summary;
     rvState.summaryPid = pid;
@@ -757,19 +789,23 @@ export async function openRoleView(pid, opts = {}) {
         requestAnimationFrame(() => window.scrollTo(0, savedScrollY));
       }
     }
-    scheduleRvPolling(8000);
+    scheduleRvPolling(RV_POLL_BASE_MS);
     return true;
   } catch (e) {
     if (seq !== rvState.openSeq) return false;
     rvState.loadingCatalog = false;
     rvState.loadingTask = false;
     if (!e || !e.isAuthExpired) {
+      rvConsecutiveFailures += 1;
+      const nextMs = computeBackoffMs(rvConsecutiveFailures, RV_POLL_BASE_MS, RV_POLL_MAX_MS);
+      rvPollErrText = `同步连接中断，${Math.round(nextMs / 1000)}s 后重试`;
+      renderRvHero();
       toast("加载失败：" + ((e && e.message) || "请稍后重试"));
     }
     if (!rvState.summary) {
       $("rvList").innerHTML = `<div class="card rv-empty">${esc((e && e.message) || "加载失败，请点击刷新重试")}</div>`;
     }
-    scheduleRvPolling(8000);
+    scheduleRvPolling(computeBackoffMs(rvConsecutiveFailures, RV_POLL_BASE_MS, RV_POLL_MAX_MS));
     return false;
   }
 }
@@ -777,6 +813,8 @@ export async function openRoleView(pid, opts = {}) {
 export async function closeRoleView(opts = {}) {
   if (!opts.force && rvState.task && !(await callbacks.confirmLeaveDirtyTask())) return false;
   stopRvPolling();
+  rvConsecutiveFailures = 0;
+  rvPollErrText = "";
   if (!opts.skipPush) {
     const step = planHistoryStep({
       inPortal: isInPortal(),
@@ -925,14 +963,29 @@ export function initRoleCatalog() {
     }
   });
 
-  document.addEventListener("visibilitychange", () => {
+  onPageActivityChange((active) => {
     const rvEl = $("roleview");
-    if (document.hidden) {
+    if (!active) {
       stopRvPolling();
     } else if (!state.authExpired && rvState.pid && rvEl && !rvEl.hidden) {
       pollRoleViewLive();
     }
   });
+
+  const offlineRetry = $("rvOfflineRetry");
+  if (offlineRetry) {
+    offlineRetry.addEventListener("click", () => {
+      if (!rvState.pid) return;
+      rvConsecutiveFailures = 0;
+      rvPollErrText = "";
+      renderRvHero();
+      if (!rvState.summary) {
+        openRoleView(rvState.pid, { push: false, preserveScroll: true });
+      } else {
+        pollRoleViewLive();
+      }
+    });
+  }
 
   $("rvRoleSwitch").addEventListener("click", () => {
     if (rvState.pid) callbacks.toggleSchedule(rvState.pid);

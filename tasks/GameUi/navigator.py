@@ -44,9 +44,8 @@ class GameUi(BaseTask, GameUiAssets):
 
     REPEATED_TRANSITION_FAILURE_THRESHOLD = 3
 
-    # 全局未知页关闭动作，所有任务共享。
+    # 全局未知页关闭动作，所有任务共享（先跑轻量模板关闭器，最后才执行整帧 OCR 扩展包弹窗检测）。
     DEFAULT_UNKNOWN_CLOSERS = [
-        _close_optional_expansion_modal,
         GlobalGameAssets.I_UI_BACK_RED,
         GlobalGameAssets.I_CHAT_CLOSE_BUTTON,
         ActivityShikigamiAssets.I_SKIP_BUTTON,
@@ -58,6 +57,7 @@ class GameUi(BaseTask, GameUiAssets):
         SixRealmsAssets.I_EXIT_SIXREALMS,
         GlobalGameAssets.I_UI_BACK_BLUE,
         GlobalGameAssets.I_UI_BACK_CIRCLE,
+        _close_optional_expansion_modal,
     ]
 
     def __init__(self, config, device):
@@ -793,7 +793,8 @@ class GameUi(BaseTask, GameUiAssets):
                 continue
             if action_name in oscillating_pair:
                 continue
-            if self._execute_action(action, interval=1.5, skip_first_screenshot=False):
+            # 复用顶部已捕获的帧逐一检查所有关闭器，避免未命中时连续触发十余次冗余 ADB 截图
+            if self._execute_action(action, interval=1.5, skip_first_screenshot=True):
                 self._record_unknown_close_event(f"{action_name}")
                 checks_done = getattr(self, "_unknown_checks_done", None)
                 if isinstance(checks_done, set):

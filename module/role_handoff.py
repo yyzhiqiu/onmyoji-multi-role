@@ -1,4 +1,5 @@
 """在新角色接单前恢复模拟器界面。这个阶段不执行任何角色业务。"""
+import inspect
 import json
 import re
 import subprocess
@@ -141,58 +142,134 @@ def _initial_page_with_frame():
     return initial_page(), None
 
 
-def _abort_if_resource_updating(im=None):
-    from module.login_notices import is_resource_updating
+def _is_unpatched_notice_fn(fn, expected_name: str) -> bool:
+    return (
+        inspect.isfunction(fn)
+        and getattr(fn, '__name__', None) == expected_name
+        and getattr(fn, '__module__', None) == 'module.login_notices'
+    )
+
+
+def _scan_other_page_ocr_words(im):
+    """Run a single full-frame OCR pass on a 1280x720 frame so multiple checks reuse tokens."""
+    if im is None:
+        return None
+    shape = getattr(im, 'shape', None)
+    if shape is None or len(shape) < 2 or tuple(shape[:2]) != (720, 1280):
+        return None
+    try:
+        from module.ocr.models import get_ocr_model
+        model = get_ocr_model()
+        if model is None:
+            return None
+        try:
+            import numpy as np
+            arr = np.ascontiguousarray(im)
+        except Exception:
+            arr = im
+        words = model.detect_and_ocr(arr) or ()
+        return [w for w in words if getattr(w, 'score', 0) >= 0.72]
+    except Exception:
+        return None
+
+
+def _words_indicate_resource_updating(kept, notices_mod) -> bool:
+    box_bounds_fn = getattr(notices_mod, 'box_bounds', None)
+    markers = getattr(notices_mod, '_UPDATING_MARKERS', ())
+    lower_texts = []
+    for w in kept:
+        if callable(box_bounds_fn):
+            bounds = box_bounds_fn(getattr(w, 'box', None))
+            if bounds is not None and bounds[3] < 480:
+                continue
+        lower_texts.append(getattr(w, 'ocr_text', '').replace(' ', ''))
+    text = ''.join(lower_texts)
+    return any(marker in text for marker in markers)
+
+
+def _words_client_restart_prompt(kept, notices_mod):
+    text = ''.join(getattr(w, 'ocr_text', '').replace(' ', '') for w in kept)
+    if any(k in text for k in ('应用商店', '安装包', '重新安装')):
+        return None
+    if not ('客户端需要更新' in text and any(k in text for k in ('重启', '更新', '下载'))):
+        return None
+    button_center_fn = getattr(notices_mod, '_button_center', None)
+    if not callable(button_center_fn):
+        return None
+    point = button_center_fn(kept, ('确定', '确认'))
+    if point is None:
+        return None
+    return '客户端需要重启更新（点确定）', point
+
+
+def _abort_if_resource_updating(im=None, *, ocr_words=None):
+    import module.login_notices as notices_mod
+    if ocr_words is not None:
+        if _words_indicate_resource_updating(ocr_words, notices_mod):
+            raise HandoffUnavailable('模拟器交接等待：游戏正在更新资源，当前任务尚未开始')
+        return
     if im is None:
         from module.role_vision import frame
         im = frame()
-    if is_resource_updating(im):
+    if notices_mod.is_resource_updating(im):
         raise HandoffUnavailable('模拟器交接等待：游戏正在更新资源，当前任务尚未开始')
 
 
-def _handle_client_restart_update(pid, command, device, im=None) -> bool:
-    from module.login_notices import client_restart_update_prompt, is_resource_updating
+def _handle_client_restart_update(pid, command, device, im=None, *, ocr_words=None):
+    import module.login_notices as notices_mod
     from module.role_vision import frame, tap
 
-    if im is None:
-        im = frame()
-    prompt = client_restart_update_prompt(im)
+    if ocr_words is not None:
+        prompt = _words_client_restart_prompt(ocr_words, notices_mod)
+    else:
+        if im is None:
+            im = frame()
+        prompt = notices_mod.client_restart_update_prompt(im)
     if prompt is None:
-        return False
+        return None
     _, point = prompt
     board.record(pid, command, '交接', '提醒', '检测到客户端需要重启下载更新，自动确认并重启游戏')
     tap(*point)
     time.sleep(1.8)
-    if is_resource_updating(frame()):
+    if notices_mod.is_resource_updating(frame()):
         raise HandoffUnavailable('模拟器交接等待：游戏正在更新资源，当前任务尚未开始')
     device.app_stop()
     _best_effort_post_relaunch_cleanup()
     time.sleep(1.2)
     device.app_start()
     try:
-        wait({'title', 'yard', 'login', 'center', 'list', 'role_confirm', 'profile'}, RELAUNCH_ENTRY_TIMEOUT)
+        arrived_page, _ = wait({'title', 'yard', 'login', 'center', 'list', 'role_confirm', 'profile'}, RELAUNCH_ENTRY_TIMEOUT)
     except RotationError as exc:
-        if is_resource_updating(frame()):
+        if notices_mod.is_resource_updating(frame()):
             raise HandoffUnavailable('模拟器交接等待：游戏正在更新资源，当前任务尚未开始') from exc
         raise HandoffUnavailable('模拟器交接等待：重启下载更新后尚未回到登录入口') from exc
-    return True
+    return arrived_page
 
 
 def prepare_switch_surface(pid, command, config, device):
     page, im = _initial_page_with_frame()
     if page != 'other':
-        return
-    _abort_if_resource_updating(im=im)
-    if _handle_client_restart_update(pid, command, device, im=im):
-        return
+        return page
+    shared_words = None
+    if im is not None:
+        import module.login_notices as notices_mod
+        if (
+            _is_unpatched_notice_fn(getattr(notices_mod, 'is_resource_updating', None), 'is_resource_updating')
+            and _is_unpatched_notice_fn(getattr(notices_mod, 'client_restart_update_prompt', None), 'client_restart_update_prompt')
+        ):
+            shared_words = _scan_other_page_ocr_words(im)
+    _abort_if_resource_updating(im=im, ocr_words=shared_words)
+    restarted_page = _handle_client_restart_update(pid, command, device, im=im, ocr_words=shared_words)
+    if restarted_page:
+        return restarted_page
     try:
         if return_from_known_page(config, device):
-            return
+            return 'yard'
     except (GamePageUnknownError, GameStuckError, GameTooManyClickError) as exc:
         board.record(pid, command, '交接', '提醒', f'退出上一游戏页面未完成：{board.reason(exc)}')
     page, im = _initial_page_with_frame()
     if page != 'other':
-        return
+        return page
     _abort_if_resource_updating(im=im)
     if not reserve_relaunch():
         raise HandoffUnavailable('模拟器交接等待：上一游戏画面未恢复，当前任务尚未开始')
@@ -201,6 +278,7 @@ def prepare_switch_surface(pid, command, config, device):
     _best_effort_post_relaunch_cleanup()
     device.app_start()
     try:
-        wait({'title', 'yard', 'login', 'center', 'list', 'role_confirm', 'profile'}, RELAUNCH_ENTRY_TIMEOUT)
+        arrived_page, _ = wait({'title', 'yard', 'login', 'center', 'list', 'role_confirm', 'profile'}, RELAUNCH_ENTRY_TIMEOUT)
     except RotationError as exc:
         raise HandoffUnavailable('模拟器交接等待：重新打开游戏后尚未回到登录入口') from exc
+    return arrived_page

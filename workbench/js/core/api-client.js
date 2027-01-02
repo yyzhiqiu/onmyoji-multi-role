@@ -158,12 +158,22 @@ export function createApiClient({
     }
   }
 
+  async function fetchSystemHealth(signal) {
+    try {
+      const data = await fetchJSON("/role-catalog/system-health", "GET", undefined, signal);
+      return data && typeof data === "object" ? data : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
   return {
     base: cleanBase,
     loginUrl,
     fetchJSON,
     fetchText,
     saveTaskArg,
+    fetchSystemHealth,
     roleLogUrl(pid) {
       return `${cleanBase}/rp/${encodeURIComponent(pid)}/oas1/recent-log`;
     },
@@ -177,4 +187,24 @@ export function createApiClient({
       return `${cleanBase}/rp/${encodeURIComponent(pid)}/reauth/qr?seq=${encodeURIComponent(seq || 0)}&full=${full ? "1" : "0"}&t=${t || Date.now()}`;
     },
   };
+}
+
+export async function fetchSystemHealth({
+  base = detectApiBase(),
+  fetchImpl = (...args) => globalThis.fetch(...args),
+  signal,
+} = {}) {
+  const cleanBase = String(base || "").replace(/\/+$/, "");
+  try {
+    const opts = { method: "GET", cache: "no-store" };
+    if (signal) opts.signal = signal;
+    const res = await fetchImpl(`${cleanBase}/role-catalog/system-health`, opts);
+    if (!res || !res.ok || res.redirected || isAuthExpiredResponse(res)) {
+      return null;
+    }
+    const data = await res.json();
+    return data && typeof data === "object" ? data : null;
+  } catch (_) {
+    return null;
+  }
 }

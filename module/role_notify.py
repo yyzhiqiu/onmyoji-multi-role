@@ -13,11 +13,13 @@ from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 from email.utils import format_datetime, formataddr, make_msgid
+import inspect
 import json
 import os
 from pathlib import Path
 import re
 import smtplib
+import ssl
 import threading
 import time
 from typing import Any
@@ -660,6 +662,17 @@ def build_alert_message(
     return msg
 
 
+def _accepts_kwarg(callable_obj: Any, name: str) -> bool:
+    try:
+        sig = inspect.signature(callable_obj)
+    except (TypeError, ValueError):
+        return True
+    for param in sig.parameters.values():
+        if param.kind == inspect.Parameter.VAR_KEYWORD or param.name == name:
+            return True
+    return False
+
+
 def _deliver_smtp(
     cfg: dict[str, Any],
     msg: EmailMessage,
@@ -671,14 +684,22 @@ def _deliver_smtp(
     port = int(cfg['smtp_port'])
     from_addr = cfg['username']
     to_addrs = list(recipients if recipients is not None else cfg.get('recipients') or [])
+    ssl_ctx = ssl.create_default_context()
     if cfg.get('use_ssl', True):
-        with smtplib.SMTP_SSL(host, port, timeout=timeout) as server:
+        smtp_cls = smtplib.SMTP_SSL
+        smtp_kwargs: dict[str, Any] = {'timeout': timeout}
+        if _accepts_kwarg(smtp_cls, 'context'):
+            smtp_kwargs['context'] = ssl_ctx
+        with smtp_cls(host, port, **smtp_kwargs) as server:
             server.login(cfg['username'], cfg['password'])
             server.send_message(msg, from_addr=from_addr, to_addrs=to_addrs)
     else:
         with smtplib.SMTP(host, port, timeout=timeout) as server:
             server.ehlo()
-            server.starttls()
+            if _accepts_kwarg(server.starttls, 'context'):
+                server.starttls(context=ssl_ctx)
+            else:
+                server.starttls()
             server.login(cfg['username'], cfg['password'])
             server.send_message(msg, from_addr=from_addr, to_addrs=to_addrs)
 
@@ -1083,11 +1104,12 @@ def send_daily_digest(
         if not claimed:
             return {'ok': True, 'sent': False, 'date': target_date, 'reason': 'already_sent_or_cooldown'}
 
-    from module import role_digest
-    digest = role_digest.build_daily_yield_digest(date=target_date, now_dt=sh_now)
-    msg = build_daily_digest_message(cfg, digest, now_dt=sh_now, recipients=targets)
-
+    stage = 'build'
     try:
+        from module import role_digest
+        digest = role_digest.build_daily_yield_digest(date=target_date, now_dt=sh_now)
+        msg = build_daily_digest_message(cfg, digest, now_dt=sh_now, recipients=targets)
+        stage = 'smtp'
         _deliver_smtp(cfg, msg, recipients=targets, timeout=timeout)
     except Exception as exc:
         if claimed:
@@ -1102,14 +1124,22 @@ def send_daily_digest(
                 pass
         try:
             from module.logger import logger
-            logger.warning(f'每日汇总日报发送失败 ({target_date}): {type(exc).__name__}')
+            logger.warning(f'每日汇总日报发送失败 ({target_date}, stage={stage}): {type(exc).__name__}')
         except Exception:
             pass
         if force:
+            if stage == 'build':
+                raise RuntimeError(f'日报生成失败（{type(exc).__name__}）') from exc
             if isinstance(exc, smtplib.SMTPAuthenticationError):
                 raise RuntimeError('SMTP 认证失败，请检查发件邮箱与授权码是否正确') from exc
             raise RuntimeError(f'SMTP 发件失败（{type(exc).__name__}），请检查服务器地址、端口及网络') from exc
-        return {'ok': False, 'sent': False, 'date': target_date, 'reason': 'smtp_error', 'error': type(exc).__name__}
+        return {
+            'ok': False,
+            'sent': False,
+            'date': target_date,
+            'reason': 'smtp_error' if stage == 'smtp' else 'build_error',
+            'error': type(exc).__name__,
+        }
 
     try:
         with database() as db:

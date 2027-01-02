@@ -4,7 +4,10 @@ import asyncio
 import inspect
 import json
 import logging
+import os
 import re
+import shutil
+import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Literal
@@ -259,6 +262,201 @@ def get_resource_trends(days: int = 30, pid: str = ''):
         raise HTTPException(400, '无效角色')
     eff_days = max(1, min(90, int(days or 30)))
     return role_resources.build_resource_trends(days=eff_days, pid=clean_pid)
+
+
+def _read_int_file(path: Path) -> int | None:
+    try:
+        raw = path.read_text(encoding='utf-8').strip()
+        if not raw or raw.lower() == 'max':
+            return None
+        return int(raw)
+    except (OSError, ValueError):
+        return None
+
+
+def _read_memory_metrics(
+    *,
+    proc_status_path: Path | None = None,
+    cgroup_root: Path | None = None,
+) -> dict[str, float | None]:
+    rss_mb: float | None = None
+    status_path = proc_status_path if proc_status_path is not None else Path('/proc/self/status')
+    try:
+        for line in status_path.read_text(encoding='utf-8', errors='replace').splitlines():
+            if line.startswith('VmRSS:'):
+                parts = line.split()
+                if len(parts) >= 2 and parts[1].isdigit():
+                    rss_mb = round(int(parts[1]) / 1024.0, 1)
+                break
+    except OSError:
+        pass
+
+    if rss_mb is None:
+        try:
+            import resource
+            ru_max = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+            if ru_max > 0:
+                divisor = (1024.0 * 1024.0) if sys.platform == 'darwin' else 1024.0
+                rss_mb = round(ru_max / divisor, 1)
+        except Exception:
+            rss_mb = None
+
+    cg_base = cgroup_root if cgroup_root is not None else Path('/sys/fs/cgroup')
+    # cgroup v2 first, then cgroup v1 fallback
+    cur_bytes = _read_int_file(cg_base / 'memory.current')
+    if cur_bytes is None:
+        cur_bytes = _read_int_file(cg_base / 'memory' / 'memory.usage_in_bytes')
+    container_mb = round(cur_bytes / 1048576.0, 1) if (cur_bytes is not None and cur_bytes >= 0) else None
+
+    limit_bytes = _read_int_file(cg_base / 'memory.max')
+    if limit_bytes is None:
+        limit_bytes = _read_int_file(cg_base / 'memory' / 'memory.limit_in_bytes')
+    # Ignore kernel sentinel values (~2^63) that represent "unlimited" in cgroup v1
+    limit_mb = (
+        round(limit_bytes / 1048576.0, 1)
+        if (limit_bytes is not None and 0 < limit_bytes < (1 << 50))
+        else None
+    )
+
+    return {
+        'rss_mb': rss_mb,
+        'container_mb': container_mb,
+        'limit_mb': limit_mb,
+    }
+
+
+def _collect_system_health(
+    *,
+    rotation_dir: Path | None = None,
+    proc_status_path: Path | None = None,
+    cgroup_root: Path | None = None,
+) -> dict[str, Any]:
+    rot_dir = Path(rotation_dir) if rotation_dir is not None else Path(getattr(role_store, 'D', Path('config/rotation')))
+    ok = True
+
+    # 1. OCR server & cloud usage (pure Python, zero subprocesses)
+    ocr_enabled = False
+    ocr_alive = False
+    try:
+        from module.ocr import rpc as ocr_rpc
+        st = ocr_rpc.ocr_server_status()
+        ocr_enabled = bool(st.get('enabled') or st.get('start_enabled'))
+        ocr_alive = bool(st.get('alive'))
+    except Exception:
+        pass
+
+    cloud_enabled = False
+    cloud_limit = 900
+    try:
+        from module.ocr.cloud_ocr import load_baidu_ocr_config
+        cloud_cfg = load_baidu_ocr_config(rot_dir / 'ocr_cloud.json')
+        cloud_enabled = bool(cloud_cfg.configured)
+        cloud_limit = int(cloud_cfg.monthly_limit)
+    except Exception:
+        pass
+
+    cloud_month = ''
+    cloud_count = 0
+    usage_path = rot_dir / 'ocr_cloud_usage.json'
+    try:
+        if usage_path.is_file():
+            raw_usage = json.loads(usage_path.read_text(encoding='utf-8'))
+            if isinstance(raw_usage, dict):
+                cloud_month = str(raw_usage.get('month') or '')
+                cloud_count = max(0, int(raw_usage.get('count') or 0))
+    except Exception:
+        pass
+
+    if ocr_enabled and ocr_alive:
+        ocr_mode = 'rpc'
+    elif ocr_enabled:
+        ocr_mode = 'fallback'
+    else:
+        ocr_mode = 'local'
+
+    # 2. Process & container memory
+    memory = _read_memory_metrics(
+        proc_status_path=proc_status_path,
+        cgroup_root=cgroup_root,
+    )
+
+    # 3. Disk usage
+    disk_free_gb = 0.0
+    disk_total_gb = 0.0
+    disk_used_pct = 0.0
+    try:
+        disk_target = rot_dir if rot_dir.exists() else Path('.')
+        du = shutil.disk_usage(str(disk_target))
+        disk_total_gb = round(du.total / (1024 ** 3), 2)
+        disk_free_gb = round(du.free / (1024 ** 3), 2)
+        disk_used_pct = round((du.used / du.total) * 100.0, 1) if du.total > 0 else 0.0
+    except OSError:
+        ok = False
+
+    # 4. SQLite DB size
+    db_bytes = 0
+    db_file = rot_dir / 'accounts.sqlite'
+    for candidate in (db_file, rot_dir / 'accounts.sqlite-wal'):
+        try:
+            if candidate.is_file():
+                db_bytes += int(candidate.stat().st_size)
+        except OSError:
+            pass
+    db_size_mb = round(db_bytes / 1048576.0, 3)
+
+    # 5. Maintenance metadata
+    last_day = ''
+    maint_summary: dict[str, Any] | None = None
+    try:
+        with role_store.database() as db:
+            rows = db.execute(
+                "SELECT k, v FROM meta WHERE k IN ('last_maintenance_day', 'last_maintenance_summary')"
+            ).fetchall()
+        for row in rows:
+            k = row[0] if isinstance(row, (tuple, list)) else row['k']
+            v = row[1] if isinstance(row, (tuple, list)) else row['v']
+            if k == 'last_maintenance_day':
+                last_day = str(v or '')
+            elif k == 'last_maintenance_summary' and v:
+                try:
+                    parsed = json.loads(v)
+                    if isinstance(parsed, dict):
+                        maint_summary = parsed
+                except Exception:
+                    pass
+    except Exception:
+        ok = False
+
+    return {
+        'ok': ok,
+        'ocr': {
+            'enabled': ocr_enabled,
+            'alive': ocr_alive,
+            'mode': ocr_mode,
+            'cloud_enabled': cloud_enabled,
+            'cloud_month': cloud_month,
+            'cloud_count': cloud_count,
+            'cloud_limit': cloud_limit,
+        },
+        'memory': memory,
+        'disk': {
+            'free_gb': disk_free_gb,
+            'total_gb': disk_total_gb,
+            'used_pct': disk_used_pct,
+        },
+        'db': {
+            'size_mb': db_size_mb,
+        },
+        'maintenance': {
+            'last_day': last_day,
+            'summary': maint_summary,
+        },
+    }
+
+
+@router.get('/role-catalog/system-health')
+def get_system_health():
+    return _collect_system_health()
 
 
 @router.get('/role-catalog/dokan-shot/{filename}')

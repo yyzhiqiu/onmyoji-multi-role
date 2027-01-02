@@ -4,6 +4,7 @@ import { describe, it } from "node:test";
 import {
   buildHealthView,
   buildMatrixView,
+  buildSystemHealthView,
   findDiagnosticShot,
   findDiagnosticShots,
   formatDurationCompact,
@@ -125,6 +126,81 @@ describe("core/ops-model", () => {
         "Dokan_R1_Reward",
         "Dokan_R2_Reward",
         "Dokan_Debug",
+      ],
+    );
+  });
+
+  it("formats compact system health strip across nested, flat, and partial payloads", () => {
+    assert.equal(buildSystemHealthView(null), null);
+    assert.equal(buildSystemHealthView({}), null);
+
+    const backendExact = buildSystemHealthView({
+      ok: true,
+      ocr: { enabled: true, alive: true, mode: "rpc", cloud_enabled: false, cloud_month: "", cloud_count: 0, cloud_limit: 900 },
+      memory: { rss_mb: 310.4, container_mb: 1240.6, limit_mb: 4096.0 },
+      disk: { free_gb: 28.45, total_gb: 50.0, used_pct: 43.1 },
+      db: { size_mb: 1.2 },
+      maintenance: { last_day: "2027-01-02", summary: null },
+    });
+    assert.ok(backendExact);
+    assert.deepEqual(
+      backendExact.items.map((x) => [x.key, x.value, x.tone]),
+      [
+        ["ocr", "常驻共享", "ok"],
+        ["mem", "1241/4096M", "ok"],
+        ["disk", "28G", "ok"],
+        ["backup", "01-02", "ok"],
+      ],
+    );
+
+    const nested = buildSystemHealthView({
+      ocr: { mode: "shared", connected: true },
+      memory: { used_mb: 820.4, limit_mb: 4096 },
+      disk: { free_gb: 28.4 },
+      backup: { last_day: "2027-01-02" },
+    });
+    assert.ok(nested);
+    assert.deepEqual(
+      nested.items.map((x) => [x.key, x.value, x.tone]),
+      [
+        ["ocr", "常驻共享", "ok"],
+        ["mem", "820/4096M", "ok"],
+        ["disk", "28G", "ok"],
+        ["backup", "01-02", "ok"],
+      ],
+    );
+    assert.equal(nested.summaryText, "OCR 常驻共享 · 内存 820/4096M · 磁盘剩余 28G · 最近热备 01-02");
+
+    const flatWarn = buildSystemHealthView({
+      ocr_mode: "in_process",
+      mem_used_mb: 3700,
+      mem_limit_mb: 4096,
+      disk_free_gb: 0.6,
+      last_backup: "accounts-2027-01-01.sqlite",
+    });
+    assert.deepEqual(
+      flatWarn.items.map((x) => [x.key, x.value, x.tone]),
+      [
+        ["ocr", "进程内", "muted"],
+        ["mem", "3700/4096M", "err"],
+        ["disk", "614M", "err"],
+        ["backup", "01-01", "ok"],
+      ],
+    );
+
+    const fallbackAndBytes = buildSystemHealthView({
+      ocr: { enabled: true, connected: false },
+      memory: { used_bytes: 512 * 1048576, limit_bytes: 9e15 },
+      disk: { free_bytes: 2.5 * 1024 * 1024 * 1024 },
+      backup: { last_day: "" },
+    });
+    assert.deepEqual(
+      fallbackAndBytes.items.map((x) => [x.key, x.value, x.tone]),
+      [
+        ["ocr", "进程内(回退)", "warn"],
+        ["mem", "512M", "muted"],
+        ["disk", "2.5G", "warn"],
+        ["backup", "未备份", "muted"],
       ],
     );
   });

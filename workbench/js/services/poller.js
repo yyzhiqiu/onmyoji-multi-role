@@ -5,12 +5,16 @@ import {
   api,
   data,
   dirtyPanes,
+  isPageActive,
   liveElapsedSec,
   markInactivePanesDirty,
+  notifyPageActivityChange,
+  onPageActivityChange,
   serverNowSec,
   state,
 } from "../state/store.js";
 import { $, $all, showErr } from "../ui/dom.js";
+import { isOverlayOpen } from "../ui/overlay.js";
 import { saveCache, sortWithSavedOrder } from "./cache.js";
 
 let boardTimer = null;
@@ -137,6 +141,7 @@ async function syncLiveStep(live) {
     data.liveStep = null;
   }
 
+  if (!isPageActive() || isOverlayOpen("logSheet")) return;
   if (liveStepController) liveStepController.abort();
   const ac = new AbortController();
   liveStepController = ac;
@@ -267,7 +272,7 @@ export async function loadBoard() {
   boardTimer = null;
   if (boardController) boardController.abort();
   const pickerEl = $("picker");
-  if (document.hidden || state.authExpired || (pickerEl && pickerEl.hidden)) return;
+  if (!isPageActive() || state.authExpired || (pickerEl && pickerEl.hidden)) return;
 
   const active = new AbortController();
   boardController = active;
@@ -320,7 +325,7 @@ export async function loadBoard() {
         stopBoardPolling();
         return;
       }
-      if (!document.hidden) {
+      if (isPageActive()) {
         consecutiveBoardFailures += 1;
         data.boardErrText = "连接暂时中断，保留上次结果";
         hooks.renderHeartbeat();
@@ -333,7 +338,7 @@ export async function loadBoard() {
     if (boardController === active) {
       boardController = null;
       const picker = $("picker");
-      if (!document.hidden && !state.authExpired && picker && !picker.hidden) {
+      if (isPageActive() && !state.authExpired && picker && !picker.hidden) {
         const hasLive = !!(data.lastBoard && data.lastBoard.live);
         const normalMs = hasLive || state.tab === "queue" || state.tab === "act" ? 6000 : 15000;
         const delay =
@@ -352,7 +357,7 @@ export async function refreshAll(forceRecycle = false) {
 }
 
 export function tickLiveClocks() {
-  if (document.hidden) return;
+  if (!isPageActive()) return;
   $all("[data-reauth-exp]").forEach((el) => {
     const exp = Number(el.getAttribute("data-reauth-exp"));
     if (Number.isFinite(exp) && exp > 0) {
@@ -399,7 +404,7 @@ export function tickLiveClocks() {
 }
 
 export function startClock() {
-  if (clockInterval || document.hidden) return;
+  if (clockInterval || !isPageActive()) return;
   clockInterval = setInterval(tickLiveClocks, 1000);
 }
 
@@ -411,12 +416,14 @@ export function pauseClock() {
 }
 
 export function initVisibilityLifecycle() {
-  startClock();
-  document.addEventListener("visibilitychange", () => {
-    if (document.hidden) {
+  let lastEffective = isPageActive();
+  if (lastEffective) startClock();
+
+  onPageActivityChange((active) => {
+    lastEffective = Boolean(active);
+    if (!lastEffective) {
       pauseClock();
-      clearTimeout(boardTimer);
-      boardTimer = null;
+      stopBoardPolling();
     } else {
       tickLiveClocks();
       startClock();
@@ -424,6 +431,14 @@ export function initVisibilityLifecycle() {
       if (!state.authExpired && pickerEl && !pickerEl.hidden) {
         refreshAll(false).catch(() => {});
       }
+    }
+  });
+
+  document.addEventListener("visibilitychange", () => {
+    const nextEffective = isPageActive();
+    if (nextEffective !== lastEffective) {
+      lastEffective = nextEffective;
+      notifyPageActivityChange(nextEffective);
     }
   });
 }

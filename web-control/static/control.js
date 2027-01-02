@@ -5,6 +5,7 @@ if (location.pathname.endsWith('/preview')) {
 }
 
 const MAX_TEXT_BYTES = 4096;
+const VISIBILITY_PAUSE_GRACE_MS = 12000;
 const utf8Encoder = new TextEncoder();
 const canvas = document.querySelector('#screen');
 const ctx = canvas.getContext('2d', { alpha: false });
@@ -20,6 +21,11 @@ let connectGeneration = 0;
 let touchActive = false;
 let connected = false;
 let toastTimer = null;
+let paneActive = true;
+let pausedByVisibility = false;
+let manuallyDisconnected = false;
+let disconnectedWhileHidden = false;
+let visibilityPauseTimer = null;
 
 const $ = (selector) => document.querySelector(selector);
 
@@ -101,11 +107,77 @@ function closeDecoder() {
 }
 
 function setConnUI() {
-  const active = connected || (socket !== null && socket.readyState !== WebSocket.CLOSED);
+  const active = hasActiveOrConnectingSocket();
   $('#connBtn').textContent = active ? '关闭连接' : '重新连接';
 }
 
+function isViewportVisible() {
+  return paneActive && !document.hidden;
+}
+
+function hasActiveOrConnectingSocket() {
+  return connected || (socket !== null && socket.readyState !== WebSocket.CLOSED);
+}
+
+function clearVisibilityPauseTimer() {
+  if (visibilityPauseTimer !== null) {
+    clearTimeout(visibilityPauseTimer);
+    visibilityPauseTimer = null;
+  }
+}
+
+function pauseForVisibility() {
+  visibilityPauseTimer = null;
+  if (isViewportVisible() || manuallyDisconnected) return;
+  if (!hasActiveOrConnectingSocket() && !disconnectedWhileHidden) return;
+  pausedByVisibility = true;
+  disconnectedWhileHidden = false;
+  connectGeneration += 1;
+  if (socket) {
+    const ws = socket;
+    socket = null;
+    ws.onmessage = null;
+    ws.onerror = null;
+    ws.onclose = null;
+    try {
+      ws.close();
+    } catch (_) {
+      // Ignore close errors.
+    }
+  }
+  closeDecoder();
+  frames = 0;
+  touchActive = false;
+  connected = false;
+  setConnUI();
+  $('#placeholder').style.display = 'grid';
+  $('#placeholder').textContent = '后台已暂停投屏，切回当前页自动恢复';
+  setStatus('后台已暂停投屏 · 安卓仍在运行');
+}
+
+function handleVisibilityChange() {
+  if (isViewportVisible()) {
+    clearVisibilityPauseTimer();
+    if (
+      !manuallyDisconnected &&
+      (pausedByVisibility || disconnectedWhileHidden) &&
+      !hasActiveOrConnectingSocket()
+    ) {
+      connect();
+    }
+  } else {
+    if (manuallyDisconnected || pausedByVisibility) return;
+    if (visibilityPauseTimer !== null) return;
+    if (!hasActiveOrConnectingSocket() && !disconnectedWhileHidden) return;
+    visibilityPauseTimer = setTimeout(pauseForVisibility, VISIBILITY_PAUSE_GRACE_MS);
+  }
+}
+
 function disconnect() {
+  clearVisibilityPauseTimer();
+  manuallyDisconnected = true;
+  pausedByVisibility = false;
+  disconnectedWhileHidden = false;
   connectGeneration += 1;
   if (socket) {
     const ws = socket;
@@ -208,6 +280,10 @@ function decodePacket(buffer) {
 }
 
 async function connect() {
+  clearVisibilityPauseTimer();
+  manuallyDisconnected = false;
+  pausedByVisibility = false;
+  disconnectedWhileHidden = false;
   const generation = ++connectGeneration;
   if (!('VideoDecoder' in window)) {
     setStatus('请使用较新的 Chrome 或 Edge，并通过 HTTPS 打开此页', 'error');
@@ -299,6 +375,9 @@ async function connect() {
     setStatus('连接失败，请确认网络或刷新后重新登录', 'error');
     connected = false;
     setConnUI();
+    if (!isViewportVisible() && !manuallyDisconnected) {
+      disconnectedWhileHidden = true;
+    }
     void checkAuthAfterDisconnect(generation);
   };
 
@@ -310,6 +389,9 @@ async function connect() {
     touchActive = false;
     connected = false;
     setConnUI();
+    if (!isViewportVisible() && !manuallyDisconnected) {
+      disconnectedWhileHidden = true;
+    }
     if (!$('#status').classList.contains('error')) {
       setStatus('画面连接已断开，安卓仍在运行；点击重新连接', 'error');
     }
@@ -467,6 +549,30 @@ $('#sendText').addEventListener('click', () => {
     showToast('已发送');
   }
 });
+$('#inputText').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) {
+    e.preventDefault();
+    const sendBtn = $('#sendText') || $('#btnSendText');
+    if (sendBtn) sendBtn.click();
+  }
+});
+
+window.addEventListener('message', (ev) => {
+  if (ev.origin !== location.origin) return;
+  if (!ev.data || typeof ev.data !== 'object') return;
+  if (ev.data.type !== 'ops-pane-visibility') return;
+  if (typeof ev.data.active !== 'boolean') return;
+  paneActive = ev.data.active;
+  handleVisibilityChange();
+});
+
+document.addEventListener('visibilitychange', handleVisibilityChange);
+
+window.addEventListener('online', () => {
+  if (isViewportVisible() && !manuallyDisconnected && !hasActiveOrConnectingSocket()) {
+    connect();
+  }
+});
 
 if (document.documentElement.classList.contains('embedded-preview') && parent !== window) {
   const main = document.querySelector('main');
@@ -481,6 +587,7 @@ if (document.documentElement.classList.contains('embedded-preview') && parent !=
 }
 
 window.addEventListener('pagehide', () => {
+  clearVisibilityPauseTimer();
   if (socket) {
     try {
       socket.close();
@@ -492,4 +599,12 @@ window.addEventListener('pagehide', () => {
   closeDecoder();
 });
 
-connect();
+if (isViewportVisible()) {
+  connect();
+} else {
+  pausedByVisibility = true;
+  setConnUI();
+  $('#placeholder').style.display = 'grid';
+  $('#placeholder').textContent = '后台已暂停投屏，切回当前页自动恢复';
+  setStatus('后台已暂停投屏 · 安卓仍在运行');
+}

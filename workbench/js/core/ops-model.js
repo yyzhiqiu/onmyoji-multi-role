@@ -231,3 +231,237 @@ export function findDiagnosticShot(diagnosticsMap, pid, task) {
   }
   return best;
 }
+
+function firstFiniteNum(...vals) {
+  for (let i = 0; i < vals.length; i++) {
+    const v = vals[i];
+    if (v === null || v === undefined || v === "") continue;
+    const n = Number(v);
+    if (Number.isFinite(n)) return n;
+  }
+  return null;
+}
+
+function formatBackupMmDd(val) {
+  if (val === null || val === undefined || val === "") return "";
+  if (typeof val === "number" && Number.isFinite(val) && val > 1e8) {
+    const ms = val > 1e12 ? val : val * 1000;
+    const d = new Date(ms + 8 * 3600 * 1000);
+    if (!Number.isNaN(d.getTime())) {
+      const m = String(d.getUTCMonth() + 1).padStart(2, "0");
+      const day = String(d.getUTCDate()).padStart(2, "0");
+      return `${m}-${day}`;
+    }
+  }
+  const s = String(val).trim();
+  if (!s) return "";
+  const full = s.match(/(\d{4})[-/](\d{2})[-/](\d{2})/);
+  if (full) return `${full[2]}-${full[3]}`;
+  const short = s.match(/\b(\d{2})[-/](\d{2})\b/);
+  if (short) return `${short[1]}-${short[2]}`;
+  return "";
+}
+
+function extractOcrHealth(raw) {
+  const obj =
+    (raw.ocr && typeof raw.ocr === "object" ? raw.ocr : null) ||
+    (raw.ocr_server && typeof raw.ocr_server === "object" ? raw.ocr_server : null);
+
+  if (obj && typeof obj.label === "string" && obj.label.trim()) {
+    const lbl = obj.label.trim();
+    const okFlag = obj.connected ?? obj.alive ?? obj.reachable ?? obj.ok;
+    const tone =
+      okFlag === true || /常驻|共享|正常|在线/.test(lbl)
+        ? "ok"
+        : okFlag === false || /回退|离线|异常|失败/.test(lbl)
+          ? "warn"
+          : "muted";
+    return { key: "ocr", label: "OCR", value: lbl, tone };
+  }
+
+  const modeRaw = String(
+    (obj && (obj.mode ?? obj.status)) ?? raw.ocr_mode ?? raw.ocr_status ?? "",
+  )
+    .trim()
+    .toLowerCase();
+  const connected = obj ? obj.connected ?? obj.alive ?? obj.reachable ?? obj.ok : undefined;
+  const enabled = obj ? obj.enabled ?? obj.use_server ?? obj.configured : raw.use_ocr_server;
+  const sharedBool =
+    raw.ocr_shared ?? raw.ocr_server_ok ?? raw.ocr_daemon ?? (typeof raw.ocr === "boolean" ? raw.ocr : undefined);
+
+  const hasAnyOcrSignal =
+    Boolean(obj) ||
+    Boolean(modeRaw) ||
+    sharedBool !== undefined ||
+    enabled !== undefined;
+  if (!hasAnyOcrSignal) return null;
+
+  if (
+    connected === true ||
+    sharedBool === true ||
+    /^(shared|daemon|rpc|server|remote|connected|online|ok)$/.test(modeRaw)
+  ) {
+    return { key: "ocr", label: "OCR", value: "常驻共享", tone: "ok" };
+  }
+  if (
+    (enabled === true && connected === false) ||
+    /^(fallback|degraded|offline|disconnected|error|down)$/.test(modeRaw)
+  ) {
+    return { key: "ocr", label: "OCR", value: "进程内(回退)", tone: "warn" };
+  }
+  return { key: "ocr", label: "OCR", value: "进程内", tone: "muted" };
+}
+
+function extractMemoryHealth(raw) {
+  const obj =
+    (raw.memory && typeof raw.memory === "object" ? raw.memory : null) ||
+    (raw.mem && typeof raw.mem === "object" ? raw.mem : null);
+
+  let usedMb = firstFiniteNum(
+    obj && obj.container_mb,
+    obj && obj.used_mb,
+    obj && obj.rss_mb,
+    obj && obj.current_mb,
+    raw.container_mb,
+    raw.memory_used_mb,
+    raw.mem_used_mb,
+    raw.memory_mb,
+    raw.mem_mb,
+    raw.rss_mb,
+  );
+  if (usedMb === null) {
+    const usedBytes = firstFiniteNum(
+      obj && obj.used_bytes,
+      obj && obj.rss_bytes,
+      raw.memory_used_bytes,
+      raw.mem_used_bytes,
+    );
+    if (usedBytes !== null && usedBytes >= 0) usedMb = usedBytes / 1048576;
+  }
+  if (usedMb === null || usedMb < 0) return null;
+
+  let limitMb = firstFiniteNum(
+    obj && obj.limit_mb,
+    obj && obj.total_mb,
+    obj && obj.max_mb,
+    raw.memory_limit_mb,
+    raw.mem_limit_mb,
+    raw.mem_total_mb,
+  );
+  if (limitMb === null) {
+    const limitBytes = firstFiniteNum(
+      obj && obj.limit_bytes,
+      obj && obj.total_bytes,
+      raw.memory_limit_bytes,
+      raw.mem_limit_bytes,
+    );
+    if (limitBytes !== null && limitBytes > 0) limitMb = limitBytes / 1048576;
+  }
+  // Ignore unrealistic cgroup "max" sentinel values (> 1 TiB)
+  const hasLimit = limitMb !== null && limitMb > 0 && limitMb < 1048576;
+  const usedRounded = Math.round(usedMb);
+  const limitRounded = hasLimit ? Math.round(limitMb) : 0;
+  let tone = "ok";
+  if (hasLimit) {
+    const ratio = usedMb / limitMb;
+    if (ratio >= 0.88) tone = "err";
+    else if (ratio >= 0.75) tone = "warn";
+  } else {
+    tone = "muted";
+  }
+  return {
+    key: "mem",
+    label: "内存",
+    value: hasLimit ? `${usedRounded}/${limitRounded}M` : `${usedRounded}M`,
+    tone,
+  };
+}
+
+function extractDiskHealth(raw) {
+  const obj = raw.disk && typeof raw.disk === "object" ? raw.disk : null;
+  let freeGb = firstFiniteNum(
+    obj && obj.free_gb,
+    obj && obj.avail_gb,
+    obj && obj.available_gb,
+    raw.disk_free_gb,
+    raw.disk_avail_gb,
+    raw.disk_available_gb,
+  );
+  if (freeGb === null) {
+    const freeMb = firstFiniteNum(obj && obj.free_mb, obj && obj.avail_mb, raw.disk_free_mb);
+    if (freeMb !== null && freeMb >= 0) freeGb = freeMb / 1024;
+  }
+  if (freeGb === null) {
+    const freeBytes = firstFiniteNum(
+      obj && obj.free_bytes,
+      obj && obj.avail_bytes,
+      raw.disk_free_bytes,
+    );
+    if (freeBytes !== null && freeBytes >= 0) freeGb = freeBytes / (1024 * 1024 * 1024);
+  }
+  if (freeGb === null || freeGb < 0) return null;
+
+  const value =
+    freeGb < 1
+      ? `${Math.round(freeGb * 1024)}M`
+      : freeGb < 10
+        ? `${Number(freeGb.toFixed(1))}G`
+        : `${Math.round(freeGb)}G`;
+  const tone = freeGb < 1 ? "err" : freeGb < 3 ? "warn" : "ok";
+  return { key: "disk", label: "磁盘剩余", value, tone };
+}
+
+function extractBackupHealth(raw) {
+  const obj =
+    (raw.backup && typeof raw.backup === "object" ? raw.backup : null) ||
+    (raw.maintenance && typeof raw.maintenance === "object" ? raw.maintenance : null);
+  const candidates = [
+    obj && obj.last_day,
+    obj && obj.latest_day,
+    obj && obj.last_date,
+    obj && obj.latest_date,
+    obj && obj.last_backup_day,
+    obj && obj.latest_file,
+    obj && obj.latest,
+    obj && obj.at,
+    obj && obj.mtime,
+    raw.last_backup_day,
+    raw.last_backup,
+    raw.latest_backup,
+    raw.last_maintenance_day,
+    raw.backup_day,
+    raw.backup_date,
+  ];
+  const hasField =
+    Boolean(obj) ||
+    "last_backup_day" in raw ||
+    "last_backup" in raw ||
+    "latest_backup" in raw ||
+    "last_maintenance_day" in raw ||
+    "backup_day" in raw ||
+    "backup_date" in raw;
+  if (!hasField) return null;
+
+  for (let i = 0; i < candidates.length; i++) {
+    const mmdd = formatBackupMmDd(candidates[i]);
+    if (mmdd) {
+      return { key: "backup", label: "最近热备", value: mmdd, tone: "ok" };
+    }
+  }
+  return { key: "backup", label: "最近热备", value: "未备份", tone: "muted" };
+}
+
+export function buildSystemHealthView(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const items = [
+    extractOcrHealth(raw),
+    extractMemoryHealth(raw),
+    extractDiskHealth(raw),
+    extractBackupHealth(raw),
+  ].filter(Boolean);
+  if (!items.length) return null;
+  return {
+    items,
+    summaryText: items.map((it) => `${it.label} ${it.value}`).join(" · "),
+  };
+}

@@ -396,6 +396,17 @@ class ScriptTask(GameUi, GeneralBattle, SwitchSoul, SecretAssets):
         # 重写：兼容秘闻加载较慢时的「准备」按钮、御魂提示，以及无达摩结算直接回到秘闻界面的情形；
         # 每次点击后 device.handle_control_check 会清空 detect_record，必须及时补回 BATTLE_STATUS_S
         # 防止 9/10 层长战（>110s）误触 GameStuckError。
+        def _set_screenshot_interval(interval=None):
+            setter = getattr(getattr(self, 'device', None), 'screenshot_interval_set', None)
+            if callable(setter):
+                try:
+                    if interval is None:
+                        setter()
+                    else:
+                        setter(interval)
+                except Exception as exc:
+                    logger.warning(f'Failed to set screenshot interval {interval!r}: {exc}')
+
         self.device.stuck_record_add('BATTLE_STATUS_S')
         self.device.click_record_clear()
         logger.info("Start battle process")
@@ -404,51 +415,76 @@ class ScriptTask(GameUi, GeneralBattle, SwitchSoul, SecretAssets):
         deadline = started + 900.0
         saw_win = False
         saw_false = False
-        while time.monotonic() < deadline:
-            detect_rec = getattr(self.device, 'detect_record', None)
-            if detect_rec is not None and 'BATTLE_STATUS_S' not in detect_rec:
-                self.device.stuck_record_add('BATTLE_STATUS_S')
-            self.screenshot()
-            if hasattr(self, 'I_DISABLE_7DAYS_DIFF_SOUL') and self.appear_then_click(self.I_DISABLE_7DAYS_DIFF_SOUL, interval=0.8):
-                continue
-            if hasattr(self, 'I_CONFIRM_CLOSE_DIFF_SOUL') and self.appear_then_click(self.I_CONFIRM_CLOSE_DIFF_SOUL, interval=0.8):
-                continue
-            if hasattr(self, 'I_PREPARE_HIGHLIGHT') and self.appear_then_click(self.I_PREPARE_HIGHLIGHT, interval=1.5):
-                continue
-            if self.appear(self.I_SE_BATTLE_WIN):
-                logger.info('Win battle')
-                self.ui_click_until_disappear(self.I_SE_BATTLE_WIN, interval=2)
-                return True
-            if self.appear_then_click(self.I_WIN, interval=1):
-                saw_win = True
-                continue
-            if self.appear(self.I_REWARD):
-                logger.info('Win battle')
-                self.ui_click_until_disappear(self.I_REWARD)
-                return True
-            if self.appear(self.I_FALSE):
-                logger.warning('False battle')
-                saw_false = True
-                self.ui_click_until_disappear(self.I_FALSE)
-                return False
-            if self.appear(self.I_SE_FIRE) or self.appear(self.I_SE_PLACEMENT):
-                if saw_win:
-                    logger.info('Win battle (returned directly to secret screen)')
+        combat_throttled = False
+        try:
+            while time.monotonic() < deadline:
+                detect_rec = getattr(self.device, 'detect_record', None)
+                if detect_rec is not None and 'BATTLE_STATUS_S' not in detect_rec:
+                    self.device.stuck_record_add('BATTLE_STATUS_S')
+                self.screenshot()
+                if hasattr(self, 'I_DISABLE_7DAYS_DIFF_SOUL') and self.appear_then_click(self.I_DISABLE_7DAYS_DIFF_SOUL, interval=0.8):
+                    if combat_throttled:
+                        _set_screenshot_interval()
+                        combat_throttled = False
+                    continue
+                if hasattr(self, 'I_CONFIRM_CLOSE_DIFF_SOUL') and self.appear_then_click(self.I_CONFIRM_CLOSE_DIFF_SOUL, interval=0.8):
+                    if combat_throttled:
+                        _set_screenshot_interval()
+                        combat_throttled = False
+                    continue
+                if hasattr(self, 'I_PREPARE_HIGHLIGHT') and self.appear_then_click(self.I_PREPARE_HIGHLIGHT, interval=1.5):
+                    if combat_throttled:
+                        _set_screenshot_interval()
+                        combat_throttled = False
+                    continue
+                if self.appear(self.I_SE_BATTLE_WIN):
+                    _set_screenshot_interval()
+                    combat_throttled = False
+                    logger.info('Win battle')
+                    self.ui_click_until_disappear(self.I_SE_BATTLE_WIN, interval=2)
                     return True
-                if saw_false:
+                if self.appear_then_click(self.I_WIN, interval=1):
+                    _set_screenshot_interval()
+                    combat_throttled = False
+                    saw_win = True
+                    continue
+                if self.appear(self.I_REWARD):
+                    _set_screenshot_interval()
+                    combat_throttled = False
+                    logger.info('Win battle')
+                    self.ui_click_until_disappear(self.I_REWARD)
+                    return True
+                if self.appear(self.I_FALSE):
+                    _set_screenshot_interval()
+                    combat_throttled = False
+                    logger.warning('False battle')
+                    saw_false = True
+                    self.ui_click_until_disappear(self.I_FALSE)
                     return False
-                if (time.monotonic() - started) >= 15.0:
-                    logger.warning('Returned to secret screen without battle result, aborting layer')
-                    return False
-            # 战斗确实进行中（左上角退出图标可见）时每 120s 续期一次长等待计时，仍受 900s 总上限约束
-            now = time.monotonic()
-            if (now - last_battle_keepalive) >= 120.0 and hasattr(self, 'I_EXIT') and self.appear(self.I_EXIT):
-                if hasattr(self.device, 'stuck_record_clear'):
-                    self.device.stuck_record_clear()
-                self.device.stuck_record_add('BATTLE_STATUS_S')
-                last_battle_keepalive = now
-        logger.warning('Secret battle_wait timeout (15min)')
-        return False
+                in_secret_screen = self.appear(self.I_SE_FIRE) or self.appear(self.I_SE_PLACEMENT)
+                if in_secret_screen:
+                    if saw_win:
+                        logger.info('Win battle (returned directly to secret screen)')
+                        return True
+                    if saw_false:
+                        return False
+                    if (time.monotonic() - started) >= 15.0:
+                        logger.warning('Returned to secret screen without battle result, aborting layer')
+                        return False
+                elif not saw_win and not saw_false and not combat_throttled:
+                    _set_screenshot_interval('combat')
+                    combat_throttled = True
+                # 战斗确实进行中（左上角退出图标可见）时每 120s 续期一次长等待计时，仍受 900s 总上限约束
+                now = time.monotonic()
+                if (now - last_battle_keepalive) >= 120.0 and hasattr(self, 'I_EXIT') and self.appear(self.I_EXIT):
+                    if hasattr(self.device, 'stuck_record_clear'):
+                        self.device.stuck_record_clear()
+                    self.device.stuck_record_add('BATTLE_STATUS_S')
+                    last_battle_keepalive = now
+            logger.warning('Secret battle_wait timeout (15min)')
+            return False
+        finally:
+            _set_screenshot_interval()
 
     def check_time(self) -> None:
         """

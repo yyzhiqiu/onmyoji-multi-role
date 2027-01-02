@@ -880,7 +880,7 @@ class TestProductionBugFixes(unittest.TestCase):
         with isolated_modules(stubs):
             load_module_from_path("module.exception", REPO_ROOT / "module" / "exception.py")
             nav = load_module_from_path("tasks.GameUi.navigator", REPO_ROOT / "tasks" / "GameUi" / "navigator.py")
-            self.assertIs(nav.GameUi.DEFAULT_UNKNOWN_CLOSERS[0], nav._close_optional_expansion_modal)
+            self.assertIs(nav.GameUi.DEFAULT_UNKNOWN_CLOSERS[-1], nav._close_optional_expansion_modal)
 
             ui = nav.GameUi.__new__(nav.GameUi)
             ui._unknown_checks_done = set()

@@ -57,6 +57,9 @@ RATE_WINDOW_SECONDS = 300.0
 RATE_MAX_ATTEMPTS = 5
 SCRYPT_CONCURRENCY = 2
 SCRCPY_STARTUP_DEADLINE = 20.0
+SESSION_CACHE_TTL = 8.0
+STREAM_CLEANUP_STEP_TIMEOUT = 2.5
+STREAM_PREEMPT_WAIT_TIMEOUT = 12.0
 STATUS_CACHE_TTL = 2.0
 LAUNCH_COOLDOWN_SECONDS = 3.0
 MAX_INPUT_TEXT_BYTES = 4096
@@ -191,11 +194,19 @@ class RateLimiter:
 class SessionStore:
     """SQLite-backed server-side revocable session store with SHA-256 hashed opaque tokens."""
 
-    def __init__(self, db_path: Path, *, max_sessions: int = MAX_ACTIVE_SESSIONS) -> None:
+    def __init__(
+        self,
+        db_path: Path,
+        *,
+        max_sessions: int = MAX_ACTIVE_SESSIONS,
+        cache_ttl: float = SESSION_CACHE_TTL,
+    ) -> None:
         self.db_path = Path(db_path)
         self.max_sessions = max(1, int(max_sessions))
+        self.cache_ttl = max(0.0, float(cache_ttl))
         self._lock = threading.Lock()
         self._last_cleanup = 0.0
+        self._cache: dict[str, tuple[dict[str, Any], float]] = {}
         self.db_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         self._conn = sqlite3.connect(str(self.db_path), timeout=5.0, check_same_thread=False)
         with contextlib.suppress(OSError):
@@ -224,9 +235,14 @@ class SessionStore:
     def _cleanup_locked(self, now: float) -> None:
         self._conn.execute('DELETE FROM sessions WHERE expires_at <= ?', (now,))
         self._last_cleanup = now
+        if self._cache:
+            expired = [k for k, (info, _) in self._cache.items() if info['expires_at'] <= now]
+            for k in expired:
+                self._cache.pop(k, None)
 
     def create(self, username: str, ttl: int = SESSION_SECONDS, *, now: float | None = None) -> str:
         ts = time.time() if now is None else float(now)
+        mono = time.monotonic()
         token = secrets.token_urlsafe(32)
         token_hash = self._hash_token(token)
         expires_at = ts + max(1, int(ttl))
@@ -237,7 +253,7 @@ class SessionStore:
                 (token_hash, str(username), ts, expires_at, ts),
             )
             # Evict oldest sessions if active session cap exceeded.
-            self._conn.execute(
+            evicted = self._conn.execute(
                 """
                 DELETE FROM sessions WHERE token_hash NOT IN (
                     SELECT token_hash FROM sessions ORDER BY last_seen DESC LIMIT ?
@@ -246,31 +262,79 @@ class SessionStore:
                 (self.max_sessions,),
             )
             self._conn.commit()
+            if evicted.rowcount and evicted.rowcount > 0:
+                self._cache.clear()
+            if self.cache_ttl > 0.0:
+                self._cache[token_hash] = (
+                    {'username': str(username), 'expires_at': expires_at, 'last_seen': ts},
+                    mono,
+                )
         return token
+
+    def validate_cached(self, token: str | None, *, now: float | None = None) -> bool | None:
+        """Fast lock-protected in-memory lookup. Returns True on fresh cache hit, False on invalid syntax, None on miss."""
+        if not token or not isinstance(token, str) or len(token) > 256:
+            return False
+        if self.cache_ttl <= 0.0:
+            return None
+        ts = time.time() if now is None else float(now)
+        mono = time.monotonic()
+        token_hash = self._hash_token(token)
+        with self._lock:
+            cached = self._cache.get(token_hash)
+            if cached is None:
+                return None
+            info, cached_mono = cached
+            if info['expires_at'] <= ts:
+                self._cache.pop(token_hash, None)
+                return None
+            if (mono - cached_mono) < self.cache_ttl:
+                return True
+            self._cache.pop(token_hash, None)
+            return None
 
     def validate(self, token: str | None, *, now: float | None = None) -> bool:
         if not token or not isinstance(token, str) or len(token) > 256:
             return False
         ts = time.time() if now is None else float(now)
+        mono = time.monotonic()
         token_hash = self._hash_token(token)
         with self._lock:
+            if self.cache_ttl > 0.0:
+                cached = self._cache.get(token_hash)
+                if cached is not None:
+                    info, cached_mono = cached
+                    if info['expires_at'] <= ts:
+                        self._cache.pop(token_hash, None)
+                    elif (mono - cached_mono) < self.cache_ttl:
+                        return True
+                    else:
+                        self._cache.pop(token_hash, None)
             if ts - self._last_cleanup >= 300.0:
                 self._cleanup_locked(ts)
                 self._conn.commit()
             row = self._conn.execute(
-                'SELECT expires_at, last_seen FROM sessions WHERE token_hash = ?',
+                'SELECT username, expires_at, last_seen FROM sessions WHERE token_hash = ?',
                 (token_hash,),
             ).fetchone()
             if row is None:
+                self._cache.pop(token_hash, None)
                 return False
-            expires_at, last_seen = float(row[0]), float(row[1])
+            username, expires_at, last_seen = str(row[0]), float(row[1]), float(row[2])
             if expires_at <= ts:
                 self._conn.execute('DELETE FROM sessions WHERE token_hash = ?', (token_hash,))
                 self._conn.commit()
+                self._cache.pop(token_hash, None)
                 return False
             if ts - last_seen >= 60.0:
                 self._conn.execute('UPDATE sessions SET last_seen = ? WHERE token_hash = ?', (ts, token_hash))
                 self._conn.commit()
+                last_seen = ts
+            if self.cache_ttl > 0.0:
+                self._cache[token_hash] = (
+                    {'username': username, 'expires_at': expires_at, 'last_seen': last_seen},
+                    mono,
+                )
             return True
 
     def revoke(self, token: str | None) -> bool:
@@ -278,6 +342,7 @@ class SessionStore:
             return False
         token_hash = self._hash_token(token)
         with self._lock:
+            self._cache.pop(token_hash, None)
             cur = self._conn.execute('DELETE FROM sessions WHERE token_hash = ?', (token_hash,))
             self._conn.commit()
             return cur.rowcount > 0
@@ -285,8 +350,12 @@ class SessionStore:
     def revoke_all(self, username: str | None = None) -> int:
         with self._lock:
             if username is None:
+                self._cache.clear()
                 cur = self._conn.execute('DELETE FROM sessions')
             else:
+                stale = [k for k, (info, _) in self._cache.items() if info.get('username') == username]
+                for k in stale:
+                    self._cache.pop(k, None)
                 cur = self._conn.execute('DELETE FROM sessions WHERE username = ?', (username,))
             self._conn.commit()
             return int(cur.rowcount)
@@ -296,11 +365,16 @@ class SessionStore:
         with self._lock:
             cur = self._conn.execute('DELETE FROM sessions WHERE expires_at <= ?', (ts,))
             self._last_cleanup = ts
+            if self._cache:
+                expired = [k for k, (info, _) in self._cache.items() if info['expires_at'] <= ts]
+                for k in expired:
+                    self._cache.pop(k, None)
             self._conn.commit()
             return int(cur.rowcount)
 
     def close(self) -> None:
         with self._lock:
+            self._cache.clear()
             with contextlib.suppress(Exception):
                 self._conn.close()
 
@@ -360,8 +434,9 @@ def load_html_templates(root_dir: Path = ROOT) -> dict[str, str]:
 class StreamSessionManager:
     """Generation-based preemptible scrcpy stream lifecycle manager."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, preempt_wait_timeout: float = STREAM_PREEMPT_WAIT_TIMEOUT) -> None:
         self._switch_lock = asyncio.Lock()
+        self._preempt_wait_timeout = max(1.0, float(preempt_wait_timeout))
         self._gen = 0
         self._active_ws: Any = None
         self._active_cancel: asyncio.Event | None = None
@@ -385,12 +460,14 @@ class StreamSessionManager:
             with contextlib.suppress(Exception):
                 await asyncio.wait_for(
                     old_ws.send_json({'type': 'error', 'message': message}),
-                    timeout=2.0,
+                    timeout=1.5,
                 )
             with contextlib.suppress(Exception):
-                await asyncio.wait_for(old_ws.close(), timeout=2.0)
-        with contextlib.suppress(asyncio.TimeoutError):
-            await asyncio.wait_for(old_done.wait(), timeout=8.0)
+                await asyncio.wait_for(old_ws.close(), timeout=1.5)
+        try:
+            await asyncio.wait_for(old_done.wait(), timeout=self._preempt_wait_timeout)
+        except asyncio.TimeoutError:
+            log.warning('%s_timeout gen=%d timeout=%.1fs', log_tag, self._gen, self._preempt_wait_timeout)
 
     async def acquire(self, ws, *, token_hash: str | None = None) -> tuple[int, asyncio.Event, asyncio.Event]:
         async with self._switch_lock:
@@ -464,6 +541,18 @@ def valid_session(request) -> bool:
     return SESSIONS.validate(token)
 
 
+async def valid_session_async(request) -> bool:
+    if SESSIONS is None:
+        return False
+    token = request.cookies.get(COOKIE, '')
+    peek = getattr(SESSIONS, 'validate_cached', None)
+    if callable(peek):
+        cached = peek(token)
+        if cached is not None:
+            return cached
+    return await asyncio.to_thread(SESSIONS.validate, token)
+
+
 def _normalize_forwarded_host(raw: str) -> str:
     host = (raw or '').split(',', 1)[0].strip().lower()
     if host.startswith('['):
@@ -524,7 +613,7 @@ async def security(request, handler):
         request.path in ('/login', '/logout', '/healthz')
         or request.path.startswith('/static/')
     )
-    if not is_public and not valid_session(request):
+    if not is_public and not await valid_session_async(request):
         if request.path == '/ws' or request.path.startswith('/api/'):
             return web.json_response(
                 {'code': 'unauthorized', 'detail': '登录已过期，请重新登录'},
@@ -560,15 +649,22 @@ async def security(request, handler):
         raise web.HTTPFound(BASE + 'login')
 
     response = await handler(request)
-    preview = request.path in ('/', '/preview')
-    cache_ctrl = 'public, max-age=60, must-revalidate' if request.path.startswith('/static/') else 'no-store'
-    response.headers.update({
-        'Cache-Control': cache_ctrl,
-        'X-Content-Type-Options': 'nosniff',
-        'Referrer-Policy': 'no-referrer',
-        'X-Frame-Options': 'SAMEORIGIN' if preview else 'DENY',
-        'Content-Security-Policy': _csp_header(preview),
-    })
+    stream_resp_cls = getattr(web, 'StreamResponse', None)
+    is_prepared_stream = (
+        isinstance(response, stream_resp_cls) and bool(getattr(response, 'prepared', False))
+        if stream_resp_cls is not None
+        else bool(getattr(response, 'prepared', False))
+    )
+    if not is_prepared_stream:
+        preview = request.path in ('/', '/preview')
+        cache_ctrl = 'public, max-age=60, must-revalidate' if request.path.startswith('/static/') else 'no-store'
+        response.headers.update({
+            'Cache-Control': cache_ctrl,
+            'X-Content-Type-Options': 'nosniff',
+            'Referrer-Policy': 'no-referrer',
+            'X-Frame-Options': 'SAMEORIGIN' if preview else 'DENY',
+            'Content-Security-Policy': _csp_header(preview),
+        })
     return response
 
 
@@ -832,11 +928,11 @@ async def read_bounded_lines(stream, *, chunk_size: int = 4096, max_line_bytes: 
             start = nl + 1
 
 
-async def _close_writer(writer) -> None:
+async def _close_writer(writer, *, timeout: float = 1.5) -> None:
     with contextlib.suppress(Exception):
         writer.close()
     with contextlib.suppress(Exception):
-        await asyncio.wait_for(writer.wait_closed(), timeout=2.0)
+        await asyncio.wait_for(writer.wait_closed(), timeout=timeout)
 
 
 async def stream(request):
@@ -917,7 +1013,7 @@ async def stream(request):
                 now_ts = time.monotonic()
                 if now_ts - last_session_check >= 15.0:
                     last_session_check = now_ts
-                    if not valid_session(request):
+                    if not await valid_session_async(request):
                         await ws.send_json({'type': 'error', 'message': '登录已过期，请刷新页面重新登录'})
                         return
                 header = await video.readexactly(12)
@@ -931,7 +1027,7 @@ async def stream(request):
             async for message in ws:
                 if cancel_ev.is_set():
                     return
-                if not valid_session(request):
+                if not await valid_session_async(request):
                     await ws.send_json({'type': 'error', 'message': '登录已过期，请刷新页面重新登录'})
                     return
                 if message.type == WSMsgType.TEXT:
@@ -980,29 +1076,39 @@ async def stream(request):
         for task in tasks:
             task.cancel()
         if tasks:
-            await asyncio.gather(*tasks, return_exceptions=True)
-        for writer in writers:
-            await _close_writer(writer)
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), timeout=2.0)
+        if writers:
+            await asyncio.gather(
+                *(_close_writer(writer, timeout=1.5) for writer in writers),
+                return_exceptions=True,
+            )
         if process and process.returncode is None:
             process.terminate()
             try:
-                await asyncio.wait_for(process.wait(), 5.0)
+                await asyncio.wait_for(process.wait(), timeout=STREAM_CLEANUP_STEP_TIMEOUT)
             except asyncio.TimeoutError:
                 abnormal_exit = True
                 process.kill()
-                await process.wait()
+                with contextlib.suppress(asyncio.TimeoutError):
+                    await asyncio.wait_for(process.wait(), timeout=1.5)
+        adb_cleanups = []
         if scid_hex:
-            with contextlib.suppress(Exception):
-                await adb(
+            adb_cleanups.append(
+                adb(
                     '-s', SERIAL, 'shell',
                     'pkill', '-f', f'com.genymobile.scrcpy.Server.*scid={scid_hex}',
-                    timeout=5,
+                    timeout=STREAM_CLEANUP_STEP_TIMEOUT,
                 )
+            )
         if port:
-            with contextlib.suppress(Exception):
-                await adb('-s', SERIAL, 'forward', '--remove', f'tcp:{port}', timeout=5)
+            adb_cleanups.append(
+                adb('-s', SERIAL, 'forward', '--remove', f'tcp:{port}', timeout=STREAM_CLEANUP_STEP_TIMEOUT)
+            )
+        if adb_cleanups:
+            await asyncio.gather(*adb_cleanups, return_exceptions=True)
         with contextlib.suppress(Exception):
-            await ws.close()
+            await asyncio.wait_for(ws.close(), timeout=1.5)
         STREAM_MANAGER.release(gen, done_ev)
         log.info('stream_end gen=%d', gen)
     return ws

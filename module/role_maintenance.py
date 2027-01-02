@@ -6,10 +6,11 @@ Pure stdlib so it works identically in both production and pure-Python CI tests.
 from __future__ import annotations
 
 from contextlib import closing
-from datetime import datetime
+from datetime import datetime, timedelta
 import json
 import os
 from pathlib import Path
+import re
 import sqlite3
 from typing import Any, Dict, Optional, Sequence
 
@@ -19,7 +20,9 @@ from module import role_store
 DEFAULT_BACKUP_KEEP_COUNT = 7
 DEFAULT_LOG_KEEP_DAYS = 14
 DEFAULT_DIAG_KEEP_DAYS = 21
+DEFAULT_JSONL_KEEP_DAYS = 90
 MIN_PRUNE_AGE_SECONDS = 48 * 3600
+_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 _LAST_COMPLETED_KEYS: set[tuple[str, str]] = set()
 
@@ -147,6 +150,83 @@ def prune_old_files(
     return deleted
 
 
+def prune_jsonl_by_date(
+    path: Path,
+    *,
+    keep_days: int = DEFAULT_JSONL_KEEP_DAYS,
+    now_dt: Optional[datetime] = None,
+) -> int:
+    """Atomically prune JSONL rows whose ``date``/``at`` is strictly older than ``keep_days``.
+
+    Rewrites the file only when stale rows actually exist so mtime/caches are untouched otherwise.
+    """
+    target = Path(path)
+    if not target.is_file() or target.is_symlink():
+        return 0
+
+    if now_dt is None:
+        ref_dt = now_naive_shanghai().replace(tzinfo=TZ)
+    elif now_dt.tzinfo is None:
+        ref_dt = now_dt.replace(tzinfo=TZ)
+    else:
+        ref_dt = now_dt.astimezone(TZ)
+
+    cutoff_date = (ref_dt.date() - timedelta(days=max(1, int(keep_days)))).strftime("%Y-%m-%d")
+
+    kept_lines: list[str] = []
+    pruned = 0
+    try:
+        orig_mode = target.stat().st_mode & 0o777
+        with target.open("r", encoding="utf-8", errors="replace") as fh:
+            for raw_line in fh:
+                s = raw_line.strip()
+                if not s:
+                    continue
+                rec_date = ""
+                try:
+                    rec = json.loads(s)
+                    if isinstance(rec, dict):
+                        cand = str(rec.get("date") or "").strip()[:10]
+                        if _DATE_RE.fullmatch(cand):
+                            rec_date = cand
+                        else:
+                            at_cand = str(rec.get("at") or "").strip()[:10]
+                            if _DATE_RE.fullmatch(at_cand):
+                                rec_date = at_cand
+                except Exception:
+                    rec_date = ""
+                if rec_date and rec_date < cutoff_date:
+                    pruned += 1
+                    continue
+                kept_lines.append(s)
+    except OSError:
+        return 0
+
+    if pruned == 0:
+        return 0
+
+    tmp = target.with_name(f".{target.name}.tmp.{os.getpid()}")
+    try:
+        payload = ("\n".join(kept_lines) + "\n") if kept_lines else ""
+        with tmp.open("w", encoding="utf-8") as out:
+            out.write(payload)
+            out.flush()
+            os.fsync(out.fileno())
+        try:
+            os.chmod(tmp, orig_mode or 0o600)
+        except OSError:
+            pass
+        os.replace(tmp, target)
+    except Exception:
+        try:
+            if tmp.exists():
+                tmp.unlink()
+        except OSError:
+            pass
+        raise
+    return pruned
+
+
 def run_daily_maintenance(
     *,
     db_path: Path,
@@ -157,8 +237,9 @@ def run_daily_maintenance(
     log_keep_days: int = DEFAULT_LOG_KEEP_DAYS,
     diag_keep_days: int = DEFAULT_DIAG_KEEP_DAYS,
     backup_keep_count: int = DEFAULT_BACKUP_KEEP_COUNT,
+    jsonl_keep_days: int = DEFAULT_JSONL_KEEP_DAYS,
 ) -> Dict[str, Any]:
-    """Execute one maintenance cycle (hot DB backup + log/diagnostic retention)."""
+    """Execute one maintenance cycle (hot DB backup + log/diagnostic/JSONL retention)."""
     if now_dt is None:
         now_dt = now_naive_shanghai().replace(tzinfo=TZ)
     elif now_dt.tzinfo is None:
@@ -185,12 +266,26 @@ def run_daily_maintenance(
         now_ts=now_ts,
         suffixes=None,
     )
+    rot_dir = Path(db_path).parent
+    dokan_pruned = prune_jsonl_by_date(
+        rot_dir / "dokan_records" / "records.jsonl",
+        keep_days=jsonl_keep_days,
+        now_dt=now_dt,
+    )
+    kekkai_pruned = prune_jsonl_by_date(
+        rot_dir / "kekkai_records.jsonl",
+        keep_days=jsonl_keep_days,
+        now_dt=now_dt,
+    )
     return {
         "day": day_str,
         "backup_path": str(backup_path) if backup_path else "",
         "backups_pruned": backups_pruned,
         "logs_pruned": logs_pruned,
         "diags_pruned": diags_pruned,
+        "jsonl_pruned": dokan_pruned + kekkai_pruned,
+        "dokan_records_pruned": dokan_pruned,
+        "kekkai_records_pruned": kekkai_pruned,
     }
 
 

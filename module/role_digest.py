@@ -14,6 +14,31 @@ _DOKAN_SHOT_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{6}_[A-Za-z0-9_-]
 _DIAG_TASK_RE = re.compile(r"^[A-Za-z0-9_]+$")
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
+_KEKKAI_JSONL_CACHE_MAX = 32
+_KA_ENABLE_CACHE_MAX = 256
+_KEKKAI_JSONL_CACHE: dict[
+    tuple[str, str],
+    tuple[tuple[int, int, int], tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]],
+] = {}
+_KA_ENABLE_CACHE: dict[str, tuple[tuple[int, int, int], bool | None]] = {}
+
+
+def _cache_put(cache: dict, key: Any, value: Any, *, limit: int) -> None:
+    if key in cache:
+        cache.pop(key, None)
+    elif len(cache) >= limit:
+        try:
+            cache.pop(next(iter(cache)), None)
+        except StopIteration:
+            pass
+    cache[key] = value
+
+
+def reset_digest_caches() -> None:
+    """Clear in-memory digest file caches (mainly for tests)."""
+    _KEKKAI_JSONL_CACHE.clear()
+    _KA_ENABLE_CACHE.clear()
+
 _STAGE_LABELS = {
     "EntryMap": "进图巡检",
     "PreStageEnd": "准点开刷",
@@ -338,15 +363,21 @@ def load_dokan_records(
                     continue
                 if not isinstance(raw, dict):
                     continue
+                raw_pid = str(raw.get("pid") or "").strip()
+                if target_pid and raw_pid != target_pid:
+                    continue
+                raw_date = str(raw.get("date") or "").strip()
+                if not raw_date:
+                    at_str = str(raw.get("at") or "").strip()
+                    if len(at_str) >= 10 and _DATE_RE.fullmatch(at_str[:10]):
+                        raw_date = at_str[:10]
+                if not raw_date:
+                    continue
+                if target_date and raw_date != target_date:
+                    continue
+                if cutoff_date and raw_date < cutoff_date:
+                    continue
                 rec = _enrich_dokan_record(raw, rotation_dir=rotation_dir)
-                if not rec["date"]:
-                    continue
-                if target_pid and rec["pid"] != target_pid:
-                    continue
-                if target_date and rec["date"] != target_date:
-                    continue
-                if cutoff_date and rec["date"] < cutoff_date:
-                    continue
                 records.append(rec)
     except OSError:
         return []
@@ -530,8 +561,17 @@ def _read_kekkai_jsonl(
     inv_by_pid: dict[str, dict[str, Any]] = {}
     util_by_pid: dict[str, dict[str, Any]] = {}
     util_date_match: dict[str, dict[str, Any]] = {}
-    if not path.is_file():
+    cache_key = (str(path), str(target_date or ""))
+    try:
+        st = path.stat()
+    except OSError:
+        _KEKKAI_JSONL_CACHE.pop(cache_key, None)
         return inv_by_pid, util_by_pid
+    stamp = (st.st_mtime_ns, st.st_size, st.st_ino)
+    cached = _KEKKAI_JSONL_CACHE.get(cache_key)
+    if cached is not None and cached[0] == stamp:
+        c_inv, c_util = cached[1]
+        return ({k: dict(v) for k, v in c_inv.items()}, {k: dict(v) for k, v in c_util.items()})
     try:
         with path.open("r", encoding="utf-8", errors="replace") as fh:
             for line in fh:
@@ -558,9 +598,15 @@ def _read_kekkai_jsonl(
                         if rdate == target_date or rat == target_date:
                             util_date_match[rpid] = rec
     except OSError:
-        pass
+        return inv_by_pid, util_by_pid
     for rpid, rec in util_date_match.items():
         util_by_pid[rpid] = rec
+    _cache_put(
+        _KEKKAI_JSONL_CACHE,
+        cache_key,
+        (stamp, ({k: dict(v) for k, v in inv_by_pid.items()}, {k: dict(v) for k, v in util_by_pid.items()})),
+        limit=_KEKKAI_JSONL_CACHE_MAX,
+    )
     return inv_by_pid, util_by_pid
 
 
@@ -730,12 +776,22 @@ def _read_kekkai_activation_enabled(
     pids: list[str],
     rotation_dir: Path | None = None,
 ) -> dict[str, bool]:
-    """Read per-role KekkaiActivation scheduler.enable from config/{pid}.json when available."""
+    """Read per-role KekkaiActivation scheduler.enable from config/{pid}.json with bounded (mtime_ns, size) cache."""
     cfg_root = _rotation_root(rotation_dir).parent
     out: dict[str, bool] = {}
     for rpid in pids:
         cfg_file = cfg_root / f"{rpid}.json"
-        if not cfg_file.is_file():
+        cache_key = str(cfg_file)
+        try:
+            st = cfg_file.stat()
+        except OSError:
+            _KA_ENABLE_CACHE.pop(cache_key, None)
+            continue
+        stamp = (st.st_mtime_ns, st.st_size, st.st_ino)
+        cached = _KA_ENABLE_CACHE.get(cache_key)
+        if cached is not None and cached[0] == stamp:
+            if cached[1] is not None:
+                out[rpid] = cached[1]
             continue
         try:
             data = json.loads(cfg_file.read_text(encoding="utf-8"))
@@ -744,8 +800,10 @@ def _read_kekkai_activation_enabled(
         if not isinstance(data, dict):
             continue
         sch = (data.get("kekkai_activation") or {}).get("scheduler")
-        if isinstance(sch, dict) and "enable" in sch:
-            out[rpid] = bool(sch.get("enable"))
+        val: bool | None = bool(sch.get("enable")) if (isinstance(sch, dict) and "enable" in sch) else None
+        _cache_put(_KA_ENABLE_CACHE, cache_key, (stamp, val), limit=_KA_ENABLE_CACHE_MAX)
+        if val is not None:
+            out[rpid] = val
     return out
 
 

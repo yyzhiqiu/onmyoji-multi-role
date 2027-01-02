@@ -1031,6 +1031,18 @@ class ScriptTask(GameUi, GeneralBattle, DemonEncounterAssets, SwitchSoul):
     def battle_wait(self, random_click_swipt_enable: bool) -> bool:
         # 重写
         from tasks.Component.GeneralBattle.battle_stuck_guard import BattleStuckGuard
+
+        def _set_screenshot_interval(interval=None):
+            setter = getattr(getattr(self, 'device', None), 'screenshot_interval_set', None)
+            if callable(setter):
+                try:
+                    if interval is None:
+                        setter()
+                    else:
+                        setter(interval)
+                except Exception as exc:
+                    logger.warning(f'Failed to set screenshot interval {interval!r}: {exc}')
+
         guard = BattleStuckGuard(max_extensions=10)
         guard.arm(self.device)
         self.device.click_record_clear()
@@ -1039,43 +1051,51 @@ class ScriptTask(GameUi, GeneralBattle, DemonEncounterAssets, SwitchSoul):
         check_timer = None
         saw_win = False
         deadline = time.monotonic() + 18 * 60
-        while time.monotonic() < deadline:
-            self.screenshot()
-            guard.keep_alive(self.device)
-            if self.appear(self.I_DE_WIN):
-                logger.info('Appear [demon encounter] win button')
-                self.ui_click_until_disappear(self.I_DE_WIN)
+        _set_screenshot_interval('combat')
+        try:
+            while time.monotonic() < deadline:
+                self.screenshot()
                 guard.keep_alive(self.device)
-                saw_win = True
-                check_timer = Timer(3)
-                check_timer.start()
-                continue
-            if self.appear_then_click(self.I_WIN, interval=1):
-                logger.info('Appear win button')
-                guard.keep_alive(self.device)
-                saw_win = True
-                check_timer = Timer(3)
-                check_timer.start()
-                continue
-            if self.appear(self.I_REWARD):
-                logger.info('Win battle')
-                self.ui_click_until_disappear(self.I_REWARD)
-                return True
+                if self.appear(self.I_DE_WIN):
+                    _set_screenshot_interval()
+                    logger.info('Appear [demon encounter] win button')
+                    self.ui_click_until_disappear(self.I_DE_WIN)
+                    guard.keep_alive(self.device)
+                    saw_win = True
+                    check_timer = Timer(3)
+                    check_timer.start()
+                    continue
+                if self.appear_then_click(self.I_WIN, interval=1):
+                    _set_screenshot_interval()
+                    logger.info('Appear win button')
+                    guard.keep_alive(self.device)
+                    saw_win = True
+                    check_timer = Timer(3)
+                    check_timer.start()
+                    continue
+                if self.appear(self.I_REWARD):
+                    _set_screenshot_interval()
+                    logger.info('Win battle')
+                    self.ui_click_until_disappear(self.I_REWARD)
+                    return True
 
-            # 失败的
-            if self.appear(self.I_FALSE):
-                logger.warning('False battle')
-                self.ui_click_until_disappear(self.I_FALSE)
-                return False
-            # 胜利结算后若已回到逢魔地图/首领界面或 3s 内无额外奖励弹窗，直接视为正常结算
-            if saw_win and (
-                self.appear(self.I_DE_LOCATION)
-                or self.appear(self.I_BOSS_BACK_WHITE)
-                or (check_timer and check_timer.reached())
-            ):
-                logger.info('DemonEncounter battle win settled')
-                return True
-        raise GameStuckError('逢魔战斗等待超过 18 分钟仍未结束')
+                # 失败的
+                if self.appear(self.I_FALSE):
+                    _set_screenshot_interval()
+                    logger.warning('False battle')
+                    self.ui_click_until_disappear(self.I_FALSE)
+                    return False
+                # 胜利结算后若已回到逢魔地图/首领界面或 3s 内无额外奖励弹窗，直接视为正常结算
+                if saw_win and (
+                    self.appear(self.I_DE_LOCATION)
+                    or self.appear(self.I_BOSS_BACK_WHITE)
+                    or (check_timer and check_timer.reached())
+                ):
+                    logger.info('DemonEncounter battle win settled')
+                    return True
+            raise GameStuckError('逢魔战斗等待超过 18 分钟仍未结束')
+        finally:
+            _set_screenshot_interval()
 
     @property
     def boss_type(self) -> str:

@@ -3,7 +3,7 @@ import { refreshAll } from "../services/poller.js";
 import { api, rvState } from "../state/store.js";
 import { $, $all } from "../ui/dom.js";
 import { confirmDialog } from "../ui/confirm-modal.js";
-import { chevRightSvg, extLinkSvg, imagePlaceholderSvg } from "../ui/icons.js";
+import { chevRightSvg, imagePlaceholderSvg, logIconSvg } from "../ui/icons.js";
 import { closeOverlay, openOverlay, registerOverlay } from "../ui/overlay.js";
 import { toast } from "../ui/toast.js";
 
@@ -13,6 +13,7 @@ let shotGallery = { items: [], idx: 0 };
 const callbacks = {
   openReauth: null,
   clearManualAuth: null,
+  openLogSheet: null,
   onRoleViewSync: null,
 };
 
@@ -200,12 +201,15 @@ function renderSheetContent() {
   acts.replaceChildren();
   links.replaceChildren();
 
-  const logA = document.createElement("a");
-  logA.href = api.roleLogUrl(r.id);
-  logA.target = "_blank";
-  logA.rel = "noopener";
-  logA.innerHTML = "最近日志" + extLinkSvg(12);
-  links.appendChild(logA);
+  const logBtn = document.createElement("button");
+  logBtn.type = "button";
+  logBtn.innerHTML = logIconSvg(13) + "<span>最近日志</span>";
+  logBtn.addEventListener("click", () => {
+    const pid = r.id;
+    closeCheckSheet();
+    if (callbacks.openLogSheet) callbacks.openLogSheet(pid);
+  });
+  links.appendChild(logBtn);
 
   if (isAuthItem) {
     const reauthMain = document.createElement("button");

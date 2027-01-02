@@ -7,6 +7,7 @@ import {
   detectApiBase,
   detectHomeUrl,
   detectLoginUrl,
+  fetchSystemHealth,
   isAuthExpiredResponse,
 } from "../../workbench/js/core/api-client.js";
 
@@ -152,5 +153,53 @@ describe("core/api-client", () => {
     });
     await assert.rejects(() => strictClient.saveTaskArg("r1", "Hunt", "scheduler", "priority", "integer", "bad"));
     assert.equal(badValCalls.length, 1);
+  });
+
+  it("fetchSystemHealth calls /role-catalog/system-health and gracefully returns null on 404 or error", async () => {
+    const requested = [];
+    const okClient = createApiClient({
+      base: "/android/task-api",
+      fetchImpl: async (url) => {
+        requested.push(url);
+        return makeResponse({
+          status: 200,
+          body: { ocr: { connected: true }, memory: { used_mb: 720, limit_mb: 4096 } },
+        });
+      },
+    });
+    const health = await okClient.fetchSystemHealth();
+    assert.deepEqual(requested, ["/android/task-api/role-catalog/system-health"]);
+    assert.equal(health.memory.used_mb, 720);
+
+    const notFoundClient = createApiClient({
+      base: "",
+      fetchImpl: async () => makeResponse({ status: 404, body: { detail: "Not Found" } }),
+    });
+    assert.equal(await notFoundClient.fetchSystemHealth(), null);
+
+    const brokenClient = createApiClient({
+      base: "",
+      fetchImpl: async () => {
+        throw new Error("ECONNREFUSED");
+      },
+    });
+    assert.equal(await brokenClient.fetchSystemHealth(), null);
+
+    // Standalone helper
+    const standalone = await fetchSystemHealth({
+      base: "/android/task-api/",
+      fetchImpl: async (url) => {
+        assert.equal(url, "/android/task-api/role-catalog/system-health");
+        return makeResponse({ status: 200, body: { ocr_mode: "shared" } });
+      },
+    });
+    assert.deepEqual(standalone, { ocr_mode: "shared" });
+    assert.equal(
+      await fetchSystemHealth({
+        base: "",
+        fetchImpl: async () => makeResponse({ status: 404, body: {} }),
+      }),
+      null,
+    );
   });
 });

@@ -11,6 +11,7 @@ import mimetypes
 import os
 import subprocess
 import sys
+import threading
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -234,11 +235,75 @@ async def _supervise_daily_digest(target_app: FastAPI) -> None:
             logger.warning(f"daily_digest supervisor error: {type(exc).__name__}: {exc}")
 
 
+def _supervise_ocr_server(
+    target_app: FastAPI,
+    *,
+    stop_event: threading.Event | None = None,
+    interval: float = 15.0,
+) -> None:
+    """Supervise the local OCR RPC server process with exponential backoff when StartOcrServer=True."""
+    ev = stop_event or getattr(target_app.state, "ocr_supervisor_stop", None) or threading.Event()
+    failures = 0
+    started_at = time.monotonic()
+
+    while not getattr(target_app.state, "shutting_down", False) and not ev.is_set():
+        if ev.wait(timeout=interval):
+            return
+        if getattr(target_app.state, "shutting_down", False) or ev.is_set():
+            return
+        try:
+            deploy_cfg = getattr(State, "deploy_config", None)
+            start_enabled = bool(getattr(deploy_cfg, "StartOcrServer", False))
+        except Exception:
+            start_enabled = False
+        if not start_enabled:
+            continue
+
+        try:
+            from module.ocr import rpc as ocr_rpc
+
+            status_info = ocr_rpc.ocr_server_status()
+        except Exception as exc:
+            logger.warning(f"ocr_server status check failed: {exc}")
+            continue
+
+        if status_info.get("alive"):
+            if failures and (time.monotonic() - started_at) >= 60.0:
+                failures = 0
+            continue
+
+        failures += 1
+        delay = min(60.0, float(2 ** min(failures - 1, 6)))
+        logger.error(
+            f"ocr_server is not alive; restarting in {delay:.0f}s (attempt {failures})"
+        )
+        if ev.wait(timeout=delay):
+            return
+        if getattr(target_app.state, "shutting_down", False) or ev.is_set():
+            return
+        try:
+            ok = ocr_rpc.ensure_ocr_server_started()
+            if ok:
+                started_at = time.monotonic()
+                logger.info("ocr_server restarted successfully")
+            else:
+                logger.error("ocr_server restart failed")
+        except Exception as exc:
+            logger.error(f"Failed to restart ocr_server: {exc}")
+
+
 async def on_startup():
     """
     app.state 的生命周期在定义app的时候就有了
     """
     from module.role_profiles import initialize
+
+    if not os.environ.get("ENGINE_INTERNAL_TOKEN", "").strip():
+        log_critical = getattr(logger, "critical", logger.error)
+        log_critical(
+            "SECURITY WARNING: ENGINE_INTERNAL_TOKEN is unset; OAS HTTP/WebSocket endpoints "
+            "are running without shared-token authentication."
+        )
 
     app.state.shutting_down = False
     await asyncio.to_thread(initialize)
@@ -250,17 +315,34 @@ async def on_startup():
     app.state.daily_digest_supervisor = asyncio.create_task(
         _supervise_daily_digest(app), name="daily_digest_supervisor"
     )
+    ocr_stop = threading.Event()
+    app.state.ocr_supervisor_stop = ocr_stop
+    ocr_thread = threading.Thread(
+        target=_supervise_ocr_server,
+        args=(app,),
+        kwargs={"stop_event": ocr_stop},
+        name="ocr_server_supervisor",
+        daemon=True,
+    )
+    app.state.ocr_server_supervisor = ocr_thread
+    ocr_thread.start()
     logger.info("OAS web service startup done")
 
 
 async def on_shutdown():
     app.state.shutting_down = True
+    ocr_stop = getattr(app.state, "ocr_supervisor_stop", None)
+    if ocr_stop is not None:
+        ocr_stop.set()
     for attr in ("dispatcher_supervisor", "daily_digest_supervisor"):
         supervisor = getattr(app.state, attr, None)
         if supervisor is not None and not supervisor.done():
             supervisor.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await supervisor
+    ocr_thread = getattr(app.state, "ocr_server_supervisor", None)
+    if ocr_thread is not None and ocr_thread.is_alive():
+        await asyncio.to_thread(ocr_thread.join, 2.0)
 
     process = getattr(app.state, "role_dispatcher", None)
     if process and process.poll() is None:
@@ -321,11 +403,24 @@ def _check_db_ok() -> bool:
         return False
 
 
+def _check_ocr_status() -> tuple[bool, bool]:
+    try:
+        from module.ocr import rpc as ocr_rpc
+
+        info = ocr_rpc.ocr_server_status()
+        enabled = bool(info.get("enabled") or info.get("start_enabled"))
+        alive = bool(info.get("alive"))
+        return enabled, alive
+    except Exception:
+        return False, False
+
+
 @app.get("/healthz")
 async def healthz():
     proc = getattr(app.state, "role_dispatcher", None)
     dispatcher_alive = bool(proc is not None and proc.poll() is None)
     db_ok = await asyncio.to_thread(_check_db_ok)
+    ocr_enabled, ocr_alive = await asyncio.to_thread(_check_ocr_status)
     healthy = db_ok and dispatcher_alive
     return JSONResponse(
         status_code=status.HTTP_200_OK if healthy else status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -333,6 +428,8 @@ async def healthz():
             "ok": healthy,
             "dispatcher_alive": dispatcher_alive,
             "db_ok": db_ok,
+            "ocr_server_enabled": ocr_enabled,
+            "ocr_server_alive": ocr_alive,
         },
         headers={"Cache-Control": "no-store"},
     )

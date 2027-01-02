@@ -731,7 +731,7 @@ class TestDeliverable3LiveStepLiteBoardCacheAndSummaries(unittest.TestCase):
                     ov_lite = rb.overview(lite=True)
                     ov_full = rb.overview(lite=False)
 
-                expected_lite_keys = {"roles", "live", "service", "ready", "next", "blocked", "digest", "at", "now"}
+                expected_lite_keys = {"roles", "live", "service", "ready", "next", "blocked", "quiet", "digest", "at", "now"}
                 self.assertEqual(set(ov_lite.keys()), expected_lite_keys)
                 self.assertIsNotNone(ov_lite["live"])
                 step = ov_lite["live"]["step"]

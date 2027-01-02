@@ -111,6 +111,8 @@ jobs:
         run: |
           PURE_TESTS=(
             tests/test_activation_rule.py
+            tests/test_audit_p0_backend.py
+            tests/test_audit_p0_tasks_and_webcontrol.py
             tests/test_backend_reliability_accuracy_i18n.py
             tests/test_charisma_seimei_fan.py
             tests/test_core_orchestrator_hardening.py
