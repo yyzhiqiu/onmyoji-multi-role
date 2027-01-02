@@ -102,13 +102,21 @@ def _coerce_tokens(tokens: Iterable[Any] | None) -> list[OcrToken]:
     return out
 
 
+_BAG_SIDEBAR_MARKERS = ("最近", "限时", "兑换", "资源", "综合", "搜索全部")
+
+
 def is_bag_page(tokens: Iterable[Any], *, frame_w: int = 1280, frame_h: int = 720) -> bool:
-    """Return True when top-left OCR header identifies 纳物库."""
+    """Return True when OCR identifies 纳物库 (top-left header OR crisp left-sidebar tabs)."""
+    sidebar_hits: set[str] = set()
     for tok in _coerce_tokens(tokens):
         if tok.cx <= frame_w * 0.35 and tok.cy <= frame_h * 0.14:
-            if "纳物库" in tok.text or "纳物" in tok.text:
+            if "纳物库" in tok.text or "纳物" in tok.text or "物库" in tok.text:
                 return True
-    return False
+        if tok.cx <= frame_w * 0.35 and tok.cy >= frame_h * 0.12:
+            for kw in _BAG_SIDEBAR_MARKERS:
+                if kw in tok.text:
+                    sidebar_hits.add(kw)
+    return len(sidebar_hits) >= 2
 
 
 def find_bag_entry_point(

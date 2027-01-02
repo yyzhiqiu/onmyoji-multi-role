@@ -83,6 +83,12 @@ class TestResourceParsingAndTrends(unittest.TestCase):
                 rr = load_module_from_path("module.role_resources", REPO_ROOT / "module" / "role_resources.py")
 
                 self.assertTrue(rr.is_bag_page([{"text": "纳物库", "cx": 165, "cy": 38}]))
+                # Sidebar crisp-font fallback when stylized calligraphy '纳物库' is missed by OCR
+                self.assertTrue(rr.is_bag_page([
+                    {"text": "最近", "cx": 220, "cy": 210},
+                    {"text": "限时", "cx": 220, "cy": 270},
+                    {"text": "资源", "cx": 220, "cy": 390},
+                ]))
                 self.assertFalse(rr.is_bag_page([{"text": "商店", "cx": 165, "cy": 38}]))
                 self.assertEqual(rr.find_bag_entry_point([{"text": "纳物库", "cx": 290, "cy": 670}]), (290, 650))
 

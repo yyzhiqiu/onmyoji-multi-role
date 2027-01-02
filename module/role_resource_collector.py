@@ -60,18 +60,37 @@ def _tap(device: Any, x: int, y: int, label: str) -> None:
     device.click(x=int(x), y=int(y), control_name=label)
 
 
-def _open_bag_from_yard(device: Any) -> bool:
-    """Open 纳物库 from courtyard via bottom scroll OCR lookup."""
+def _is_bag_frame(img: Any) -> tuple[bool, list[OcrToken]]:
+    fw, fh = _frame_dims(img)
+    # Scan left third (covers both top-left calligraphy '纳物库' and crisp sidebar tabs 最近/限时/兑换/资源/综合)
+    left_toks = _ocr_frame_tokens(img, roi=(0, 0, int(fw * 0.35), int(fh * 0.90)))
+    return is_bag_page(left_toks, frame_w=fw, frame_h=fh), left_toks
+
+
+def _save_debug_frame(img: Any, pid: str) -> None:
+    if img is None or not pid:
+        return
+    try:
+        from module.role_dispatcher import save_task_frame
+        save_task_frame(img, pid, "ResourceDebug")
+    except Exception:
+        pass
+
+
+def _open_bag_from_yard(device: Any, *, pid: str = "") -> bool:
+    """Open 纳物库 from courtyard via bottom scroll OCR lookup (waits for scroll settle)."""
     from tasks.GameUi.assets import GameUiAssets
 
     img = device.screenshot()
     fw, fh = _frame_dims(img)
-    if is_bag_page(_ocr_frame_tokens(img, roi=(0, 0, int(fw * 0.35), int(fh * 0.14))), frame_w=fw, frame_h=fh):
+    in_bag, _ = _is_bag_frame(img)
+    if in_bag:
         return True
 
     # 1. Check whether bottom scroll already exposes 纳物库
     bottom_roi = (0, int(fh * 0.72), fw, fh)
     pt = find_bag_entry_point(_ocr_frame_tokens(img, roi=bottom_roi), frame_w=fw, frame_h=fh)
+    opened_scroll = False
 
     if pt is None:
         # Expand bottom scroll if closed
@@ -85,37 +104,70 @@ def _open_bag_from_yard(device: Any) -> bool:
             _tap(device, rx + rw // 2, ry + rh // 2, "展开庭院卷轴")
         else:
             _tap(device, _FALLBACK_SCROLL_TOGGLE[0], _FALLBACK_SCROLL_TOGGLE[1], "展开庭院卷轴兜底")
+        opened_scroll = True
 
-        deadline = time.monotonic() + 5.0
+        deadline = time.monotonic() + 9.0
         while time.monotonic() < deadline:
-            time.sleep(0.7)
+            time.sleep(0.9)
             img = device.screenshot()
             fw, fh = _frame_dims(img)
             bottom_roi = (0, int(fh * 0.72), fw, fh)
             pt = find_bag_entry_point(_ocr_frame_tokens(img, roi=bottom_roi), frame_w=fw, frame_h=fh)
             if pt is not None:
                 break
-            # Some courtyard layouts place 纳物库 slightly higher or in top-right; scan full frame on last retry
-            if deadline - time.monotonic() < 1.2:
+            if deadline - time.monotonic() < 2.0:
                 pt = find_bag_entry_point(_ocr_frame_tokens(img), frame_w=fw, frame_h=fh)
                 if pt is not None:
                     break
 
     if pt is None:
         logger.warning("资源盘点 | 庭院未找到「纳物库」入口，跳过本次盘点")
+        _save_debug_frame(img, pid)
         return False
 
-    time.sleep(0.4)
-    _tap(device, pt[0], pt[1], "打开纳物库")
-    deadline = time.monotonic() + 6.0
-    while time.monotonic() < deadline:
-        time.sleep(0.65)
-        img = device.screenshot()
+    # Wait for soft-rendered scroll expansion animation to settle before clicking
+    if opened_scroll:
+        for _ in range(2):
+            time.sleep(0.55)
+            img = device.screenshot()
+            fw, fh = _frame_dims(img)
+            nxt_pt = find_bag_entry_point(
+                _ocr_frame_tokens(img, roi=(0, int(fh * 0.72), fw, fh)),
+                frame_w=fw,
+                frame_h=fh,
+            )
+            if nxt_pt is None:
+                break
+            if abs(nxt_pt[0] - pt[0]) <= 8 and abs(nxt_pt[1] - pt[1]) <= 8:
+                pt = nxt_pt
+                break
+            pt = nxt_pt
+
+    for click_try in range(2):
+        _tap(device, pt[0], pt[1], "打开纳物库")
+        deadline = time.monotonic() + 6.5
+        last_toks: list[OcrToken] = []
+        while time.monotonic() < deadline:
+            time.sleep(0.9)
+            img = device.screenshot()
+            in_bag, last_toks = _is_bag_frame(img)
+            if in_bag:
+                return True
+        # Re-check whether 纳物库 is still visible in bottom scroll before retrying click
         fw, fh = _frame_dims(img)
-        hdr_toks = _ocr_frame_tokens(img, roi=(0, 0, int(fw * 0.35), int(fh * 0.14)))
-        if is_bag_page(hdr_toks, frame_w=fw, frame_h=fh):
-            return True
-    logger.warning("资源盘点 | 点击纳物库后未进入纳物库界面")
+        retry_pt = find_bag_entry_point(
+            _ocr_frame_tokens(img, roi=(0, int(fh * 0.72), fw, fh)),
+            frame_w=fw,
+            frame_h=fh,
+        )
+        if retry_pt is not None and click_try == 0:
+            pt = retry_pt
+            logger.info(f"资源盘点 | 首次点击未切换，重试点击纳物库 ({pt[0]}, {pt[1]})")
+            continue
+        sample = [t.text for t in last_toks[:8]]
+        logger.warning(f"资源盘点 | 点击纳物库后未进入纳物库界面 (左侧OCR={sample})")
+        _save_debug_frame(img, pid)
+        return False
     return False
 
 
@@ -195,8 +247,8 @@ def _exit_bag_to_yard(config: Any, device: Any) -> bool:
         except Exception:
             pass
         img = device.screenshot()
-        fw, fh = _frame_dims(img)
-        if not is_bag_page(_ocr_frame_tokens(img, roi=(0, 0, int(fw * 0.35), int(fh * 0.14))), frame_w=fw, frame_h=fh):
+        in_bag, _ = _is_bag_frame(img)
+        if not in_bag:
             try:
                 if vision_kind(vision_frame()) == "yard":
                     return True
@@ -212,9 +264,9 @@ def _exit_bag_to_yard(config: Any, device: Any) -> bool:
         return False
 
 
-def capture_resources_in_bag(config: Any, device: Any) -> dict[str, int | None] | None:
+def capture_resources_in_bag(config: Any, device: Any, *, pid: str = "") -> dict[str, int | None] | None:
     """Open 纳物库 from courtyard, read 蓝票/金币/体力/勾玉, and return to courtyard."""
-    if not _open_bag_from_yard(device):
+    if not _open_bag_from_yard(device, pid=pid):
         return None
 
     try:
@@ -282,7 +334,7 @@ def maybe_capture_daily_resources(
         if isinstance(row, dict):
             role_label = f"{row.get('zone', '')} · {row.get('manual_name') or row.get('name') or pid[:6]}".strip(" ·")
         logger.info(f"资源盘点 | {role_label or pid[:6]} | 今日首次任务收尾，顺路进纳物库记录资源 (第 {attempt} 次尝试)")
-        captured = capture_resources_in_bag(config, device)
+        captured = capture_resources_in_bag(config, device, pid=pid)
         if not captured or all(captured.get(k) is None for k in ("jade", "ap", "blue_tickets", "gold")):
             logger.warning(f"资源盘点 | {role_label or pid[:6]} | 本次未识别到有效资源数值")
             return None
