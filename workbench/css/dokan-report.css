@@ -1017,6 +1017,24 @@
   display: block;
   color: var(--rt-color);
   user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.rt-hit-col,
+.rt-pt {
+  outline: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.rt-hit-col:focus,
+.rt-pt:focus {
+  outline: none;
+}
+
+.rt-hit-col:focus-visible {
+  outline: none;
+  fill: var(--accent-soft);
+  fill-opacity: 0.35;
 }
 
 .rt-grid {

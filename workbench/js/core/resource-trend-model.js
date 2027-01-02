@@ -226,7 +226,7 @@ export function buildResourceChartModel(payload, opts = {}) {
 
   const width = 440;
   const height = 246;
-  const padLeft = 44;
+  const padLeft = 48;
   const padRight = 14;
   const padTop = 18;
   const padBottom = 28;

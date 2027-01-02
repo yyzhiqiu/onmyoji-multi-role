@@ -43,7 +43,7 @@ function buildSingleSvgHtml(model, activeIdx, animate) {
     .map(
       (tk) =>
         `<line class="rt-grid" x1="${padLeft}" y1="${tk.y}" x2="${width - padRight}" y2="${tk.y}"/>` +
-        `<text class="rt-axis-y num" x="${padLeft - 7}" y="${tk.y + 4}" text-anchor="end">${esc(tk.label)}</text>`,
+        `<text class="rt-axis-y num" x="${padLeft - 10}" y="${tk.y + 4}" text-anchor="end">${esc(tk.label)}</text>`,
     )
     .join("");
 
@@ -104,7 +104,7 @@ function buildCompareSvgHtml(model, activeDateIdx, animate) {
     .map(
       (tk) =>
         `<line class="rt-grid" x1="${padLeft}" y1="${tk.y}" x2="${width - padRight}" y2="${tk.y}"/>` +
-        `<text class="rt-axis-y num" x="${padLeft - 7}" y="${tk.y + 4}" text-anchor="end">${esc(tk.label)}</text>`,
+        `<text class="rt-axis-y num" x="${padLeft - 10}" y="${tk.y + 4}" text-anchor="end">${esc(tk.label)}</text>`,
     )
     .join("");
 
