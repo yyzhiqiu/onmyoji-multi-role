@@ -57,6 +57,25 @@ LISTEN_HOST = os.environ.get('LISTEN_HOST', '0.0.0.0').strip() or '0.0.0.0'
 LISTEN_PORT = _parse_bounded_int_env('LISTEN_PORT', 8080, low=1, high=65535)
 EXITGATE_HUB_URL = os.environ.get('EXITGATE_HUB_URL', '').strip().rstrip('/')
 LOCAL_DEVICE_NAME = os.environ.get('LOCAL_DEVICE_NAME', '云端云手机').strip() or '云端云手机'
+
+
+def parse_device_aliases(raw: str | None = None) -> dict[str, str]:
+    """Parse DEVICE_ALIASES env var ('id1=别名1,id2=别名2') into a sanitized mapping."""
+    source = os.environ.get('DEVICE_ALIASES', '') if raw is None else raw
+    aliases: dict[str, str] = {}
+    for entry in str(source or '').split(','):
+        token = entry.strip()
+        if not token or '=' not in token:
+            continue
+        dev_id, label = token.split('=', 1)
+        dev_id = dev_id.strip()
+        label = label.strip()
+        if dev_id and label and len(label) <= 32:
+            aliases[dev_id] = label
+    return aliases
+
+
+DEVICE_ALIASES = parse_device_aliases()
 DEVICES_CACHE_TTL = 3.0
 MAX_ACTIVE_SESSIONS = 64
 MAX_TRACKED_IPS = 2048
@@ -608,7 +627,7 @@ async def list_available_devices(*, force_refresh: bool = False) -> list[dict[st
     global _devices_cache
     async with _devices_lock:
         now = time.monotonic()
-        cache_key = (EXITGATE_HUB_URL, LOCAL_DEVICE_NAME, SERIAL)
+        cache_key = (EXITGATE_HUB_URL, LOCAL_DEVICE_NAME, SERIAL, tuple(sorted(DEVICE_ALIASES.items())))
         if (
             not force_refresh
             and _devices_cache is not None
@@ -639,6 +658,7 @@ async def list_available_devices(*, force_refresh: bool = False) -> list[dict[st
                         )
                         continue
                     model = str(item.get('model') or '').strip()
+                    display_name = DEVICE_ALIASES.get(node_name) or model or node_name
                     raw_batt = item.get('battery_pct')
                     battery_pct = (
                         int(raw_batt)
@@ -655,7 +675,7 @@ async def list_available_devices(*, force_refresh: bool = False) -> list[dict[st
                     seen_ids.add(node_name)
                     result.append({
                         'id': node_name,
-                        'name': model or node_name,
+                        'name': display_name,
                         'serial': listen_addr,
                         'kind': 'remote',
                         'online': bool(item.get('online', False)),

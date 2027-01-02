@@ -189,6 +189,7 @@ class TestWebControlMultiDevice(unittest.TestCase):
         "LISTEN_PORT",
         "EXITGATE_HUB_URL",
         "LOCAL_DEVICE_NAME",
+        "DEVICE_ALIASES",
         "ANDROID_SERIAL",
     )
 
@@ -209,7 +210,7 @@ class TestWebControlMultiDevice(unittest.TestCase):
             encoding="utf-8",
         )
         self._saved_env = {k: os.environ.get(k) for k in self._ENV_KEYS}
-        for k in ("LISTEN_HOST", "LISTEN_PORT", "EXITGATE_HUB_URL", "LOCAL_DEVICE_NAME", "ANDROID_SERIAL"):
+        for k in ("LISTEN_HOST", "LISTEN_PORT", "EXITGATE_HUB_URL", "LOCAL_DEVICE_NAME", "DEVICE_ALIASES", "ANDROID_SERIAL"):
             os.environ.pop(k, None)
         os.environ["WEB_AUTH_FILE"] = str(self.auth_file)
         os.environ["STATE_DIR"] = str(self.state_dir)
@@ -282,6 +283,7 @@ class TestWebControlMultiDevice(unittest.TestCase):
         os.environ["LISTEN_HOST"] = "127.0.0.1"
         os.environ["LISTEN_PORT"] = "18080"
         os.environ["LOCAL_DEVICE_NAME"] = "主控云机"
+        os.environ["DEVICE_ALIASES"] = "android-xiaomi-m2007j17c=小米手机,badentry,foo=bar"
         os.environ["EXITGATE_HUB_URL"] = "http://127.0.0.1:18200/"
         with isolated_modules({"aiohttp": _make_aiohttp_stub()}, clear_prefixes=("web_control_md_cfg",)):
             mod = load_module_from_path("web_control_md_cfg", repo_path("web-control", "app.py"))
@@ -289,6 +291,7 @@ class TestWebControlMultiDevice(unittest.TestCase):
                 self.assertEqual(mod.LISTEN_HOST, "127.0.0.1")
                 self.assertEqual(mod.LISTEN_PORT, 18080)
                 self.assertEqual(mod.LOCAL_DEVICE_NAME, "主控云机")
+                self.assertEqual(mod.DEVICE_ALIASES, {"android-xiaomi-m2007j17c": "小米手机", "foo": "bar"})
                 self.assertEqual(mod.EXITGATE_HUB_URL, "http://127.0.0.1:18200")
             finally:
                 if mod.SESSIONS is not None:
