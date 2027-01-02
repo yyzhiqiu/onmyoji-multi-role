@@ -9,16 +9,33 @@ Centralizes:
 """
 from __future__ import annotations
 
+import importlib.util
+from pathlib import Path
+import sys
 import time
 from typing import Optional
 
 from module.base.timer import Timer
 from module.logger import logger
-from module.weekly_share import (
-    has_shared_this_week,
-    mark_shared_this_week,
-    resolve_task_pid,
-)
+
+try:
+    from module.weekly_share import (
+        has_shared_this_week,
+        mark_shared_this_week,
+        resolve_task_pid,
+    )
+except ImportError:
+    _ws_spec = importlib.util.spec_from_file_location(
+        "_weekly_share_fallback",
+        Path(__file__).resolve().parents[2] / "module" / "weekly_share.py",
+    )
+    _ws_mod = importlib.util.module_from_spec(_ws_spec)
+    sys.modules[_ws_spec.name] = _ws_mod
+    _ws_spec.loader.exec_module(_ws_mod)
+    has_shared_this_week = _ws_mod.has_shared_this_week
+    mark_shared_this_week = _ws_mod.mark_shared_this_week
+    resolve_task_pid = _ws_mod.resolve_task_pid
+
 from tasks.GameUi.page import page_area_boss, page_main, page_secret_zones
 from tasks.WeeklyTrifles.assets import WeeklyTriflesAssets
 

@@ -9,9 +9,34 @@ Kept 100% free of ``cv2`` / ``numpy`` imports so pure-Python CI suites run direc
 from __future__ import annotations
 
 from datetime import datetime
+import importlib.util
+from pathlib import Path
+import sys
 
-from module.role_clock import now_shanghai, to_shanghai
-from module.role_store import database
+try:
+    from module.role_clock import now_shanghai, to_shanghai
+except ImportError:
+    _rc_spec = importlib.util.spec_from_file_location(
+        "_weekly_share_role_clock",
+        Path(__file__).resolve().parent / "role_clock.py",
+    )
+    _rc_mod = importlib.util.module_from_spec(_rc_spec)
+    sys.modules[_rc_spec.name] = _rc_mod
+    _rc_spec.loader.exec_module(_rc_mod)
+    now_shanghai = _rc_mod.now_shanghai
+    to_shanghai = _rc_mod.to_shanghai
+
+try:
+    from module.role_store import database
+except ImportError:
+    _rs_spec = importlib.util.spec_from_file_location(
+        "_weekly_share_role_store",
+        Path(__file__).resolve().parent / "role_store.py",
+    )
+    _rs_mod = importlib.util.module_from_spec(_rs_spec)
+    sys.modules[_rs_spec.name] = _rs_mod
+    _rs_spec.loader.exec_module(_rs_mod)
+    database = _rs_mod.database
 
 VALID_SHARE_KINDS = frozenset({"area_boss", "secret", "collect"})
 

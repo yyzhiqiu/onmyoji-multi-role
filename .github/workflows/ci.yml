@@ -149,6 +149,7 @@ jobs:
             tests/test_vision_and_tasks_hardening.py
             tests/test_web_control_security.py
             tests/test_weekly_and_richman.py
+            tests/test_weekly_share_and_secret.py
             tests/test_welfare_dokan.py
             tests/test_workbench_enhancements.py
           )

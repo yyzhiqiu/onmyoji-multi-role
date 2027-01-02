@@ -20,11 +20,25 @@ from tasks.GameUi.page import (
     random_click,
 )
 from tasks.WeeklyTrifles.assets import WeeklyTriflesAssets
-from tasks.WeeklyTrifles.share_actions import (
-    click_weekly_share,
-    share_area_boss_inline,
-    share_secret_inline,
-)
+try:
+    from tasks.WeeklyTrifles.share_actions import (
+        click_weekly_share,
+        share_area_boss_inline,
+        share_secret_inline,
+    )
+except ImportError:
+    import importlib.util as _ilu
+    from pathlib import Path as _Path
+
+    _sa_spec = _ilu.spec_from_file_location(
+        '_wt_share_actions_fallback',
+        _Path(__file__).resolve().parent / 'share_actions.py',
+    )
+    _sa_mod = _ilu.module_from_spec(_sa_spec)
+    _sa_spec.loader.exec_module(_sa_mod)
+    click_weekly_share = _sa_mod.click_weekly_share
+    share_area_boss_inline = _sa_mod.share_area_boss_inline
+    share_secret_inline = _sa_mod.share_secret_inline
 
 
 class ScriptTask(GameUi, WeeklyTriflesAssets):
