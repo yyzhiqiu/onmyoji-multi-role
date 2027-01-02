@@ -714,7 +714,13 @@ def _parse_screen_size(raw: Any) -> tuple[int, int]:
     return 1280, 720
 
 
-def build_scrcpy_command(serial: str, scid_hex: str, *, kind: str = 'local') -> list[str]:
+def build_scrcpy_command(
+    serial: str,
+    scid_hex: str,
+    *,
+    kind: str = 'local',
+    include_codec_options: bool = True,
+) -> list[str]:
     is_remote = kind == 'remote'
     args = [
         'adb', '-s', serial, 'shell', f'CLASSPATH={REMOTE_SCRCPY_JAR}',
@@ -722,12 +728,19 @@ def build_scrcpy_command(serial: str, scid_hex: str, *, kind: str = 'local') -> 
         f'scid={scid_hex}', 'tunnel_forward=true', 'audio=false', 'control=true',
         'cleanup=true',
         'send_device_meta=false', 'send_codec_meta=true', 'send_frame_meta=true',
-        'video_codec=h264', 'video_codec_options=profile=1', 'max_size=1280',
+        'video_codec=h264',
+    ]
+    if include_codec_options:
+        # Android MediaFormat requires KEY_LEVEL alongside KEY_PROFILE; omitting level fails
+        # on Qualcomm/vendor OMX encoders (MediaCodec$CodecException 0x80001001).
+        args.append('video_codec_options=profile=1,level=4096')
+    args.extend([
+        'max_size=1280',
         f'video_bit_rate={"800000" if is_remote else "1500000"}',
         f'max_fps={"12" if is_remote else "15"}',
         'stay_awake=true',
         'clipboard_autosync=false', 'log_level=warn',
-    ]
+    ])
     if is_remote:
         args.append('power_off_on_close=false')
     return args
@@ -1236,105 +1249,184 @@ async def stream(request):
         connect_msg = '正在连接安卓…' if device_kind == 'local' else f'正在连接 {device_name}…'
         await ws.send_json({'type': 'status', 'message': connect_msg})
         await connect_device(serial)
-        await ensure_scrcpy_jar(serial)
 
-        scid = secrets.randbelow(0x7FFFFFFF)
-        scid_hex = f'{scid:08x}'
-        socket_name = f'scrcpy_{scid_hex}'
-        port = int(await adb('-s', serial, 'forward', 'tcp:0', 'localabstract:' + socket_name))
-        scrcpy_cmd = build_scrcpy_command(serial, scid_hex, kind=device_kind)
-        process = await asyncio.create_subprocess_exec(
-            *scrcpy_cmd,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.STDOUT,
-        )
-
-        # ADB forward 可早于安卓端 socket 就绪；在 20 秒总截止时间内握手。
-        deadline = time.monotonic() + SCRCPY_STARTUP_DEADLINE
-        video = None
-        while True:
-            if ws.closed or cancel_ev.is_set():
-                raise asyncio.CancelledError('Stream cancelled during startup')
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise RuntimeError('投屏连接超时')
-            vw = None
+        for include_codec_options in (True, False):
+            process = None
+            writers = []
+            tasks = []
+            port = None
+            scid_hex = None
+            sent_video_frame = False
+            should_retry = False
             try:
-                video, vw = await asyncio.wait_for(
-                    asyncio.open_connection('127.0.0.1', port),
-                    timeout=min(2.0, remaining),
+                await ensure_scrcpy_jar(serial)
+
+                scid = secrets.randbelow(0x7FFFFFFF)
+                scid_hex = f'{scid:08x}'
+                socket_name = f'scrcpy_{scid_hex}'
+                port = int(await adb('-s', serial, 'forward', 'tcp:0', 'localabstract:' + socket_name))
+                scrcpy_cmd = build_scrcpy_command(
+                    serial,
+                    scid_hex,
+                    kind=device_kind,
+                    include_codec_options=include_codec_options,
                 )
-                await asyncio.wait_for(video.readexactly(1), timeout=min(2.0, max(0.2, deadline - time.monotonic())))
-                writers.append(vw)
-                break
-            except (OSError, asyncio.IncompleteReadError, asyncio.TimeoutError):
-                if vw is not None:
-                    await _close_writer(vw)
-                if process.returncode is not None:
-                    raise RuntimeError('投屏进程未能启动')
-                if ws.closed or cancel_ev.is_set():
-                    raise asyncio.CancelledError('Stream cancelled during handshake')
-                await asyncio.sleep(min(0.25, max(0.05, deadline - time.monotonic())))
+                process = await asyncio.create_subprocess_exec(
+                    *scrcpy_cmd,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.STDOUT,
+                )
 
-        control, cw = await asyncio.wait_for(asyncio.open_connection('127.0.0.1', port), timeout=5.0)
-        writers.append(cw)
-
-        codec, width, height = struct.unpack('>III', await asyncio.wait_for(video.readexactly(12), 20.0))
-        if codec != 0x68323634:
-            raise RuntimeError('不支持的视频编码')
-        await ws.send_json({'type': 'video', 'width': width, 'height': height})
-
-        async def forward_video():
-            last_session_check = time.monotonic()
-            while not cancel_ev.is_set():
-                now_ts = time.monotonic()
-                if now_ts - last_session_check >= 15.0:
-                    last_session_check = now_ts
-                    if not await valid_session_async(request):
-                        await ws.send_json({'type': 'error', 'message': '登录已过期，请刷新页面重新登录'})
-                        return
-                header = await video.readexactly(12)
-                length = struct.unpack('>I', header[8:])[0]
-                if length > 8 * 1024 * 1024:
-                    raise ValueError('Oversized video frame')
-                payload = await video.readexactly(length)
-                await asyncio.wait_for(ws.send_bytes(header + payload), 20.0)
-
-        async def read_inputs():
-            async for message in ws:
-                if cancel_ev.is_set():
-                    return
-                if not await valid_session_async(request):
-                    await ws.send_json({'type': 'error', 'message': '登录已过期，请刷新页面重新登录'})
-                    return
-                if message.type == WSMsgType.TEXT:
+                # ADB forward 可早于安卓端 socket 就绪；在 20 秒总截止时间内握手。
+                deadline = time.monotonic() + SCRCPY_STARTUP_DEADLINE
+                video = None
+                while True:
+                    if ws.closed or cancel_ev.is_set():
+                        raise asyncio.CancelledError('Stream cancelled during startup')
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise RuntimeError('投屏连接超时')
+                    vw = None
                     try:
-                        await handle_input(json.loads(message.data), cw)
-                    except (ValueError, KeyError, TypeError, AttributeError, json.JSONDecodeError):
-                        await ws.send_json({'type': 'error', 'message': '操作参数不正确'})
+                        video, vw = await asyncio.wait_for(
+                            asyncio.open_connection('127.0.0.1', port),
+                            timeout=min(2.0, remaining),
+                        )
+                        await asyncio.wait_for(
+                            video.readexactly(1),
+                            timeout=min(2.0, max(0.2, deadline - time.monotonic())),
+                        )
+                        writers.append(vw)
+                        break
+                    except (OSError, asyncio.IncompleteReadError, asyncio.TimeoutError):
+                        if vw is not None:
+                            await _close_writer(vw)
+                        if process.returncode is not None:
+                            raise RuntimeError('投屏进程未能启动')
+                        if ws.closed or cancel_ev.is_set():
+                            raise asyncio.CancelledError('Stream cancelled during handshake')
+                        await asyncio.sleep(min(0.25, max(0.05, deadline - time.monotonic())))
 
-        async def drain_control():
-            while not cancel_ev.is_set() and await control.read(65536):
-                pass
+                control, cw = await asyncio.wait_for(asyncio.open_connection('127.0.0.1', port), timeout=5.0)
+                writers.append(cw)
 
-        async def process_output():
-            # 只保留服务错误；使用有界分块读取防止长行 OOM；绝不输出输入事件或认证信息。
-            assert process.stdout is not None
-            async for raw_line in read_bounded_lines(process.stdout):
-                text = raw_line.decode(errors='replace').strip()[:400]
-                if text:
-                    log.warning('scrcpy: %s', text)
+                codec, width, height = struct.unpack('>III', await asyncio.wait_for(video.readexactly(12), 20.0))
+                if codec != 0x68323634:
+                    raise RuntimeError('不支持的视频编码')
+                await ws.send_json({'type': 'video', 'width': width, 'height': height})
 
-        async def watch_cancel():
-            await cancel_ev.wait()
+                async def forward_video():
+                    nonlocal sent_video_frame
+                    last_session_check = time.monotonic()
+                    while not cancel_ev.is_set():
+                        now_ts = time.monotonic()
+                        if now_ts - last_session_check >= 15.0:
+                            last_session_check = now_ts
+                            if not await valid_session_async(request):
+                                await ws.send_json({'type': 'error', 'message': '登录已过期，请刷新页面重新登录'})
+                                return
+                        header = await video.readexactly(12)
+                        length = struct.unpack('>I', header[8:])[0]
+                        if length > 8 * 1024 * 1024:
+                            raise ValueError('Oversized video frame')
+                        payload = await video.readexactly(length)
+                        await asyncio.wait_for(ws.send_bytes(header + payload), 20.0)
+                        sent_video_frame = True
 
-        tasks = [
-            asyncio.create_task(coro())
-            for coro in (forward_video, read_inputs, drain_control, process_output, watch_cancel)
-        ]
-        done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-        for task in done:
-            task.result()
+                async def read_inputs():
+                    async for message in ws:
+                        if cancel_ev.is_set():
+                            return
+                        if not await valid_session_async(request):
+                            await ws.send_json({'type': 'error', 'message': '登录已过期，请刷新页面重新登录'})
+                            return
+                        if message.type == WSMsgType.TEXT:
+                            try:
+                                await handle_input(json.loads(message.data), cw)
+                            except (ValueError, KeyError, TypeError, AttributeError, json.JSONDecodeError):
+                                await ws.send_json({'type': 'error', 'message': '操作参数不正确'})
+
+                async def drain_control():
+                    while not cancel_ev.is_set() and await control.read(65536):
+                        pass
+
+                async def process_output():
+                    # 只保留服务错误；使用有界分块读取防止长行 OOM；绝不输出输入事件或认证信息。
+                    assert process.stdout is not None
+                    async for raw_line in read_bounded_lines(process.stdout):
+                        text = raw_line.decode(errors='replace').strip()[:400]
+                        if text:
+                            log.warning('scrcpy: %s', text)
+
+                async def watch_cancel():
+                    await cancel_ev.wait()
+
+                tasks = [
+                    asyncio.create_task(coro())
+                    for coro in (forward_video, read_inputs, drain_control, process_output, watch_cancel)
+                ]
+                done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+                for task in done:
+                    task.result()
+                if include_codec_options and not sent_video_frame and not ws.closed and not cancel_ev.is_set():
+                    should_retry = True
+                    log.warning('stream_codec_fallback device=%s gen=%d err=early_exit_no_frames', device_id, gen)
+                else:
+                    break
+            except (asyncio.IncompleteReadError, ConnectionResetError, RuntimeError) as exc:
+                if include_codec_options and not sent_video_frame and not ws.closed and not cancel_ev.is_set():
+                    should_retry = True
+                    log.warning(
+                        'stream_codec_fallback device=%s gen=%d err=%s: %s',
+                        device_id,
+                        gen,
+                        type(exc).__name__,
+                        str(exc)[:200],
+                    )
+                else:
+                    raise
+            finally:
+                for task in tasks:
+                    task.cancel()
+                if tasks:
+                    with contextlib.suppress(asyncio.TimeoutError):
+                        await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), timeout=2.0)
+                if writers:
+                    await asyncio.gather(
+                        *(_close_writer(writer, timeout=1.5) for writer in writers),
+                        return_exceptions=True,
+                    )
+                if process and process.returncode is None:
+                    process.terminate()
+                    try:
+                        await asyncio.wait_for(process.wait(), timeout=STREAM_CLEANUP_STEP_TIMEOUT)
+                    except asyncio.TimeoutError:
+                        abnormal_exit = True
+                        process.kill()
+                        with contextlib.suppress(asyncio.TimeoutError):
+                            await asyncio.wait_for(process.wait(), timeout=1.5)
+                adb_cleanups = []
+                if scid_hex:
+                    adb_cleanups.append(
+                        adb(
+                            '-s', serial, 'shell',
+                            'pkill', '-f', f'com.genymobile.scrcpy.Server.*scid={scid_hex}',
+                            timeout=STREAM_CLEANUP_STEP_TIMEOUT,
+                        )
+                    )
+                if port:
+                    adb_cleanups.append(
+                        adb('-s', serial, 'forward', '--remove', f'tcp:{port}', timeout=STREAM_CLEANUP_STEP_TIMEOUT)
+                    )
+                if adb_cleanups:
+                    await asyncio.gather(*adb_cleanups, return_exceptions=True)
+                process = None
+                writers = []
+                tasks = []
+                port = None
+                scid_hex = None
+            if not should_retry:
+                break
     except asyncio.CancelledError:
         pass
     except (asyncio.IncompleteReadError, ConnectionResetError) as exc:
@@ -1350,40 +1442,6 @@ async def stream(request):
             with contextlib.suppress(Exception):
                 await ws.send_json({'type': 'error', 'message': '投屏暂不可用，请稍后重新连接'})
     finally:
-        for task in tasks:
-            task.cancel()
-        if tasks:
-            with contextlib.suppress(asyncio.TimeoutError):
-                await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), timeout=2.0)
-        if writers:
-            await asyncio.gather(
-                *(_close_writer(writer, timeout=1.5) for writer in writers),
-                return_exceptions=True,
-            )
-        if process and process.returncode is None:
-            process.terminate()
-            try:
-                await asyncio.wait_for(process.wait(), timeout=STREAM_CLEANUP_STEP_TIMEOUT)
-            except asyncio.TimeoutError:
-                abnormal_exit = True
-                process.kill()
-                with contextlib.suppress(asyncio.TimeoutError):
-                    await asyncio.wait_for(process.wait(), timeout=1.5)
-        adb_cleanups = []
-        if scid_hex:
-            adb_cleanups.append(
-                adb(
-                    '-s', serial, 'shell',
-                    'pkill', '-f', f'com.genymobile.scrcpy.Server.*scid={scid_hex}',
-                    timeout=STREAM_CLEANUP_STEP_TIMEOUT,
-                )
-            )
-        if port:
-            adb_cleanups.append(
-                adb('-s', serial, 'forward', '--remove', f'tcp:{port}', timeout=STREAM_CLEANUP_STEP_TIMEOUT)
-            )
-        if adb_cleanups:
-            await asyncio.gather(*adb_cleanups, return_exceptions=True)
         with contextlib.suppress(Exception):
             await asyncio.wait_for(ws.close(), timeout=1.5)
         stream_mgr.release(gen, done_ev)

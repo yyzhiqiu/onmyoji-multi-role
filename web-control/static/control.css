@@ -101,6 +101,7 @@ main { max-width: 1392px; padding: 0 12px 34px; margin: auto; }
   justify-content: center;
   position: relative;
   min-height: 180px;
+  max-height: calc(100svh - 230px);
   aspect-ratio: 16 / 9;
 }
 canvas {
@@ -280,5 +281,5 @@ button:focus-visible, input:focus-visible, canvas:focus-visible {
 .embedded-preview .navBar { height: 36px; }
 .embedded-preview .bizRow { margin-top: 6px; }
 .embedded-preview .launchBtn, .embedded-preview .connBtn { height: 32px; }
-.embedded-preview #stage { min-height: 0; }
+.embedded-preview #stage { min-height: 0; max-height: 72svh; }
 .embedded-preview canvas { max-height: none; }

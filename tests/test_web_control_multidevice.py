@@ -687,19 +687,28 @@ class TestWebControlMultiDevice(unittest.TestCase):
             )
             self.assertEqual(l_remote_again.status, 429)
 
-        # scrcpy-server.jar command profiles for local vs remote
+        # scrcpy-server.jar command profiles for local vs remote (+ fallback without codec_options)
         local_cmd = self.wc.build_scrcpy_command("android:5555", "01020304", kind="local")
         remote_cmd = self.wc.build_scrcpy_command("127.0.0.1:15556", "05060708", kind="remote")
+        fallback_cmd = self.wc.build_scrcpy_command(
+            "127.0.0.1:15556", "090a0b0c", kind="remote", include_codec_options=False
+        )
+        self.assertIn("video_codec_options=profile=1,level=4096", local_cmd)
+        self.assertNotIn("video_codec_options=profile=1", local_cmd)
         self.assertIn("video_bit_rate=1500000", local_cmd)
         self.assertIn("max_fps=15", local_cmd)
         self.assertIn("stay_awake=true", local_cmd)
         self.assertNotIn("power_off_on_close=false", local_cmd)
 
         self.assertEqual(remote_cmd[:3], ["adb", "-s", "127.0.0.1:15556"])
+        self.assertIn("video_codec_options=profile=1,level=4096", remote_cmd)
         self.assertIn("video_bit_rate=800000", remote_cmd)
         self.assertIn("max_fps=12", remote_cmd)
         self.assertIn("power_off_on_close=false", remote_cmd)
         self.assertIn("stay_awake=true", remote_cmd)
+
+        self.assertFalse(any(a.startswith("video_codec_options=") for a in fallback_cmd))
+        self.assertIn("video_codec=h264", fallback_cmd)
 
     def test_index_html_strict_csp_unique_ids_and_device_select(self):
         html = repo_path("web-control", "index.html").read_text(encoding="utf-8")
