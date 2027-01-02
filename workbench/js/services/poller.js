@@ -1,5 +1,6 @@
 import { computeBackoffMs } from "../core/api-client.js";
 import { fmtCountdown, fmtElapsed, fmtOverdue } from "../core/format.js";
+import { extractLiveProgressSummary, parseRecentLogPayload } from "../core/log-parser.js";
 import {
   api,
   data,
@@ -14,6 +15,7 @@ import { saveCache, sortWithSavedOrder } from "./cache.js";
 
 let boardTimer = null;
 let boardController = null;
+let liveStepController = null;
 let consecutiveBoardFailures = 0;
 let clockInterval = null;
 
@@ -38,6 +40,100 @@ export function stopBoardPolling() {
   if (boardController) {
     boardController.abort();
     boardController = null;
+  }
+  if (liveStepController) {
+    liveStepController.abort();
+    liveStepController = null;
+  }
+}
+
+async function syncLiveStep(live) {
+  if (!live || !live.pid) {
+    if (liveStepController) {
+      liveStepController.abort();
+      liveStepController = null;
+    }
+    if (data.liveStep !== null) {
+      data.liveStep = null;
+      hooks.renderCtrlCard();
+      if (state.tab === "queue") hooks.renderQueue();
+      else dirtyPanes.queue = true;
+      if (state.tab === "roles") hooks.renderRoles();
+      else dirtyPanes.roles = true;
+    }
+    return;
+  }
+
+  const prev = data.liveStep;
+  const nowMs = Date.now();
+  if (
+    prev &&
+    prev.pid === live.pid &&
+    prev.task === live.task &&
+    prev.start === live.start &&
+    nowMs - prev.fetchedAt < 5000
+  ) {
+    return;
+  }
+  if (prev && (prev.pid !== live.pid || prev.task !== live.task || prev.start !== live.start)) {
+    data.liveStep = null;
+  }
+
+  if (liveStepController) liveStepController.abort();
+  const ac = new AbortController();
+  liveStepController = ac;
+  const timeoutId = setTimeout(() => ac.abort(), 8000);
+  try {
+    const txt = await api.fetchText(
+      `/rp/${encodeURIComponent(live.pid)}/oas1/recent-log`,
+      ac.signal,
+    );
+    if (liveStepController !== ac || ac.signal.aborted) return;
+    const curLive = data.lastBoard && data.lastBoard.live;
+    if (!curLive || curLive.pid !== live.pid || curLive.task !== live.task) return;
+    const parsed = parseRecentLogPayload(txt);
+    const summary = extractLiveProgressSummary(parsed.raw || txt, {
+      sinceSec: curLive.start || 0,
+    });
+    const nextStep = summary
+      ? {
+          pid: curLive.pid,
+          task: curLive.task,
+          start: curLive.start || 0,
+          time: summary.time,
+          text: summary.text,
+          tone: summary.tone,
+          battleRound: summary.battleRound,
+          fetchedAt: Date.now(),
+        }
+      : {
+          pid: curLive.pid,
+          task: curLive.task,
+          start: curLive.start || 0,
+          time: "",
+          text: "",
+          tone: "info",
+          battleRound: null,
+          fetchedAt: Date.now(),
+        };
+    const changed =
+      !data.liveStep ||
+      data.liveStep.text !== nextStep.text ||
+      data.liveStep.time !== nextStep.time ||
+      data.liveStep.tone !== nextStep.tone;
+    data.liveStep = nextStep;
+    if (changed) {
+      hooks.renderCtrlCard();
+      if (state.tab === "queue") hooks.renderQueue();
+      else dirtyPanes.queue = true;
+      if (state.tab === "roles") hooks.renderRoles();
+      else dirtyPanes.roles = true;
+    }
+  } catch (_) {
+    // Non-critical live preview fetch: keep board polling unaffected
+  } finally {
+    clearTimeout(timeoutId);
+    if (liveStepController === ac) liveStepController = null;
   }
 }
 
@@ -140,6 +236,7 @@ export async function loadBoard() {
     hooks.renderCtrlCard();
     renderActivePane();
     markInactivePanesDirty(state.tab);
+    syncLiveStep(d && d.live ? d.live : null);
   } catch (err) {
     if (boardController === active) {
       data.actFiltering = false;
@@ -163,7 +260,8 @@ export async function loadBoard() {
       boardController = null;
       const picker = $("picker");
       if (!document.hidden && !state.authExpired && picker && !picker.hidden) {
-        const normalMs = state.tab === "queue" || state.tab === "act" ? 6000 : 15000;
+        const hasLive = !!(data.lastBoard && data.lastBoard.live);
+        const normalMs = hasLive || state.tab === "queue" || state.tab === "act" ? 6000 : 15000;
         const delay =
           consecutiveBoardFailures > 0
             ? computeBackoffMs(consecutiveBoardFailures, 6000, 60000)

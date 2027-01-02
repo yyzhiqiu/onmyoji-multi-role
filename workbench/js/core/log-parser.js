@@ -2,10 +2,26 @@ import { LOG_TASK_ZH } from "./i18n.js";
 
 const HISTORY_LINE_RE = /^(\d{2,4}-\d{2}(?:-\d{2})?\s+\d{2}:\d{2}(?::\d{2})?)\s{2,}([A-Za-z0-9_]+)\s{2,}(.+)$/;
 const STRUCTURED_LOG_RE =
-  /^(?:\d{4}-\d{2}-\d{2}\s+)?(\d{2}:\d{2}:\d{2})(?:\.\d+)?(?:\s*\|\s*[^|]+\|\s*|\s*\|\s*|\s{2,})(信息|警告|提醒|错误|异常|严重错误|严重|调试|INFO|WARNING|WARN|ERROR|CRITICAL|DEBUG)(?:\s*\|\s*|\s+)(.*)$/i;
+  /^(?:(\d{4}-\d{2}-\d{2})\s+)?(\d{2}:\d{2}:\d{2})(?:\.\d+)?(?:\s*\|\s*[^|]+\|\s*|\s*\|\s*|\s{2,})(信息|警告|提醒|错误|异常|严重错误|严重|调试|INFO|WARNING|WARN|ERROR|CRITICAL|DEBUG)(?:\s*\|\s*|\s+)(.*)$/i;
 const ERR_TONE_RE = /待核对|异常|失败|停止|熔断|授权已过期|ERROR|CRITICAL|Traceback|Exception/i;
 const WARN_TONE_RE = /已跳过|延后|待复查|未完成|冷却|中断|超时|无进攻次数|WARNING|WARN\b|提醒/i;
 const OK_TONE_RE = /战斗胜利|已领取战斗奖励|100%\s*攻破|身份核对通过|上卡成功|寄养成功|已激活|已攻破|Win battle|Get all reward/i;
+
+function parseShanghaiLogSec(dateStr, timeStr) {
+  if (!dateStr || !timeStr) return 0;
+  const dm = String(dateStr).match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  const tm = String(timeStr).match(/^(\d{2}):(\d{2}):(\d{2})$/);
+  if (!dm || !tm) return 0;
+  const utcMs = Date.UTC(
+    Number(dm[1]),
+    Number(dm[2]) - 1,
+    Number(dm[3]),
+    Number(tm[1]) - 8,
+    Number(tm[2]),
+    Number(tm[3]),
+  );
+  return Number.isFinite(utcMs) ? Math.floor(utcMs / 1000) : 0;
+}
 
 const PAGE_LABELS_ZH = Object.freeze({
   page_main: "庭院",
@@ -231,9 +247,9 @@ export function formatDisplayLogLine(line) {
   if (!trimmed) return "";
   const m = trimmed.match(STRUCTURED_LOG_RE);
   if (m) {
-    const time = m[1];
-    const lvlRaw = m[2].toUpperCase();
-    const msg = humanizeLogMessage(m[3], { concise: false });
+    const time = m[2];
+    const lvlRaw = m[3].toUpperCase();
+    const msg = humanizeLogMessage(m[4], { concise: false });
     if (lvlRaw === "ERROR" || lvlRaw === "CRITICAL" || lvlRaw === "错误" || lvlRaw === "异常" || lvlRaw === "严重" || lvlRaw === "严重错误") {
       return `${time} · [异常] ${msg}`;
     }
@@ -342,14 +358,16 @@ export function buildReadableLogEntries(raw, { query = "", onlyProblems = false,
     if (!trimmed) continue;
 
     let time = "";
+    let tsSec = 0;
     let body = trimmed;
     let levelTone = "info";
 
     const m = trimmed.match(STRUCTURED_LOG_RE);
     if (m) {
-      time = m[1];
-      const lvlRaw = m[2].toUpperCase();
-      body = m[3].trim();
+      time = m[2];
+      tsSec = parseShanghaiLogSec(m[1], m[2]);
+      const lvlRaw = m[3].toUpperCase();
+      body = m[4].trim();
       if (lvlRaw === "ERROR" || lvlRaw === "CRITICAL" || lvlRaw === "错误" || lvlRaw === "异常" || lvlRaw === "严重" || lvlRaw === "严重错误") {
         levelTone = "err";
       } else if (lvlRaw === "WARNING" || lvlRaw === "WARN" || lvlRaw === "警告" || lvlRaw === "提醒") {
@@ -380,11 +398,13 @@ export function buildReadableLogEntries(raw, { query = "", onlyProblems = false,
     if (prev && prev.message === message && prev.tone === tone) {
       prev.count += 1;
       if (time) prev.time = time;
+      if (tsSec) prev.tsSec = tsSec;
       continue;
     }
 
     entries.push({
       time,
+      tsSec,
       message,
       tone,
       count: 1,
@@ -393,4 +413,48 @@ export function buildReadableLogEntries(raw, { query = "", onlyProblems = false,
   }
 
   return entries;
+}
+
+const BATTLE_SUBSTEP_RE =
+  /^(?:已进入战斗|战斗胜利|战斗胜利，点击结算|已领取战斗奖励|点击准备开战|战斗失败|战斗失败，确认退出|点击进攻)$/;
+
+/**
+ * Extract a concise real-time single-line progress summary for the currently running task
+ * (e.g. "第 18 场 · 已进入战斗", "第 18 场 · 战斗胜利") suitable for the Home hero banner.
+ * Ignores stale lines logged before `sinceSec - 15` (from earlier finished runs).
+ */
+export function extractLiveProgressSummary(raw, { sinceSec = 0 } = {}) {
+  const entries = buildReadableLogEntries(raw, { concise: true });
+  if (!entries.length) return null;
+
+  const cutoff = Number.isFinite(Number(sinceSec)) && Number(sinceSec) > 0 ? Number(sinceSec) - 15 : 0;
+  const fresh = cutoff
+    ? entries.filter((e) => !e.tsSec || e.tsSec >= cutoff)
+    : entries;
+  if (!fresh.length) return null;
+
+  const last = fresh[fresh.length - 1];
+  let text = last.message;
+  let battleRound = null;
+
+  const selfCount = text.match(/开始第\s*(\d+)\s*场战斗/);
+  if (selfCount) {
+    battleRound = Number(selfCount[1]);
+  } else if (BATTLE_SUBSTEP_RE.test(text)) {
+    for (let i = fresh.length - 2; i >= Math.max(0, fresh.length - 7); i--) {
+      const cm = fresh[i].message.match(/开始第\s*(\d+)\s*场战斗/);
+      if (cm) {
+        battleRound = Number(cm[1]);
+        text = `第 ${battleRound} 场 · ${text}`;
+        break;
+      }
+    }
+  }
+
+  return {
+    time: last.time || "",
+    text,
+    tone: last.tone || "info",
+    battleRound,
+  };
 }

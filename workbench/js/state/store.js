@@ -34,6 +34,7 @@ export const data = {
   lastBin: [],
   lastScanText: "",
   lastBoard: null,
+  liveStep: null,
   boardFetchedAt: 0,
   boardErrText: "",
   catalogLoaded: false,

@@ -1,6 +1,10 @@
 import { translateDokanStage } from "../core/dokan-report-model.js";
 import { esc, mdHm } from "../core/format.js";
-import { buildReadableLogEntries, parseRecentLogPayload } from "../core/log-parser.js";
+import {
+  buildReadableLogEntries,
+  extractLiveProgressSummary,
+  parseRecentLogPayload,
+} from "../core/log-parser.js";
 import { getRoleDiagnostics } from "../core/ops-model.js";
 import { api, data, roleById, rvState, rvTr } from "../state/store.js";
 import { $ } from "../ui/dom.js";
@@ -22,16 +26,6 @@ const logCtx = {
 };
 
 function syncLogDetailVisibility() {
-  const diagBar = $("logDiagBar");
-  if (diagBar) {
-    diagBar.addEventListener("click", (e) => {
-      const btn = e.target.closest("[data-log-diag-toggle]");
-      if (!btn) return;
-      logCtx.diagOpen = !logCtx.diagOpen;
-      if (logCtx.pid) renderLogDiagBar(logCtx.pid);
-    });
-  }
-
   const toggleBtn = $("logSheetRawHd");
   const toolbar = $("logToolbar");
   const pre = $("logSheetPre");
@@ -209,6 +203,22 @@ export async function refreshLogSheet(pid) {
     const curRole = roleById(targetPid);
     const runningTask = curRole && curRole.running ? String(curRole.running) : "";
     const liveInfo = data.lastBoard && data.lastBoard.live && data.lastBoard.live.pid === targetPid ? data.lastBoard.live : null;
+    const liveSummary =
+      runningTask
+        ? extractLiveProgressSummary(parsed.raw || txt, { sinceSec: liveInfo ? liveInfo.start || 0 : 0 })
+        : null;
+    if (liveInfo && liveSummary) {
+      data.liveStep = {
+        pid: liveInfo.pid,
+        task: liveInfo.task,
+        start: liveInfo.start || 0,
+        time: liveSummary.time,
+        text: liveSummary.text,
+        tone: liveSummary.tone,
+        battleRound: liveSummary.battleRound,
+        fetchedAt: Date.now(),
+      };
+    }
     if (parsed.items.length) {
       histEl.innerHTML =
         `<div class="lh-hd"><span>最近执行记录</span><span class="num">${parsed.items.length} 条</span></div>` +
@@ -217,7 +227,11 @@ export async function refreshLogSheet(pid) {
             const isActiveRun = idx === 0 && runningTask && it.task === runningTask && /待核对/.test(it.status);
             const tone = isActiveRun ? "run" : it.tone;
             const statusText = isActiveRun
-              ? (liveInfo && liveInfo.detail ? `执行中 · ${liveInfo.detail}` : "正在执行中…")
+              ? (liveSummary && liveSummary.text
+                  ? `执行中 · ${liveSummary.text}`
+                  : liveInfo && liveInfo.detail
+                    ? `执行中 · ${liveInfo.detail}`
+                    : "正在执行中…")
               : it.status;
             return (
               '<div class="lh-row">' +

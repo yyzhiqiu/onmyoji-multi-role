@@ -2259,6 +2259,21 @@ html[data-theme="dark"]:not(.in-portal) .hero .phase-stepper {
   color: var(--accent-ink);
 }
 
+.hero-sub.tone-ok {
+  color: var(--green);
+  font-weight: 600;
+}
+
+.hero-sub.tone-warn {
+  color: var(--amber);
+  font-weight: 600;
+}
+
+.hero-sub.tone-err {
+  color: var(--red);
+  font-weight: 600;
+}
+
 .hero:hover .hero-sub svg:last-child {
   transform: translateX(3px);
 }
@@ -3480,7 +3495,7 @@ body.managing .role .row {
   }
   .hero-title {
     gap: 10px;
-    max-width: 76%;
+    max-width: 82%;
     row-gap: 3px;
     line-height: 1.15;
   }
@@ -3511,6 +3526,19 @@ body.managing .role .row {
     max-width: 66%;
     color: var(--ink3);
   }
+  .hero.track-run .hero-sub {
+    max-width: 84%;
+    color: var(--ink2);
+  }
+  .hero.track-run .hero-sub.tone-ok {
+    color: var(--green);
+  }
+  .hero.track-run .hero-sub.tone-warn {
+    color: var(--amber);
+  }
+  .hero.track-run .hero-sub.tone-err {
+    color: var(--red);
+  }
   .hero-sub svg:first-child {
     display: none;
   }
@@ -3520,7 +3548,7 @@ body.managing .role .row {
   }
   .hero-who {
     font-size: 14px;
-    max-width: 48%;
+    max-width: 60%;
   }
   .live-next {
     font-size: 12px;

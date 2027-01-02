@@ -294,8 +294,16 @@ export function buildRolePlanHtml(r) {
     label = r.auth_expired ? "调度暂停" : "待核对";
     tone = "err";
   } else if (live || (!board && r.running)) {
+    const ls =
+      live &&
+      data.liveStep &&
+      data.liveStep.pid === live.pid &&
+      data.liveStep.task === live.task &&
+      data.liveStep.text
+        ? data.liveStep
+        : null;
     label = (live && live.task_name) || "正在执行";
-    timeText = (live && live.phase) || "执行中";
+    timeText = ls && ls.battleRound ? `第 ${ls.battleRound} 场` : (live && live.phase) || "执行中";
     tone = "run";
   } else if (r.cooldown || blocked) {
     label = (blocked && blocked.reason) || "冷却中";

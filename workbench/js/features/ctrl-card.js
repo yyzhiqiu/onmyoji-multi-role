@@ -94,8 +94,17 @@ export function renderMini() {
   const d = data.lastBoard;
   if (d && d.live && boardRoleInfo(d, d.live.pid)) {
     const name = boardRoleName(d, d.live.pid, false);
+    const ls = data.liveStep && data.liveStep.pid === d.live.pid && data.liveStep.text ? data.liveStep : null;
+    const shortStep = ls
+      ? ls.battleRound
+        ? `第${ls.battleRound}场`
+        : ls.text.length > 10
+          ? `${ls.text.slice(0, 10)}…`
+          : ls.text
+      : "";
+    const stepTag = shortStep ? ` · ${shortStep}` : "";
     m.innerHTML =
-      `<span class="dot green"></span><span class="ms-txt">${esc(`${name} · ${d.live.task_name} · `)}` +
+      `<span class="dot green"></span><span class="ms-txt">${esc(`${name} · ${d.live.task_name}${stepTag} · `)}` +
       `<span class="num miniElapsed">${fmtElapsed(liveElapsedSec())}</span></span>`;
     return;
   }
@@ -244,14 +253,30 @@ export function renderCtrlCard() {
     const nextHtml = nx
       ? `<button type="button" class="live-next" id="nextBar" data-next-due="${urg === "due" ? "1" : "0"}">${urgMark}<span>下一项</span><span class="num">${esc(fmtPlanTime(nx.due, nowSec))}</span><span class="live-title">${esc(boardRoleName(d, nx.pid, false))} · ${esc(nx.task_name)}</span>${cdHtml}${uiIconSvg("next", 14)}</button>`
       : "";
-    const subParts = [info.zone, d.live.detail].filter(Boolean).join(" · ");
+    const liveStep =
+      data.liveStep &&
+      data.liveStep.pid === d.live.pid &&
+      data.liveStep.task === d.live.task &&
+      data.liveStep.text
+        ? data.liveStep
+        : null;
+    const subParts = liveStep
+      ? [liveStep.time, liveStep.text].filter(Boolean).join(" · ")
+      : [info.zone, d.live.detail].filter(Boolean).join(" · ");
+    const subTitle = liveStep
+      ? [info.zone, liveStep.time, liveStep.text].filter(Boolean).join(" · ")
+      : subParts;
+    const subToneCls =
+      liveStep && (liveStep.tone === "ok" || liveStep.tone === "warn" || liveStep.tone === "err")
+        ? ` tone-${liveStep.tone}`
+        : "";
     mHtml =
       `<button type="button" class="hero track-run" id="trackRun">` +
       `<span class="hero-kicker"><span class="hero-state">正在执行</span><span class="kicker-divider"></span>已用 <span class="elapsed num">${fmtElapsed(liveElapsedSec())}</span></span>` +
       `<span class="hero-title"><strong>${esc(d.live.task_name)}</strong><span class="hero-who">${esc(info.name)}</span></span>` +
       phaseStepperHtml(d.live.phase) +
       (subParts
-        ? `<span class="hero-sub" title="${esc(subParts)}">${uiIconSvg("run", 15)}<span>${esc(subParts)}</span>${uiIconSvg("next", 14)}</span>`
+        ? `<span class="hero-sub${subToneCls}" title="${esc(subTitle)}">${uiIconSvg("run", 15)}<span>${esc(subParts)}</span>${uiIconSvg("next", 14)}</span>`
         : "") +
       `</button>${nextHtml}`;
   } else {

@@ -84,7 +84,16 @@ export function renderQueue() {
   if ((d.live && (qf === "all" || d.live.pid === qf)) || d.service || stale) {
     hasAny = true;
     if (d.live && (qf === "all" || d.live.pid === qf)) {
-      const step = [d.live.phase, d.live.detail].filter(Boolean).join(" · ");
+      const ls =
+        data.liveStep &&
+        data.liveStep.pid === d.live.pid &&
+        data.liveStep.task === d.live.task &&
+        data.liveStep.text
+          ? data.liveStep
+          : null;
+      const step = ls
+        ? [ls.time, ls.text].filter(Boolean).join(" ")
+        : [d.live.phase, d.live.detail].filter(Boolean).join(" · ");
       const liveHtml = queueRowHTML({
         running: true,
         pid: d.live.pid,

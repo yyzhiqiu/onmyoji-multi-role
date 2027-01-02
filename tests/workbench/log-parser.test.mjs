@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 import {
   buildReadableLogEntries,
   classifyLogLine,
+  extractLiveProgressSummary,
   filterLogLines,
   formatDisplayLogLine,
   humanizeLogMessage,
@@ -142,5 +143,32 @@ describe("core/log-parser", () => {
     assert.equal(humanizeLogMessage("[11.2s] Page arrived page_kekkai_toppa"), "进入「寮突破」（耗时 11.2 秒）");
     assert.equal(humanizeLogMessage("Click (1051, 371) @ RES_FIRE"), "点击进攻");
     assert.equal(humanizeLogMessage("[NUMBER 0.022s] [6/6]"), "剩余进攻次数：6/6");
+  });
+
+  it("extracts concise live progress summary with battle count and filters stale prior-run lines", () => {
+    const raw = [
+      "2027-01-02 21:54:28.000 | 信息 | 已有结界卡生效，剩余 2:37:00",
+      "2027-01-02 22:57:58.100 | 信息 | Start attach area [1]",
+      "2027-01-02 22:57:58.200 | 信息 | Current count: 18",
+      "2027-01-02 22:58:05.000 | 信息 | Prepare stage finish",
+    ].join("\n");
+
+    const cur = extractLiveProgressSummary(raw);
+    assert.deepEqual(cur, {
+      time: "22:58:05",
+      text: "第 18 场 · 已进入战斗",
+      tone: "info",
+      battleRound: 18,
+    });
+
+    // When a new task started at 23:00:00 Shanghai, older 22:58 lines are ignored
+    const since2300 = Math.floor(Date.UTC(2027, 0, 2, 23 - 8, 0, 0) / 1000);
+    assert.equal(extractLiveProgressSummary(raw, { sinceSec: since2300 }), null);
+
+    const winRaw = raw + "\n2027-01-02 22:58:47.100 | 信息 | Win battle";
+    const win = extractLiveProgressSummary(winRaw);
+    assert.equal(win.text, "第 18 场 · 战斗胜利");
+    assert.equal(win.tone, "ok");
+    assert.equal(win.battleRound, 18);
   });
 });
