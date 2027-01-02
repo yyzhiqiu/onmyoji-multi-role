@@ -75,8 +75,8 @@ def parse_active_card_detail(text: str | None) -> dict[str, object]:
         return {}
     card_type = ""
     rate = 0
-    m_jade = re.search(r"勾玉\D{0,4}(\d{1,2})(?!\d)", raw)
-    m_ap = re.search(r"体力\D{0,4}(\d{1,2})(?!\d)", raw)
+    m_jade = re.search(r"勾玉\D{0,6}(\d{1,2})(?!\d)", raw)
+    m_ap = re.search(r"体[力カ]\D{0,6}(\d{1,2})(?!\d)", raw)
     if "太鼓" in raw or m_jade:
         card_type = "太鼓"
         if m_jade:

@@ -122,6 +122,10 @@ class TestR3KekkaiInventoryAndProtection(unittest.TestCase):
                 pl.parse_active_card_detail("斗鱼26小时式神经验+2400/h体力每小时+18"),
                 {"card_type": "斗鱼", "star": 6, "hourly_rate": 18},
             )
+            self.assertEqual(
+                pl.parse_active_card_detail("斗鱼18小时式神经验+2000/h体カ每小时：+14"),
+                {"card_type": "斗鱼", "star": 5, "hourly_rate": 14},
+            )
 
         class _ShikigamiClass(enum.Enum):
             N = "N"
