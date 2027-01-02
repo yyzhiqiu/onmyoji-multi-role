@@ -107,6 +107,65 @@ function computeYScale(values) {
   return { yMin, yMax, ySpan: Math.max(1e-6, yMax - yMin) };
 }
 
+function buildSmoothPath(points) {
+  const n = points.length;
+  if (n < 2) return "";
+  if (n === 2) {
+    return `M${points[0].x} ${points[0].y} L${points[1].x} ${points[1].y}`;
+  }
+  // Fritsch-Carlson monotone cubic Hermite interpolation (smooth, zero overshoot)
+  const dx = [];
+  const dy = [];
+  const slopes = [];
+  for (let i = 0; i < n - 1; i++) {
+    const dxi = points[i + 1].x - points[i].x;
+    const dyi = points[i + 1].y - points[i].y;
+    dx.push(dxi);
+    dy.push(dyi);
+    slopes.push(dxi !== 0 ? dyi / dxi : 0);
+  }
+  const tangents = new Array(n).fill(0);
+  tangents[0] = slopes[0];
+  tangents[n - 1] = slopes[n - 2];
+  for (let i = 1; i < n - 1; i++) {
+    if (slopes[i - 1] * slopes[i] <= 0) {
+      tangents[i] = 0;
+    } else {
+      const w1 = 2 * dx[i] + dx[i - 1];
+      const w2 = dx[i] + 2 * dx[i - 1];
+      tangents[i] = (w1 + w2) / (w1 / slopes[i - 1] + w2 / slopes[i]);
+    }
+  }
+  const r1 = (v) => Math.round(v * 10) / 10;
+  let d = `M${points[0].x} ${points[0].y}`;
+  for (let i = 0; i < n - 1; i++) {
+    const p0 = points[i];
+    const p1 = points[i + 1];
+    const h = dx[i] / 3;
+    const c1x = r1(p0.x + h);
+    const c1y = r1(p0.y + tangents[i] * h);
+    const c2x = r1(p1.x - h);
+    const c2y = r1(p1.y - tangents[i + 1] * h);
+    d += ` C${c1x} ${c1y} ${c2x} ${c2y} ${p1.x} ${p1.y}`;
+  }
+  return d;
+}
+
+function buildYTicks(metric, yMin, yMax, ySpan, padTop, plotH) {
+  const steps = 3;
+  const ticks = [];
+  for (let i = 0; i <= steps; i++) {
+    const val = yMax - (i * (yMax - yMin)) / steps;
+    const y = padTop + plotH - ((val - yMin) / ySpan) * plotH;
+    ticks.push({
+      value: val,
+      label: formatAxisTick(metric, val),
+      y: Math.round(y * 10) / 10,
+    });
+  }
+  return ticks;
+}
+
 function buildXLabels(dateItems) {
   const len = dateItems.length;
   if (!len) return [];
@@ -165,11 +224,11 @@ export function buildResourceChartModel(payload, opts = {}) {
   const days = Number(opts.days) === 7 ? 7 : 30;
   const pid = String(opts.pid || "all");
 
-  const width = 520;
-  const height = 196;
-  const padLeft = 48;
-  const padRight = 16;
-  const padTop = 16;
+  const width = 440;
+  const height = 246;
+  const padLeft = 44;
+  const padRight = 14;
+  const padTop = 18;
   const padBottom = 28;
   const plotW = width - padLeft - padRight;
   const plotH = height - padTop - padBottom;
@@ -271,23 +330,13 @@ export function buildResourceChartModel(payload, opts = {}) {
       };
     });
 
-    const linePath =
-      points.length >= 2
-        ? points.map((p, idx) => `${idx === 0 ? "M" : "L"}${p.x} ${p.y}`).join(" ")
-        : "";
+    const linePath = buildSmoothPath(points);
     const areaPath =
       points.length >= 2
         ? `${linePath} L${points[points.length - 1].x} ${baseY} L${points[0].x} ${baseY} Z`
         : "";
 
-    const yTicks = [yMax, (yMax + yMin) / 2, yMin].map((val) => {
-      const y = padTop + plotH - ((val - yMin) / ySpan) * plotH;
-      return {
-        value: val,
-        label: formatAxisTick(metric, val),
-        y: Math.round(y * 10) / 10,
-      };
-    });
+    const yTicks = buildYTicks(metric, yMin, yMax, ySpan, padTop, plotH);
 
     return {
       mode: "single",
@@ -453,8 +502,7 @@ export function buildResourceChartModel(payload, opts = {}) {
     const deltaPeriod = pts.length >= 2 ? latestPt.value - pts[0].value : null;
     const deltaTone =
       deltaPeriod === null ? "muted" : deltaPeriod > 0 ? "up" : deltaPeriod < 0 ? "down" : "muted";
-    const linePath =
-      pts.length >= 2 ? pts.map((p, i) => `${i === 0 ? "M" : "L"}${p.x} ${p.y}`).join(" ") : "";
+    const linePath = buildSmoothPath(pts);
 
     return {
       pid: rm.pid,
@@ -471,14 +519,7 @@ export function buildResourceChartModel(payload, opts = {}) {
     };
   });
 
-  const yTicks = [yMax, (yMax + yMin) / 2, yMin].map((val) => {
-    const y = padTop + plotH - ((val - yMin) / ySpan) * plotH;
-    return {
-      value: val,
-      label: formatAxisTick(metric, val),
-      y: Math.round(y * 10) / 10,
-    };
-  });
+  const yTicks = buildYTicks(metric, yMin, yMax, ySpan, padTop, plotH);
 
   return {
     mode: "compare",

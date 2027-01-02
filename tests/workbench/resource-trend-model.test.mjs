@@ -109,4 +109,7 @@ test("buildResourceChartModel builds KPIs, SVG path, and 7d/30d filtering cleanl
   assert.equal(cmp.dates[2].entries.length, 2);
   assert.equal(cmp.seriesList[0].points[2].x, cmp.seriesList[1].points[0].x);
   assert.notEqual(cmp.seriesList[0].points[2].y, cmp.seriesList[1].points[0].y);
+  // 3+ point paths use smooth monotone cubic Bezier curves and 4 crisp Y ticks
+  assert.ok(cmp.seriesList[0].linePath.includes(" C"));
+  assert.equal(cmp.yTicks.length, 4);
 });

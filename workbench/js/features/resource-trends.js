@@ -1,7 +1,7 @@
 import { esc } from "../core/format.js";
 import { RESOURCE_METRICS, buildResourceChartModel } from "../core/resource-trend-model.js";
 import { api, data, state } from "../state/store.js";
-import { $, setHtml } from "../ui/dom.js";
+import { $ } from "../ui/dom.js";
 
 const RESOURCE_TTL_MS = 60000;
 
@@ -14,23 +14,36 @@ const rtState = {
   metric: "jade",
   days: 7,
   selectedIdx: -1,
+  lastRoleSig: "",
+  lastStageHtml: "",
 };
 
 function metricMeta(key) {
   return RESOURCE_METRICS.find((m) => m.key === key) || RESOURCE_METRICS[0];
 }
 
-function buildSingleSvgHtml(model, activeIdx) {
+function metricIndex(key) {
+  const i = RESOURCE_METRICS.findIndex((m) => m.key === key);
+  return i >= 0 ? i : 0;
+}
+
+function shortDate(d) {
+  const s = String(d || "");
+  return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s.slice(5) : s;
+}
+
+function buildSingleSvgHtml(model, activeIdx, animate) {
   const { viewBox, yTicks, xLabels, points, linePath, areaPath, metric } = model;
   const { width, height, padLeft, padRight, padTop, padBottom } = viewBox;
   const baseY = padTop + (height - padTop - padBottom);
   const gradId = `rtGrad_${metric}`;
+  const isSingleDay = points.length === 1;
 
   const gridHtml = yTicks
     .map(
       (tk) =>
         `<line class="rt-grid" x1="${padLeft}" y1="${tk.y}" x2="${width - padRight}" y2="${tk.y}"/>` +
-        `<text class="rt-axis-y num" x="${padLeft - 8}" y="${tk.y + 4}" text-anchor="end">${esc(tk.label)}</text>`,
+        `<text class="rt-axis-y num" x="${padLeft - 7}" y="${tk.y + 4}" text-anchor="end">${esc(tk.label)}</text>`,
     )
     .join("");
 
@@ -41,21 +54,29 @@ function buildSingleSvgHtml(model, activeIdx) {
     )
     .join("");
 
+  const activePt = points[activeIdx];
+  const crosshairHtml = activePt
+    ? `<line class="rt-crosshair" x1="${activePt.x}" y1="${padTop}" x2="${activePt.x}" y2="${baseY}"/>`
+    : "";
+
   const pointsHtml = points
     .map((pt, idx) => {
       const isSel = idx === activeIdx;
+      const dotR = isSingleDay ? 5.2 : isSel ? 4.8 : 3.2;
+      const haloR = isSingleDay ? 10 : 8.5;
       return (
         `<g class="rt-pt${isSel ? " on" : ""}" data-rt-idx="${idx}" tabindex="0" aria-label="${esc(pt.shortDate)} ${esc(metricMeta(metric).label)} ${esc(pt.formattedValue)}">` +
         `<circle class="rt-pt-hit" cx="${pt.x}" cy="${pt.y}" r="22"/>` +
-        (isSel ? `<circle class="rt-pt-halo" cx="${pt.x}" cy="${pt.y}" r="8"/>` : "") +
-        `<circle class="rt-pt-dot" cx="${pt.x}" cy="${pt.y}" r="${isSel ? 4.5 : 3.2}"/>` +
+        (isSel ? `<circle class="rt-pt-halo" cx="${pt.x}" cy="${pt.y}" r="${haloR}"/>` : "") +
+        `<circle class="rt-pt-dot" cx="${pt.x}" cy="${pt.y}" r="${dotR}"/>` +
         `</g>`
       );
     })
     .join("");
 
+  const svgCls = `rt-svg rt-tone-${esc(metricMeta(metric).tone)}${animate ? " is-anim" : ""}`;
   return (
-    `<svg class="rt-svg rt-tone-${esc(metricMeta(metric).tone)}" viewBox="0 0 ${width} ${height}" role="img" aria-label="${esc(metricMeta(metric).label)}走势折线图">` +
+    `<svg class="${svgCls}" viewBox="0 0 ${width} ${height}" role="img" aria-label="${esc(metricMeta(metric).label)}走势折线图">` +
     `<defs>` +
     `<linearGradient id="${gradId}" x1="0" y1="0" x2="0" y2="1">` +
     `<stop offset="0%" stop-color="currentColor" stop-opacity="0.22"/>` +
@@ -63,25 +84,27 @@ function buildSingleSvgHtml(model, activeIdx) {
     `</linearGradient>` +
     `</defs>` +
     gridHtml +
+    crosshairHtml +
     (areaPath ? `<path class="rt-area" d="${areaPath}" fill="url(#${gradId})"/>` : "") +
-    (linePath ? `<path class="rt-line" d="${linePath}"/>` : "") +
+    (linePath ? `<path class="rt-line" pathLength="1" d="${linePath}"/>` : "") +
     pointsHtml +
     xAxisHtml +
     `</svg>`
   );
 }
 
-function buildCompareSvgHtml(model, activeDateIdx) {
+function buildCompareSvgHtml(model, activeDateIdx, animate) {
   const { viewBox, yTicks, xLabels, seriesList, dates, metric } = model;
   const { width, height, padLeft, padRight, padTop, padBottom } = viewBox;
   const plotW = width - padLeft - padRight;
   const baseY = padTop + (height - padTop - padBottom);
+  const isSingleDay = dates.length === 1;
 
   const gridHtml = yTicks
     .map(
       (tk) =>
         `<line class="rt-grid" x1="${padLeft}" y1="${tk.y}" x2="${width - padRight}" y2="${tk.y}"/>` +
-        `<text class="rt-axis-y num" x="${padLeft - 8}" y="${tk.y + 4}" text-anchor="end">${esc(tk.label)}</text>`,
+        `<text class="rt-axis-y num" x="${padLeft - 7}" y="${tk.y + 4}" text-anchor="end">${esc(tk.label)}</text>`,
     )
     .join("");
 
@@ -97,16 +120,15 @@ function buildCompareSvgHtml(model, activeDateIdx) {
     ? `<line class="rt-crosshair" x1="${activeDate.x}" y1="${padTop}" x2="${activeDate.x}" y2="${baseY}"/>`
     : "";
 
-  const isSingleDay = dates.length === 1;
   const linesHtml = seriesList
     .map((s) => {
       const cls = `rt-s${s.colorIndex}`;
-      const pathHtml = s.linePath ? `<path class="rt-line ${cls}" d="${s.linePath}"/>` : "";
+      const pathHtml = s.linePath ? `<path class="rt-line ${cls}" pathLength="1" d="${s.linePath}"/>` : "";
       const dotsHtml = s.points
         .map((pt) => {
           const isSel = pt.dateIdx === activeDateIdx;
-          const dotR = isSingleDay ? 5.2 : isSel ? 4.6 : 3.2;
-          const haloR = isSingleDay ? 9.5 : 8;
+          const dotR = isSingleDay ? 5.2 : isSel ? 4.6 : 3.0;
+          const haloR = isSingleDay ? 10 : 8.5;
           return (
             `<g class="rt-pt ${cls}${isSel ? " on" : ""}">` +
             (isSel ? `<circle class="rt-pt-halo" cx="${pt.x}" cy="${pt.y}" r="${haloR}"/>` : "") +
@@ -132,8 +154,9 @@ function buildCompareSvgHtml(model, activeDateIdx) {
     })
     .join("");
 
+  const svgCls = `rt-svg rt-svg-compare${animate ? " is-anim" : ""}`;
   return (
-    `<svg class="rt-svg rt-svg-compare" viewBox="0 0 ${width} ${height}" role="img" aria-label="各角色${esc(metricMeta(metric).label)}对比走势折线图">` +
+    `<svg class="${svgCls}" viewBox="0 0 ${width} ${height}" role="img" aria-label="各角色${esc(metricMeta(metric).label)}对比走势折线图">` +
     gridHtml +
     crosshairHtml +
     linesHtml +
@@ -143,13 +166,81 @@ function buildCompareSvgHtml(model, activeDateIdx) {
   );
 }
 
-export function renderResourceTrends() {
+function ensureShell(card) {
+  let shell = card.querySelector(".rt-shell");
+  if (shell) return shell;
+
+  const tabsButtons = RESOURCE_METRICS.map(
+    (m, i) =>
+      `<button type="button" role="tab" class="rt-mtab rt-tone-${esc(m.tone)}" data-rt-metric="${esc(m.key)}" data-idx="${i}" aria-selected="false">` +
+      `<span class="rt-mtab-dot" aria-hidden="true"></span>` +
+      `<span>${esc(m.label)}</span>` +
+      `</button>`,
+  ).join("");
+
+  card.innerHTML =
+    `<div class="rt-shell">` +
+    `<div class="rt-head">` +
+    `<strong class="rt-title">资源走势</strong>` +
+    `<div class="rt-controls">` +
+    `<select class="rt-select" id="rtRoleSelect" aria-label="按角色查看资源走势"><option value="all">全部对比</option></select>` +
+    `<div class="rt-days" id="rtDays" role="group" aria-label="走势周期" data-days="7">` +
+    `<span class="rt-days-thumb" aria-hidden="true"></span>` +
+    `<button type="button" class="rt-day-btn on" data-rt-days="7" aria-pressed="true">7天</button>` +
+    `<button type="button" class="rt-day-btn" data-rt-days="30" aria-pressed="false">30天</button>` +
+    `</div>` +
+    `</div>` +
+    `</div>` +
+    `<div class="rt-metric-tabs" id="rtMetricTabs" role="tablist" aria-label="切换资源指标" data-active-idx="0" data-tone="jade">` +
+    `<span class="rt-mtab-thumb" aria-hidden="true"></span>` +
+    tabsButtons +
+    `</div>` +
+    `<div class="rt-stage" id="rtStage"></div>` +
+    `</div>`;
+
+  rtState.lastRoleSig = "";
+  rtState.lastStageHtml = "";
+  return card.querySelector(".rt-shell");
+}
+
+function syncRoleSelect(sel, roleCatalog, activePid) {
+  if (!sel) return;
+  const sig = roleCatalog
+    .map((r) => `${r.id}:${r.manual_name || r.name || ""}`)
+    .join("|");
+  if (sig !== rtState.lastRoleSig) {
+    rtState.lastRoleSig = sig;
+    sel.innerHTML = [
+      `<option value="all">全部对比</option>`,
+      ...roleCatalog.map(
+        (r) =>
+          `<option value="${esc(r.id)}">${esc(r.manual_name || r.name || r.id.slice(0, 6))}</option>`,
+      ),
+    ].join("");
+  }
+  if (sel.value !== activePid) {
+    sel.value = activePid;
+  }
+}
+
+export function renderResourceTrends(reason = "switch") {
   const card = $("resourceTrendCard");
   if (!card) return;
   card.hidden = false;
 
+  const shell = ensureShell(card);
+  const stage = shell.querySelector("#rtStage");
+  const tabsEl = shell.querySelector("#rtMetricTabs");
+  const daysEl = shell.querySelector("#rtDays");
+  const roleSel = shell.querySelector("#rtRoleSelect");
+
   if (!rtState.payload && rtState.inFlight) {
-    setHtml("resourceTrends", card, '<div class="rt-empty">正在读取每日资源走势…</div>');
+    if (tabsEl) tabsEl.hidden = true;
+    const loadingHtml = '<div class="rt-empty">正在读取每日资源走势…</div>';
+    if (rtState.lastStageHtml !== loadingHtml) {
+      rtState.lastStageHtml = loadingHtml;
+      stage.innerHTML = loadingHtml;
+    }
     return;
   }
 
@@ -160,57 +251,49 @@ export function renderResourceTrends() {
   });
 
   const roleCatalog = model.roles.length ? model.roles : data.lastRoles || [];
-  const roleOpts = [
-    `<option value="all"${model.pid === "all" ? " selected" : ""}>全部对比</option>`,
-    ...roleCatalog.map(
-      (r) =>
-        `<option value="${esc(r.id)}"${r.id === model.pid ? " selected" : ""}>${esc(r.manual_name || r.name || r.id.slice(0, 6))}</option>`,
-    ),
-  ].join("");
+  syncRoleSelect(roleSel, roleCatalog, model.pid);
 
-  const headHtml =
-    `<div class="rt-head">` +
-    `<strong class="rt-title">资源走势</strong>` +
-    `<div class="rt-controls">` +
-    `<select class="rt-select" id="rtRoleSelect" aria-label="按角色查看资源走势">${roleOpts}</select>` +
-    `<div class="rt-days" role="group" aria-label="走势周期">` +
-    `<button type="button" class="rt-day-btn${rtState.days === 7 ? " on" : ""}" data-rt-days="7" aria-pressed="${rtState.days === 7 ? "true" : "false"}">7天</button>` +
-    `<button type="button" class="rt-day-btn${rtState.days === 30 ? " on" : ""}" data-rt-days="30" aria-pressed="${rtState.days === 30 ? "true" : "false"}">30天</button>` +
-    `</div>` +
-    `</div>` +
-    `</div>`;
+  // Update sliding 7天 / 30天 toggle without destroying DOM
+  if (daysEl) {
+    daysEl.dataset.days = String(rtState.days);
+    daysEl.querySelectorAll(".rt-day-btn").forEach((btn) => {
+      const on = Number(btn.getAttribute("data-rt-days")) === rtState.days;
+      btn.classList.toggle("on", on);
+      btn.setAttribute("aria-pressed", on ? "true" : "false");
+    });
+  }
+
+  // Update sliding 4-metric tab indicator without destroying DOM
+  const activeMeta = metricMeta(model.metric);
+  if (tabsEl) {
+    tabsEl.hidden = !model.hasData;
+    tabsEl.dataset.activeIdx = String(metricIndex(model.metric));
+    tabsEl.dataset.tone = activeMeta.tone;
+    tabsEl.querySelectorAll(".rt-mtab").forEach((btn) => {
+      const on = btn.getAttribute("data-rt-metric") === model.metric;
+      btn.classList.toggle("on", on);
+      btn.setAttribute("aria-selected", on ? "true" : "false");
+    });
+  }
 
   if (!model.hasData) {
-    setHtml(
-      "resourceTrends",
-      card,
-      headHtml +
-        `<div class="rt-empty">` +
-        `暂无资源快照记录。各角色每日首次任务完成后，会自动顺路进纳物库记录勾玉、体力、蓝票与金币，累计后在此展示各角色对比走势。` +
-        `</div>`,
-    );
+    const emptyHtml =
+      `<div class="rt-empty">` +
+      `暂无资源快照记录。各角色每日首次任务完成后，会自动顺路进纳物库记录勾玉、体力、蓝票与金币，累计后在此展示各角色对比走势。` +
+      `</div>`;
+    if (rtState.lastStageHtml !== emptyHtml) {
+      rtState.lastStageHtml = emptyHtml;
+      stage.innerHTML = emptyHtml;
+    }
     return;
   }
 
-  const metricTabsHtml =
-    `<div class="rt-metric-tabs" role="tablist" aria-label="切换资源指标">` +
-    model.kpis
-      .map(
-        (k) =>
-          `<button type="button" role="tab" class="rt-mtab rt-tone-${esc(k.tone)}${k.active ? " on" : ""}" data-rt-metric="${esc(k.key)}" aria-selected="${k.active ? "true" : "false"}">` +
-          `<span class="rt-mtab-dot" aria-hidden="true"></span>` +
-          `<span>${esc(k.label)}</span>` +
-          `</button>`,
-      )
-      .join("") +
-    `</div>`;
-
+  const animateLines = reason !== "date";
   let chartBlockHtml = "";
-  const meta = metricMeta(model.metric);
 
   if (model.mode === "compare") {
     if (!model.seriesList.length || !model.dates.length) {
-      chartBlockHtml = `<div class="rt-empty">当前筛选下暂无「${esc(meta.label)}」记录。</div>`;
+      chartBlockHtml = `<div class="rt-empty">当前筛选下暂无「${esc(activeMeta.label)}」记录。</div>`;
     } else {
       const activeDateIdx =
         rtState.selectedIdx >= 0 && rtState.selectedIdx < model.dates.length
@@ -219,8 +302,13 @@ export function renderResourceTrends() {
       const dBucket = model.dates[activeDateIdx];
       const entryByPid = new Map(dBucket.entries.map((en) => [en.pid, en]));
 
-      const cmpCardsHtml =
-        `<div class="rt-cmp-grid" role="list" aria-label="点击角色查看单号曲线">` +
+      const metaNote =
+        model.dates.length === 1
+          ? `${activeMeta.label} · 首日基线，次日起绘折线`
+          : `${activeMeta.label} · 点图表切日期`;
+
+      const legendChipsHtml =
+        `<div class="rt-leg-strip" role="list" aria-label="点击角色查看单号曲线">` +
         model.seriesList
           .map((s) => {
             const en = entryByPid.get(s.pid);
@@ -229,36 +317,29 @@ export function renderResourceTrends() {
             const deltaCls =
               en && en.deltaPrev > 0 ? "up" : en && en.deltaPrev < 0 ? "down" : "muted";
             return (
-              `<button type="button" class="rt-cmp-tile rt-s${s.colorIndex}" data-rt-focus-pid="${esc(s.pid)}" title="点击只看 ${esc(s.label)} 的${esc(meta.label)}走势">` +
-              `<span class="rt-cmp-who"><span class="rt-legend-dot" aria-hidden="true"></span><span class="rt-cmp-name">${esc(s.label)}</span></span>` +
-              `<span class="rt-cmp-nums">` +
-              `<strong class="rt-cmp-val num">${esc(valText)}</strong>` +
-              (deltaText ? `<span class="rt-cmp-delta num ${deltaCls}">${esc(deltaText)}</span>` : "") +
-              `</span>` +
+              `<button type="button" class="rt-leg-chip rt-s${s.colorIndex}" data-rt-focus-pid="${esc(s.pid)}" title="点击只看 ${esc(s.label)}">` +
+              `<span class="rt-legend-dot" aria-hidden="true"></span>` +
+              `<span class="rt-leg-name">${esc(s.label)}</span>` +
+              `<strong class="rt-leg-val num">${esc(valText)}</strong>` +
+              (deltaText ? `<span class="rt-leg-delta num ${deltaCls}">${esc(deltaText)}</span>` : "") +
               `</button>`
             );
           })
           .join("") +
         `</div>`;
 
-      const barHint =
-        model.dates.length === 1
-          ? "首日基线 · 次日起绘多线趋势"
-          : "点角色看单号 · 点图表切日期";
-
       chartBlockHtml =
-        `<div class="rt-chart-wrap">` +
-        `<div class="rt-chart-bar">` +
-        `<span class="rt-readout-date num">${esc(dBucket.date)}</span>` +
-        `<span class="rt-chart-hint">${esc(barHint)}</span>` +
+        `<div class="rt-chart-wrap${animateLines ? " is-enter" : " is-date-bump"}">` +
+        `<div class="rt-chart-top">` +
+        `<span class="rt-readout-date num">${esc(shortDate(dBucket.date))}</span>` +
+        `<span class="rt-chart-hint">${esc(metaNote)}</span>` +
         `</div>` +
-        cmpCardsHtml +
-        buildCompareSvgHtml(model, activeDateIdx) +
-        `<div class="rt-foot">每日首次任务后自动盘点 · 各角色独立分线对比</div>` +
+        buildCompareSvgHtml(model, activeDateIdx, animateLines) +
+        legendChipsHtml +
         `</div>`;
     }
   } else if (!model.points.length) {
-    chartBlockHtml = `<div class="rt-empty">当前角色暂无「${esc(meta.label)}」记录。</div>`;
+    chartBlockHtml = `<div class="rt-empty">当前角色暂无「${esc(activeMeta.label)}」记录。</div>`;
   } else {
     const activeIdx =
       rtState.selectedIdx >= 0 && rtState.selectedIdx < model.points.length
@@ -267,47 +348,53 @@ export function renderResourceTrends() {
     const pt = model.points[activeIdx];
     const activeKpi = model.kpis.find((k) => k.key === model.metric);
     const deltaChip = pt.formattedDeltaPrev
-      ? `<span class="rt-readout-delta num ${pt.deltaPrev > 0 ? "up" : pt.deltaPrev < 0 ? "down" : "muted"}">较前次 ${esc(pt.formattedDeltaPrev)}</span>`
+      ? `<span class="rt-readout-delta num ${pt.deltaPrev > 0 ? "up" : pt.deltaPrev < 0 ? "down" : "muted"}">${esc(pt.formattedDeltaPrev)}</span>`
       : activeKpi && activeKpi.formattedDelta
         ? `<span class="rt-readout-delta num ${esc(activeKpi.deltaTone)}">${rtState.days}日 ${esc(activeKpi.formattedDelta)}</span>`
-        : `<span class="rt-readout-delta muted">${model.points.length === 1 ? "首日基线" : "区间起点"}</span>`;
+        : `<span class="rt-readout-delta muted">${model.points.length === 1 ? "首日基线" : "起点"}</span>`;
 
     chartBlockHtml =
-      `<div class="rt-chart-wrap">` +
+      `<div class="rt-chart-wrap${animateLines ? " is-enter" : " is-date-bump"}">` +
+      `<div class="rt-chart-top">` +
       `<div class="rt-readout">` +
-      `<span class="rt-readout-date num">${esc(pt.date)}</span>` +
-      `<strong class="rt-readout-val num">${esc(meta.label)} ${esc(pt.formattedValue)}</strong>` +
+      `<span class="rt-readout-date num">${esc(shortDate(pt.date))}</span>` +
+      `<strong class="rt-readout-val num">${esc(activeMeta.label)} ${esc(pt.formattedValue)}</strong>` +
       deltaChip +
+      `</div>` +
       `<button type="button" class="rt-back-all-btn" data-rt-focus-pid="all">全部对比</button>` +
       `</div>` +
-      buildSingleSvgHtml(model, activeIdx) +
-      `<div class="rt-foot">每日首次任务后自动盘点 · 点击节点查看当日数值</div>` +
+      buildSingleSvgHtml(model, activeIdx, animateLines) +
+      `<div class="rt-foot">每日首次任务后自动盘点 · 点节点查看当日明细</div>` +
       `</div>`;
   }
 
-  setHtml("resourceTrends", card, headHtml + metricTabsHtml + chartBlockHtml);
+  if (rtState.lastStageHtml !== chartBlockHtml || reason !== "poll") {
+    rtState.lastStageHtml = chartBlockHtml;
+    stage.innerHTML = chartBlockHtml;
+  }
 }
 
 export async function refreshResourceTrends(force = false) {
   if (state.authExpired) return null;
   const now = Date.now();
   if (!force && rtState.payload && now - rtState.fetchedAt < RESOURCE_TTL_MS) {
-    renderResourceTrends();
+    renderResourceTrends("poll");
     return rtState.payload;
   }
   if (rtState.inFlight) return rtState.inFlight;
   rtState.inFlight = api
     .fetchJSON("/role-catalog/resource-trends?days=30", "GET")
     .then((res) => {
+      const hadPayload = Boolean(rtState.payload);
       rtState.payload = res;
       rtState.fetchedAt = Date.now();
       rtState.error = "";
-      renderResourceTrends();
+      renderResourceTrends(hadPayload ? "poll" : "switch");
       return res;
     })
     .catch((err) => {
       rtState.error = (err && err.message) || "";
-      renderResourceTrends();
+      renderResourceTrends("poll");
       return null;
     })
     .finally(() => {
@@ -322,7 +409,7 @@ export function focusResourceTrend({ pid = "all", metric = "" } = {}) {
     rtState.metric = metric;
   }
   rtState.selectedIdx = -1;
-  renderResourceTrends();
+  renderResourceTrends("switch");
   const card = $("resourceTrendCard");
   if (card) {
     card.scrollIntoView({ behavior: "smooth", block: "nearest" });
@@ -338,7 +425,7 @@ export function initResourceTrends() {
     if (sel) {
       rtState.pid = sel.value || "all";
       rtState.selectedIdx = -1;
-      renderResourceTrends();
+      renderResourceTrends("switch");
     }
   });
 
@@ -346,9 +433,11 @@ export function initResourceTrends() {
     const focusBtn = e.target.closest("[data-rt-focus-pid]");
     if (focusBtn) {
       const nextPid = focusBtn.getAttribute("data-rt-focus-pid") || "all";
-      rtState.pid = nextPid;
-      rtState.selectedIdx = -1;
-      renderResourceTrends();
+      if (nextPid !== rtState.pid) {
+        rtState.pid = nextPid;
+        rtState.selectedIdx = -1;
+        renderResourceTrends("switch");
+      }
       return;
     }
 
@@ -358,7 +447,7 @@ export function initResourceTrends() {
       if (next && next !== rtState.metric) {
         rtState.metric = next;
         rtState.selectedIdx = -1;
-        renderResourceTrends();
+        renderResourceTrends("switch");
       }
       return;
     }
@@ -366,10 +455,10 @@ export function initResourceTrends() {
     const dBtn = e.target.closest("[data-rt-days]");
     if (dBtn) {
       const d = Number(dBtn.getAttribute("data-rt-days"));
-      if (d === 7 || d === 30) {
+      if ((d === 7 || d === 30) && d !== rtState.days) {
         rtState.days = d;
         rtState.selectedIdx = -1;
-        renderResourceTrends();
+        renderResourceTrends("switch");
       }
       return;
     }
@@ -377,9 +466,9 @@ export function initResourceTrends() {
     const dateCol = e.target.closest("[data-rt-date-idx]");
     if (dateCol) {
       const idx = Number(dateCol.getAttribute("data-rt-date-idx"));
-      if (Number.isInteger(idx) && idx >= 0) {
+      if (Number.isInteger(idx) && idx >= 0 && idx !== rtState.selectedIdx) {
         rtState.selectedIdx = idx;
-        renderResourceTrends();
+        renderResourceTrends("date");
       }
       return;
     }
@@ -387,9 +476,9 @@ export function initResourceTrends() {
     const ptEl = e.target.closest("[data-rt-idx]");
     if (ptEl) {
       const idx = Number(ptEl.getAttribute("data-rt-idx"));
-      if (Number.isInteger(idx) && idx >= 0) {
+      if (Number.isInteger(idx) && idx >= 0 && idx !== rtState.selectedIdx) {
         rtState.selectedIdx = idx;
-        renderResourceTrends();
+        renderResourceTrends("date");
       }
     }
   });
@@ -400,9 +489,9 @@ export function initResourceTrends() {
     if (dateCol) {
       e.preventDefault();
       const idx = Number(dateCol.getAttribute("data-rt-date-idx"));
-      if (Number.isInteger(idx) && idx >= 0) {
+      if (Number.isInteger(idx) && idx >= 0 && idx !== rtState.selectedIdx) {
         rtState.selectedIdx = idx;
-        renderResourceTrends();
+        renderResourceTrends("date");
       }
       return;
     }
@@ -410,9 +499,9 @@ export function initResourceTrends() {
     if (!ptEl) return;
     e.preventDefault();
     const idx = Number(ptEl.getAttribute("data-rt-idx"));
-    if (Number.isInteger(idx) && idx >= 0) {
+    if (Number.isInteger(idx) && idx >= 0 && idx !== rtState.selectedIdx) {
       rtState.selectedIdx = idx;
-      renderResourceTrends();
+      renderResourceTrends("date");
     }
   });
 }
