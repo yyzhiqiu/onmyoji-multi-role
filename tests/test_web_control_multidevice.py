@@ -687,6 +687,48 @@ class TestWebControlMultiDevice(unittest.TestCase):
             )
             self.assertEqual(l_remote_again.status, 429)
 
+            # Per-device stop_game uses am force-stop com.netease.onmyoji & independent cooldowns
+            r_bad_stop = asyncio.run(
+                self.wc.stop_game(_make_request(method="POST", path="/api/stop", query={"device": "ghost"}))
+            )
+            self.assertEqual(r_bad_stop.status, 404)
+
+            adb_calls.clear()
+            st_local = asyncio.run(self.wc.stop_game(_make_request(method="POST", path="/api/stop")))
+            st_remote = asyncio.run(
+                self.wc.stop_game(_make_request(method="POST", path="/api/stop", query={"device": "phone-1"}))
+            )
+            self.assertEqual(st_local.status, 200)
+            self.assertEqual(st_remote.status, 200)
+            self.assertEqual(json.loads(st_remote.text)["package"], "com.netease.onmyoji")
+            self.assertTrue(
+                any(a[:2] == ("-s", self.wc.SERIAL) and a[2:6] == ("shell", "am", "force-stop", "com.netease.onmyoji") for a in adb_calls)
+            )
+            self.assertTrue(
+                any(a[:2] == ("-s", "127.0.0.1:15556") and a[2:6] == ("shell", "am", "force-stop", "com.netease.onmyoji") for a in adb_calls)
+            )
+            st_remote_again = asyncio.run(
+                self.wc.stop_game(_make_request(method="POST", path="/api/stop", query={"device": "phone-1"}))
+            )
+            self.assertEqual(st_remote_again.status, 429)
+
+            # Routes /stop and /api/stop are registered and unauthenticated POST /stop returns 401 JSON
+            app_obj = self.wc.create_app()
+            post_paths = {p for m, p, _ in app_obj.router.routes if m == "POST"}
+            self.assertIn("/stop", post_paths)
+            self.assertIn("/api/stop", post_paths)
+            unauth_stop = asyncio.run(
+                self.wc.security(
+                    _make_request(
+                        method="POST",
+                        path="/stop",
+                        headers={"Origin": "https://panel.example.com"},
+                    ),
+                    self.wc.stop_game,
+                )
+            )
+            self.assertEqual(unauth_stop.status, 401)
+
         # scrcpy-server.jar command profiles for local vs remote (+ fallback without codec_options)
         local_cmd = self.wc.build_scrcpy_command("android:5555", "01020304", kind="local")
         remote_cmd = self.wc.build_scrcpy_command("127.0.0.1:15556", "05060708", kind="remote")
@@ -733,6 +775,10 @@ class TestWebControlMultiDevice(unittest.TestCase):
         self.assertIn('id="deviceSelect"', html)
         self.assertIn('class="device-select"', html)
         self.assertIn('aria-label="切换设备"', html)
+        self.assertIn('id="deviceTabs"', html)
+        self.assertIn('id="displaySwitch"', html)
+        self.assertIn('id="stopGame"', html)
+        self.assertIn('id="confirmStopWrap"', html)
         self.assertIn("hidden", html)
 
     def test_control_js_syntax_and_multidevice_frontend_behavior(self):
@@ -836,14 +882,26 @@ async function runScenario({ initialHref, deviceResponses }) {
     '#status': makeEl('status'),
     '#status .txt': makeEl('status_txt'),
     '#deviceSelect': makeEl('deviceSelect', { hidden: true }),
+    '#deviceTabs': makeEl('deviceTabs', { hidden: true }),
+    '#deviceMeta': makeEl('deviceMeta'),
+    '#displaySwitch': makeEl('displaySwitch', { hidden: true }),
+    '#displayModeGame': makeEl('displayModeGame'),
+    '#displayModeMain': makeEl('displayModeMain'),
     '#toast': makeEl('toast'),
     '#connBtn': makeEl('connBtn'),
     '#placeholder': makeEl('placeholder'),
+    '#placeholderText': makeEl('placeholderText'),
     '#stage': makeEl('stage'),
     '#back': makeEl('back'),
     '#home': makeEl('home'),
     '#full': makeEl('full'),
     '#launch': makeEl('launch'),
+    '#stopGame': makeEl('stopGame'),
+    '#confirmStopWrap': makeEl('confirmStopWrap'),
+    '#confirmStopBackdrop': makeEl('confirmStopBackdrop'),
+    '#confirmStopDesc': makeEl('confirmStopDesc'),
+    '#cancelStop': makeEl('cancelStop'),
+    '#confirmStop': makeEl('confirmStop'),
     '#text': makeEl('text'),
     '#inputText': makeEl('inputText'),
     '#textWrap': makeEl('textWrap'),
@@ -1000,12 +1058,37 @@ async function runScenario({ initialHref, deviceResponses }) {
     'Expected POST api/launch?device=phone-mi10'
   );
 
-  // Changing #deviceSelect to 'local' closes old WS and reconnects to /ws (no ?device)
+  // Clicking #stopGame opens confirmation sheet WITHOUT firing api/stop yet; confirming fires POST api/stop?device=phone-mi10
+  assert.strictEqual(s1.elements['#confirmStopWrap'].classList.contains('open'), false);
+  s1.elements['#stopGame'].click();
+  assert.strictEqual(s1.elements['#confirmStopWrap'].classList.contains('open'), true);
+  assert.ok(!s1.fetchCalls.some((c) => c.url.startsWith('api/stop')), 'Stop must wait for confirmation');
+  s1.elements['#cancelStop'].click();
+  assert.strictEqual(s1.elements['#confirmStopWrap'].classList.contains('open'), false);
+  s1.elements['#stopGame'].click();
+  s1.elements['#confirmStop'].click();
+  await s1.flushMicrotasks();
+  assert.strictEqual(s1.elements['#confirmStopWrap'].classList.contains('open'), false);
+  assert.ok(
+    s1.fetchCalls.some((c) => c.url === 'api/stop?device=phone-mi10' && c.method === 'POST'),
+    'Expected POST api/stop?device=phone-mi10 after confirm'
+  );
+
+  // Segmented display switcher toggles ?display=main on remote WS
+  assert.strictEqual(s1.elements['#displaySwitch'].hidden, false);
+  s1.elements['#displayModeMain'].click();
+  assert.strictEqual(s1.sockets[s1.sockets.length - 1].url, 'wss://panel.example.com/android/ws?device=phone-mi10&display=main');
+  s1.elements['#displayModeGame'].click();
+  assert.strictEqual(s1.sockets[s1.sockets.length - 1].url, 'wss://panel.example.com/android/ws?device=phone-mi10');
+
+  // Changing #deviceSelect to 'local' closes old WS and reconnects to /ws (no ?device) and hides #displaySwitch
+  const prevSocketCount = s1.sockets.length;
   sel.value = 'local';
   sel.dispatch('change', { target: sel });
-  assert.strictEqual(s1.sockets[0].closedCount, 1);
-  assert.strictEqual(s1.sockets.length, 2);
-  assert.strictEqual(s1.sockets[1].url, 'wss://panel.example.com/android/ws');
+  assert.strictEqual(s1.sockets[prevSocketCount - 1].closedCount, 1);
+  assert.strictEqual(s1.sockets.length, prevSocketCount + 1);
+  assert.strictEqual(s1.sockets[s1.sockets.length - 1].url, 'wss://panel.example.com/android/ws');
+  assert.strictEqual(s1.elements['#displaySwitch'].hidden, true);
 
   // Launch on local uses plain api/launch
   s1.elements['#launch'].click();
@@ -1016,11 +1099,12 @@ async function runScenario({ initialHref, deviceResponses }) {
   );
 
   // Foreign-origin ops-select-device MUST be ignored
+  const beforeForeign = s1.sockets.length;
   s1.windowObj.dispatch('message', {
     origin: 'https://evil.example',
     data: { type: 'ops-select-device', deviceId: 'phone-mi10' },
   });
-  assert.strictEqual(s1.sockets.length, 2, 'Foreign-origin ops-select-device must be ignored');
+  assert.strictEqual(s1.sockets.length, beforeForeign, 'Foreign-origin ops-select-device must be ignored');
 
   // Same-origin ops-select-device switches device and reconnects immediately
   s1.windowObj.dispatch('message', {
@@ -1028,13 +1112,14 @@ async function runScenario({ initialHref, deviceResponses }) {
     data: { type: 'ops-select-device', deviceId: 'phone-mi10' },
   });
   await s1.flushMicrotasks();
-  assert.strictEqual(s1.sockets[1].closedCount, 1);
-  assert.strictEqual(s1.sockets.length, 3);
-  assert.strictEqual(s1.sockets[2].url, 'wss://panel.example.com/android/ws?device=phone-mi10');
+  assert.strictEqual(s1.sockets[beforeForeign - 1].closedCount, 1);
+  assert.strictEqual(s1.sockets.length, beforeForeign + 1);
+  const lastSock = s1.sockets[s1.sockets.length - 1];
+  assert.strictEqual(lastSock.url, 'wss://panel.example.com/android/ws?device=phone-mi10');
 
   // Disconnect on remote checks api/status?device=phone-mi10
-  s1.sockets[2].readyState = 3;
-  if (s1.sockets[2].onclose) s1.sockets[2].onclose();
+  lastSock.readyState = 3;
+  if (lastSock.onclose) lastSock.onclose();
   await s1.flushMicrotasks();
   assert.ok(
     s1.fetchCalls.some((c) => c.url === 'api/status?device=phone-mi10'),

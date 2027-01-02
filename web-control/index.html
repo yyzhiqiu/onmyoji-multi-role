@@ -8,12 +8,13 @@
 </head>
 <body>
   <header class="metaHead">
-    <div>
+    <div class="metaTitle">
       <h1>安卓控制台</h1>
-      <p>Android 15 · 1280×720 · 阴阳师</p>
+      <p id="deviceMeta">正在同步设备状态…</p>
     </div>
   </header>
   <main>
+    <div id="deviceTabs" class="deviceTabs" role="tablist" aria-label="切换设备" hidden></div>
     <div class="viewportCard">
       <div class="topBar">
         <div class="statusBar status" id="status" role="status">
@@ -21,33 +22,43 @@
           <span class="txt">正在连接…</span>
         </div>
         <select id="deviceSelect" class="device-select" aria-label="切换设备" hidden></select>
-        <button id="displayModeBtn" class="display-mode-btn" type="button" hidden title="切换游戏副屏与手机主屏">游戏副屏</button>
+        <div id="displaySwitch" class="display-switch" role="group" aria-label="切换显示屏幕" hidden>
+          <button id="displayModeGame" class="display-seg active" type="button" aria-pressed="true">游戏副屏</button>
+          <button id="displayModeMain" class="display-seg" type="button" aria-pressed="false">手机主屏</button>
+        </div>
       </div>
       <div id="stage">
         <canvas id="screen" tabindex="0" aria-label="安卓屏幕，可点击和拖动操作" width="1280" height="720"></canvas>
-        <div id="placeholder">正在加载安卓画面…</div>
+        <div id="placeholder">
+          <span class="ph-spinner" aria-hidden="true"></span>
+          <span id="placeholderText">正在加载安卓画面…</span>
+        </div>
       </div>
       <div class="navBar">
-        <button id="back" type="button"><i>‹</i>返回</button>
-        <button id="home" type="button"><i>⌂</i>主页</button>
-        <button id="text" type="button"><i>✎</i>输入文字</button>
-        <button id="full" type="button"><i>⛶</i>全屏</button>
+        <button id="back" type="button"><i>‹</i><span>返回</span></button>
+        <button id="home" type="button"><i>⌂</i><span>主页</span></button>
+        <button id="text" type="button"><i>✎</i><span>输入文字</span></button>
+        <button id="full" type="button"><i>⛶</i><span>全屏</span></button>
       </div>
     </div>
     <div class="bizRow">
       <button class="launchBtn" id="launch" type="button">打开阴阳师</button>
-      <button class="connBtn" id="connBtn" type="button">关闭连接</button>
+      <button class="stopBtn" id="stopGame" type="button">关闭阴阳师</button>
+      <button class="connBtn" id="connBtn" type="button">断开画面</button>
     </div>
-    <div class="helpCard">
-      <p><i></i><span><b>点击 / 拖动</b> 操作画面，点击输入框后可用键盘输入。</span></p>
-      <p><i></i><span><b>手机输入</b> 先点游戏输入框，再点「输入文字」。</span></p>
-      <p><i></i><span>关闭页面不会停止安卓或游戏。当前画面不含声音。</span></p>
-    </div>
+    <details class="helpFold" id="helpFold">
+      <summary>使用说明</summary>
+      <div class="helpBody">
+        <p><i></i><span><b>点击 / 拖动</b> 操作画面，点击输入框后可直接键盘输入；手机端可点「输入文字」。</span></p>
+        <p><i></i><span><b>远端真机副屏</b> 默认打开「游戏副屏（1280×720 无挖孔）」，可随时切到「手机主屏」查看系统界面。</span></p>
+        <p><i></i><span><b>断开画面</b> 仅释放推流，不会停止安卓或游戏；需要结束游戏或释放账号时请点「关闭阴阳师」。</span></p>
+      </div>
+    </details>
   </main>
   <div class="sheetWrap" id="textWrap">
     <div class="backdrop" id="textBackdrop"></div>
-    <div class="sheet">
-      <h2>向安卓输入文字</h2>
+    <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="textSheetTitle">
+      <h2 id="textSheetTitle">向安卓输入文字</h2>
       <p>先在游戏里选中输入框。账号、密码用直接输入；中文可选择粘贴。</p>
       <input id="inputText" type="password" autocomplete="off" spellcheck="false" placeholder="输入要发送的内容" maxlength="1000" aria-label="要发送的文字">
       <div class="optionsRow">
@@ -57,6 +68,17 @@
       <div class="row">
         <button type="button" class="cancel" id="cancelText">取消</button>
         <button type="button" class="send" id="sendText">发送</button>
+      </div>
+    </div>
+  </div>
+  <div class="sheetWrap" id="confirmStopWrap">
+    <div class="backdrop" id="confirmStopBackdrop"></div>
+    <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="confirmStopTitle">
+      <h2 id="confirmStopTitle">关闭阴阳师？</h2>
+      <p id="confirmStopDesc">将强制结束当前设备上的阴阳师进程，未保存的战斗进度会中断。</p>
+      <div class="row">
+        <button type="button" class="cancel" id="cancelStop">取消</button>
+        <button type="button" class="send danger" id="confirmStop">确认关闭</button>
       </div>
     </div>
   </div>

@@ -69,6 +69,8 @@ STREAM_CLEANUP_STEP_TIMEOUT = 2.5
 STREAM_PREEMPT_WAIT_TIMEOUT = 12.0
 STATUS_CACHE_TTL = 2.0
 LAUNCH_COOLDOWN_SECONDS = 3.0
+STOP_COOLDOWN_SECONDS = 2.0
+ONMYOJI_PACKAGE = 'com.netease.onmyoji'
 MAX_INPUT_TEXT_BYTES = 4096
 
 DEFAULT_TRUSTED_PROXIES = '127.0.0.1/32,::1/128,172.16.0.0/12,10.0.0.0/8,192.168.0.0/16'
@@ -532,6 +534,8 @@ _status_locks: dict[str, asyncio.Lock] = {}
 _status_caches: dict[str, tuple[float, dict[str, Any]]] = {}
 _launch_locks: dict[str, asyncio.Lock] = {}
 _last_launch_by_device: dict[str, float] = {}
+_stop_locks: dict[str, asyncio.Lock] = {}
+_last_stop_by_device: dict[str, float] = {}
 
 
 def get_stream_manager(device_id: str = 'local') -> StreamSessionManager:
@@ -889,7 +893,7 @@ async def security(request, handler):
     )
     if not is_public and not await valid_session_async(request):
         base_devices_path = (BASE.rstrip('/') + '/devices') if BASE.rstrip('/') else ''
-        api_json_paths = {'/ws', '/devices', '/status', '/launch'}
+        api_json_paths = {'/ws', '/devices', '/status', '/launch', '/stop'}
         if base_devices_path:
             api_json_paths.add(base_devices_path)
         if request.path in api_json_paths or request.path.startswith('/api/'):
@@ -1171,6 +1175,33 @@ async def launch(request):
         except Exception as exc:
             log.warning('launch_failed device=%s err=%s: %s', device_id, type(exc).__name__, str(exc)[:200])
             return web.json_response({'error': '游戏启动失败，请稍后再试'}, status=503)
+
+
+async def stop_game(request):
+    try:
+        device = await resolve_device_serial(request)
+    except Exception as exc:
+        status_code = getattr(exc, 'status', None)
+        if status_code in (400, 404):
+            return web.json_response({'error': getattr(exc, 'text', '') or '目标设备不可用'}, status=status_code)
+        raise
+
+    device_id = device['id']
+    serial = device['serial']
+    lock = _stop_locks.setdefault(device_id, asyncio.Lock())
+    async with lock:
+        now = time.monotonic()
+        last_ts = _last_stop_by_device.get(device_id, 0.0)
+        if (now - last_ts) < STOP_COOLDOWN_SECONDS:
+            return web.json_response({'error': '正在关闭游戏，请稍候'}, status=429)
+        try:
+            await connect_device(serial)
+            await adb('-s', serial, 'shell', 'am', 'force-stop', ONMYOJI_PACKAGE, timeout=15)
+            _last_stop_by_device[device_id] = time.monotonic()
+            return web.json_response({'ok': True, 'device': device_id, 'package': ONMYOJI_PACKAGE})
+        except Exception as exc:
+            log.warning('stop_game_failed device=%s err=%s: %s', device_id, type(exc).__name__, str(exc)[:200])
+            return web.json_response({'error': '关闭游戏失败，请稍后再试'}, status=503)
 
 
 def key_packet(code: int, action: int) -> bytes:
@@ -1552,6 +1583,8 @@ def create_app() -> web.Application:
     application.router.add_get('/api/status', status)
     application.router.add_post('/launch', launch)
     application.router.add_post('/api/launch', launch)
+    application.router.add_post('/stop', stop_game)
+    application.router.add_post('/api/stop', stop_game)
     application.router.add_get('/ws', stream)
     application.router.add_get('/healthz', healthz)
     application.on_cleanup.append(_on_cleanup)
