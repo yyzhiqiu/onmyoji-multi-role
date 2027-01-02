@@ -173,26 +173,10 @@ export function renderStats() {
   setHtml("ctrlStats", $("ctrlStats"), sHtml);
 }
 
-function phaseStepperHtml(phase) {
-  const p = String(phase || "准备");
-  let activeIdx = 0;
-  if (p === "切号" || p === "核对身份") activeIdx = 1;
-  else if (p === "执行任务" || p === "收尾" || p === "等待复查") activeIdx = 2;
-  const labels = ["准备", "切号", "执行任务"];
-  return (
-    '<div class="phase-stepper" aria-label="执行阶段">' +
-    labels
-      .map((lbl, i) => {
-        const cls = "ps-step" + (i < activeIdx ? " done" : i === activeIdx ? " active" : "");
-        const dot = i === activeIdx ? '<span class="ps-dot" aria-hidden="true"></span>' : "";
-        return (
-          (i > 0 ? '<span class="ps-sep" aria-hidden="true">›</span>' : "") +
-          `<span class="${cls}">${dot}${lbl}</span>`
-        );
-      })
-      .join("") +
-    "</div>"
-  );
+function phaseKickerBadgeHtml(phase) {
+  const p = String(phase || "").trim();
+  if (!p || p === "执行任务") return "";
+  return `<span class="hero-phase-tag">${esc(p)}</span>`;
 }
 
 export function renderCtrlCard() {
@@ -272,9 +256,8 @@ export function renderCtrlCard() {
         : "";
     mHtml =
       `<button type="button" class="hero track-run" id="trackRun">` +
-      `<span class="hero-kicker"><span class="hero-state">正在执行</span><span class="kicker-divider"></span>已用 <span class="elapsed num">${fmtElapsed(liveElapsedSec())}</span></span>` +
+      `<span class="hero-kicker"><span class="hero-state">正在执行</span>${phaseKickerBadgeHtml(d.live.phase)}<span class="kicker-divider"></span>已用 <span class="elapsed num">${fmtElapsed(liveElapsedSec())}</span></span>` +
       `<span class="hero-title"><strong>${esc(d.live.task_name)}</strong><span class="hero-who">${esc(info.name)}</span></span>` +
-      phaseStepperHtml(d.live.phase) +
       (subParts
         ? `<span class="hero-sub${subToneCls}" title="${esc(subTitle)}">${uiIconSvg("run", 15)}<span>${esc(subParts)}</span>${uiIconSvg("next", 14)}</span>`
         : "") +

@@ -177,13 +177,71 @@ function rvFieldHtml(group, f) {
     );
   }
   let fmtHint = "";
-  let extraBtn = "";
+  if (tp === "time") {
+    const cleanTime = /^(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d$/.test(sVal.trim())
+      ? sVal.trim()
+      : /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(sVal.trim())
+        ? `${sVal.trim()}:00`
+        : sVal;
+    return (
+      `<div class="rv-field" data-rv-group="${esc(group)}" data-rv-arg="${esc(name)}" data-rv-type="time" data-prev="${esc(cleanTime)}">` +
+      `<div class="rv-field-row">${meta}` +
+      `<div class="rv-ctrl-inline"><input class="rv-input rv-time-inp num" type="time" step="1" value="${esc(cleanTime)}" aria-label="${esc(label)}" /></div>` +
+      '</div><div class="rv-err-inline" hidden></div></div>'
+    );
+  }
+
+  if (tp === "time_delta") {
+    const mTd = sVal.trim().match(/^0?(\d)\s+([01]\d|2[0-3]):([0-5]\d):([0-5]\d)$/);
+    if (mTd) {
+      const dd = Number(mTd[1]);
+      const hh = Number(mTd[2]);
+      const mm = Number(mTd[3]);
+      const ss = Number(mTd[4]);
+      const canon = `0${dd} ${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}:${String(ss).padStart(2, "0")}`;
+      const secSeg =
+        ss > 0
+          ? `<label class="rv-td-seg"><input type="number" inputmode="numeric" min="0" max="59" value="${ss}" data-rv-aux="td" data-td-part="s" aria-label="秒" /><span>秒</span></label>`
+          : "";
+      return (
+        `<div class="rv-field" data-rv-group="${esc(group)}" data-rv-arg="${esc(name)}" data-rv-type="time_delta" data-prev="${esc(canon)}" data-td-sec="${ss}">` +
+        meta +
+        `<input type="hidden" class="rv-td-val" value="${esc(canon)}" />` +
+        '<div class="rv-td-segs">' +
+        `<label class="rv-td-seg"><input type="number" inputmode="numeric" min="0" max="9" value="${dd}" data-rv-aux="td" data-td-part="d" aria-label="天" /><span>天</span></label>` +
+        `<label class="rv-td-seg"><input type="number" inputmode="numeric" min="0" max="23" value="${hh}" data-rv-aux="td" data-td-part="h" aria-label="小时" /><span>时</span></label>` +
+        `<label class="rv-td-seg"><input type="number" inputmode="numeric" min="0" max="59" value="${mm}" data-rv-aux="td" data-td-part="m" aria-label="分钟" /><span>分</span></label>` +
+        secSeg +
+        '<button type="button" class="rv-save-btn primary rv-text-save" hidden>保存</button>' +
+        '</div><div class="rv-err-inline" hidden></div></div>'
+      );
+    }
+  }
+
   if (tp === "date_time") {
-    fmtHint = "示例：2026-12-26 09:00:00（北京时间）";
-    extraBtn = '<button type="button" class="rv-mini-btn rv-dt-now">设为现在</button>';
-  } else if (tp === "time") {
-    fmtHint = "示例：09:00:00（24 小时制）";
-  } else if (tp === "time_delta") {
+    const dtLocal = /^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}/.test(sVal.trim())
+      ? sVal.trim().replace(" ", "T").slice(0, 16)
+      : "";
+    return (
+      `<div class="rv-field" data-rv-group="${esc(group)}" data-rv-arg="${esc(name)}" data-rv-type="date_time" data-prev="${esc(sVal)}">` +
+      meta +
+      '<div class="rv-field-ctrl">' +
+      `<input class="rv-input num" type="text" value="${esc(sVal)}" aria-label="${esc(label)}" />` +
+      '<button type="button" class="rv-save-btn primary rv-text-save" hidden>保存</button>' +
+      "</div>" +
+      '<div class="rv-dt-presets">' +
+      '<button type="button" class="rv-preset-chip" data-rv-dt-preset="now">立即</button>' +
+      '<button type="button" class="rv-preset-chip" data-rv-dt-preset="10">+10分</button>' +
+      '<button type="button" class="rv-preset-chip" data-rv-dt-preset="60">+1小时</button>' +
+      '<button type="button" class="rv-preset-chip" data-rv-dt-preset="tom09">明早9点</button>' +
+      `<label class="rv-preset-chip rv-dt-pick">选时间<input type="datetime-local" class="rv-native-dt" data-rv-aux="dt" value="${esc(dtLocal)}" aria-label="选择日期时间" /></label>` +
+      "</div>" +
+      '<div class="rv-err-inline" hidden></div></div>'
+    );
+  }
+
+  let extraBtn = "";
+  if (tp === "time_delta") {
     fmtHint = "格式：天 时:分:秒（如 00 06:00:00 表示 6 小时）";
   }
 
@@ -521,7 +579,11 @@ export function commitRvInput(fieldEl, ctrl) {
   ctrl.classList.remove("err");
   if (stepper) stepper.classList.remove("err");
 
-  const parsed = validateRvInput(tp, ctrl.value);
+  const rawVal =
+    tp === "time" && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(String(ctrl.value || "").trim())
+      ? `${String(ctrl.value).trim()}:00`
+      : ctrl.value;
+  const parsed = validateRvInput(tp, rawVal);
   if (parsed.err) {
     ctrl.classList.add("err");
     if (stepper) stepper.classList.add("err");
@@ -587,6 +649,19 @@ export function commitRvInput(fieldEl, ctrl) {
     })
     .catch((err) => {
       ctrl.value = prev;
+      if (tp === "time_delta") {
+        const mPrev = String(prev || "").match(/^0?(\d)\s+([01]\d|2[0-3]):([0-5]\d):([0-5]\d)$/);
+        if (mPrev) {
+          const setPart = (part, v) => {
+            const el = fieldEl.querySelector(`[data-td-part="${part}"]`);
+            if (el) el.value = String(Number(v));
+          };
+          setPart("d", mPrev[1]);
+          setPart("h", mPrev[2]);
+          setPart("m", mPrev[3]);
+          setPart("s", mPrev[4]);
+        }
+      }
       syncRvFieldVisibility();
       ctrl.classList.add("err");
       if (stepper) stepper.classList.add("err");
@@ -916,6 +991,21 @@ export function initTaskEditor() {
         });
       return;
     }
+    const dtPreset = e.target.closest("[data-rv-dt-preset]");
+    if (dtPreset) {
+      const fEl = dtPreset.closest(".rv-field");
+      const inp = fEl && fEl.querySelector("input.rv-input");
+      if (inp) {
+        const mode = dtPreset.getAttribute("data-rv-dt-preset");
+        const nextVal = mode === "now" ? shanghaiNow() : shanghaiDeferTarget(mode);
+        bumpTaskDirtySeq();
+        inp.value = nextVal;
+        const proxy = fEl.querySelector('input[data-rv-aux="dt"]');
+        if (proxy) proxy.value = nextVal.replace(" ", "T").slice(0, 16);
+        commitRvInput(fEl, inp);
+      }
+      return;
+    }
     const dtNow = e.target.closest(".rv-dt-now");
     if (dtNow) {
       const fEl = dtNow.closest(".rv-field");
@@ -930,18 +1020,50 @@ export function initTaskEditor() {
     const saveBtn = e.target.closest(".rv-text-save");
     if (saveBtn) {
       const fEl2 = saveBtn.closest(".rv-field");
-      const ctrl = fEl2 && fEl2.querySelector("input,textarea");
+      const ctrl = fEl2 && fEl2.querySelector("input:not([data-rv-aux]),textarea");
       if (ctrl) commitRvInput(fEl2, ctrl);
     }
   });
 
+  function syncTimeDeltaFromSegs(fieldEl) {
+    const hidden = fieldEl && fieldEl.querySelector("input.rv-td-val");
+    if (!hidden) return null;
+    const clamp = (sel, max, fb) => {
+      const el = fieldEl.querySelector(sel);
+      if (!el) return fb;
+      const n = parseInt(el.value, 10);
+      if (!Number.isFinite(n)) return 0;
+      return Math.max(0, Math.min(max, n));
+    };
+    const d = clamp('[data-td-part="d"]', 9, 0);
+    const h = clamp('[data-td-part="h"]', 23, 0);
+    const m = clamp('[data-td-part="m"]', 59, 0);
+    const fallbackSec = Math.max(0, Math.min(59, Number(fieldEl.getAttribute("data-td-sec")) || 0));
+    const s = clamp('[data-td-part="s"]', 59, fallbackSec);
+    const canon = `0${d} ${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+    hidden.value = canon;
+    return hidden;
+  }
+
   body.addEventListener("input", (e) => {
     const ctrl = e.target.closest("input,textarea");
     if (!ctrl) return;
-    delete ctrl.dataset.committedOnEnter;
-    bumpTaskDirtySeq();
     const fieldEl = ctrl.closest(".rv-field");
     if (!fieldEl) return;
+    if (ctrl.getAttribute("data-rv-aux") === "td") {
+      bumpTaskDirtySeq();
+      const hidden = syncTimeDeltaFromSegs(fieldEl);
+      const sb = fieldEl.querySelector(".rv-text-save");
+      if (sb && hidden) {
+        const dirty = hidden.value !== (fieldEl.getAttribute("data-prev") || "");
+        sb.hidden = !dirty;
+        sb.disabled = false;
+      }
+      return;
+    }
+    if (ctrl.hasAttribute("data-rv-aux")) return;
+    delete ctrl.dataset.committedOnEnter;
+    bumpTaskDirtySeq();
     const tp = fieldEl.getAttribute("data-rv-type") || "string";
     const sb = fieldEl.querySelector(".rv-text-save");
     const dirty = ctrl.value !== (fieldEl.getAttribute("data-prev") || "");
@@ -961,6 +1083,16 @@ export function initTaskEditor() {
     e.preventDefault();
     const fieldEl = inp.closest(".rv-field");
     if (fieldEl) {
+      if (inp.getAttribute("data-rv-aux") === "td") {
+        const hidden = syncTimeDeltaFromSegs(fieldEl);
+        if (hidden) {
+          inp.dataset.committedOnEnter = "1";
+          commitRvInput(fieldEl, hidden);
+        }
+        inp.blur();
+        return;
+      }
+      if (inp.hasAttribute("data-rv-aux")) return;
       // Bug #2 fix: mark committedOnEnter so the blur-triggered change event skips duplicate PUT!
       inp.dataset.committedOnEnter = "1";
       commitRvInput(fieldEl, inp);
@@ -976,12 +1108,28 @@ export function initTaskEditor() {
       return;
     }
     const fieldEl = ctrl.closest(".rv-field");
-    if (fieldEl) {
-      if (ctrl.tagName === "SELECT") {
+    if (!fieldEl) return;
+    const aux = ctrl.getAttribute("data-rv-aux");
+    if (aux === "dt") {
+      const v = String(ctrl.value || "").trim();
+      const m = v.match(/^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})(?::(\d{2}))?$/);
+      const textInp = fieldEl.querySelector("input.rv-input");
+      if (m && textInp) {
         bumpTaskDirtySeq();
-        syncRvFieldVisibility();
+        textInp.value = `${m[1]} ${m[2]}:${m[3] || "00"}`;
+        commitRvInput(fieldEl, textInp);
       }
-      commitRvInput(fieldEl, ctrl);
+      return;
     }
+    if (aux === "td") {
+      const hidden = syncTimeDeltaFromSegs(fieldEl);
+      if (hidden) commitRvInput(fieldEl, hidden);
+      return;
+    }
+    if (ctrl.tagName === "SELECT") {
+      bumpTaskDirtySeq();
+      syncRvFieldVisibility();
+    }
+    commitRvInput(fieldEl, ctrl);
   });
 }

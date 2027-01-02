@@ -164,15 +164,16 @@
   animation: sweep 2.4s linear infinite;
 }
 
-.rv-hero-top { padding: 11px 14px; display: flex; align-items: center; gap: 8px; }
-.rv-hero-id { flex: 1; min-width: 0; }
-.rv-hero-zone { font-size: 12.5px; font-weight: 600; color: var(--ink2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: block; }
+.rv-hero-top { padding: 10px 14px; display: flex; align-items: center; gap: 8px; }
+.rv-hero-id { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+.rv-hero-zone { font-size: 12.5px; font-weight: 600; color: var(--ink2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: block; max-width: 100%; }
+.rv-hero-zone[hidden] { display: none; }
+.rv-hero-live-step { font-size: 12px; color: var(--ink2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: block; max-width: 100%; }
 
 .rv-hero-st {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  margin-top: 4px;
   font-size: 11.5px;
   font-weight: 700;
   padding: 2px 8px;
@@ -377,26 +378,27 @@
 .rv-t-sub.due { color: var(--green); font-weight: 600; }
 .rv-t-rule { font-size: 11.5px; color: var(--ink3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 1px; }
 
-.rv-task-row .switch-zone { padding: 0 6px 0 8px; }
+.rv-task-row .switch-zone { padding: 0 6px 0 12px; border-left: .5px solid var(--line); }
 .rv-task-row .switch { width: 46px; height: 40px; min-height: 40px; }
 
 .rv-row-now {
   flex: none;
   align-self: center;
-  min-height: 36px;
-  padding: 0 11px;
-  margin-right: 2px;
+  min-height: 30px;
+  padding: 0 9px;
+  margin-right: 10px;
   border-radius: 999px;
-  background: var(--accent-soft);
-  border: 1px solid var(--line);
-  color: var(--accent-ink);
-  font-size: 12px;
-  font-weight: 700;
+  background: transparent;
+  border: 1px solid var(--line-strong);
+  color: var(--ink2);
+  font-size: 11.5px;
+  font-weight: 600;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   white-space: nowrap;
 }
+.rv-row-now:active { background: var(--accent-soft); color: var(--accent-ink); border-color: var(--accent); }
 
 .rv-row-now:disabled { opacity: .45; cursor: default; }
 .rv-t-chev { padding: 0 12px 0 2px; color: var(--ink3); display: inline-flex; align-items: center; opacity: .65; flex: none; }
@@ -772,6 +774,105 @@
 .rv-save-btn:disabled, .rv-mini-btn:disabled { opacity: .48; cursor: default; }
 .rv-hint-fmt { font-size: 11px; color: var(--ink3); margin-top: 4px; }
 .rv-err-inline { font-size: 11.5px; color: var(--red); margin-top: 4px; }
+
+.rv-time-inp {
+  width: auto;
+  min-width: 126px;
+  flex: none;
+  text-align: center;
+}
+
+.rv-dt-presets {
+  margin-top: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.rv-preset-chip {
+  min-height: 30px;
+  padding: 0 10px;
+  border-radius: 999px;
+  background: var(--subrail);
+  border: 1px solid var(--line);
+  color: var(--ink2);
+  font-size: 12px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.rv-preset-chip:active {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  border-color: var(--accent);
+}
+
+.rv-dt-pick {
+  position: relative;
+  overflow: hidden;
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  border-color: transparent;
+}
+
+.rv-native-dt {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.rv-td-segs {
+  margin-top: 8px;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.rv-td-seg {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--line-strong);
+  border-radius: 9px;
+  background: var(--bg);
+  overflow: hidden;
+}
+
+.rv-td-seg input {
+  width: 44px;
+  min-height: 36px;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-family: var(--font-mono);
+  font-size: 13.5px;
+  text-align: center;
+  outline: none;
+  padding: 2px 4px;
+  -moz-appearance: textfield;
+}
+
+.rv-td-seg input::-webkit-outer-spin-button,
+.rv-td-seg input::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+.rv-td-seg span {
+  padding: 0 9px 0 3px;
+  font-size: 12px;
+  color: var(--ink3);
+  font-weight: 600;
+}
 
 .rv-wday-row {
   margin-top: 9px;

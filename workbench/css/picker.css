@@ -1416,17 +1416,19 @@ body.managing .role-body { padding-left: 2px; }
 .q-time.idle { color: var(--ink3); }
 
 .q-body { flex: 1; min-width: 0; }
-.q-main { font-size: 13.5px; font-weight: 600; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.q-main-txt { min-width: 0; overflow-wrap: anywhere; }
-.q-sub { font-size: 12px; color: var(--ink3); margin-top: 2px; overflow-wrap: anywhere; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.q-main { font-size: 13.5px; font-weight: 600; display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; }
+.q-main-txt { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.q-sub { font-size: 12px; color: var(--ink3); margin-top: 2px; overflow-wrap: anywhere; display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
 .q-sub-flush { margin-top: 0; }
 .q-sub.warn { color: var(--amber); font-weight: 600; }
 .q-sub.err { color: var(--red); font-weight: 600; }
+.q-over-txt { color: var(--amber); font-weight: 500; }
+.q-sub-dot { opacity: .55; }
 
-.q-badge { display: inline-flex; align-items: center; font-size: 10.5px; font-weight: 600; padding: 1px 6px; border-radius: 6px; line-height: 1.45; background: var(--accent-soft); color: var(--ink2); }
-.q-badge.pri { background: var(--accent-softer); color: var(--ink); }
+.q-badge { flex: none; white-space: nowrap; display: inline-flex; align-items: center; font-size: 10.5px; font-weight: 600; padding: 1px 6px; border-radius: 6px; line-height: 1.45; background: var(--accent-soft); color: var(--ink2); }
+.q-badge.pri { background: var(--accent-soft); color: var(--accent-ink); }
 .q-badge.over { background: var(--amber-bg); color: var(--amber); }
-.q-badge.cd { background: var(--accent-soft); color: var(--ink3); }
+.q-badge.cd { background: transparent; color: var(--ink3); font-weight: 500; padding: 0; }
 
 .q-acts { flex: none; display: flex; align-items: center; gap: 2px; padding-right: 10px; }
 .q-log-btn { min-width: 36px; min-height: 36px; padding: 0 6px; border-radius: 7px; color: var(--ink3); display: inline-flex; align-items: center; justify-content: center; }
@@ -1910,10 +1912,37 @@ body.managing .role-body { padding-left: 2px; }
 }
 
 .act-row {
+  position: relative;
   display: flex;
   align-items: flex-start;
   gap: 6px;
   border-bottom: .5px solid var(--line);
+}
+.act-row.is-err {
+  background: var(--red-bg);
+}
+.act-row.is-err::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 8px;
+  bottom: 8px;
+  width: 2.5px;
+  border-radius: 0 2px 2px 0;
+  background: var(--red);
+}
+.act-row.is-warn {
+  background: var(--amber-bg);
+}
+.act-row.is-warn::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 8px;
+  bottom: 8px;
+  width: 2.5px;
+  border-radius: 0 2px 2px 0;
+  background: var(--amber);
 }
 .act-row:last-of-type { border-bottom: 0; }
 .act-row .act { flex: 1; min-width: 0; border-bottom: 0; }
@@ -2257,6 +2286,16 @@ html[data-theme="dark"]:not(.in-portal) .hero .phase-stepper {
 
 .hero:hover .hero-sub {
   color: var(--accent-ink);
+}
+
+.hero-phase-tag {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent-ink);
+  background: var(--accent-soft);
+  padding: 1px 7px;
+  border-radius: 999px;
+  line-height: 1.45;
 }
 
 .hero-sub.tone-ok {
@@ -3110,7 +3149,7 @@ body.managing .role .row {
 }
 
 .q-row {
-  min-height: 70px;
+  min-height: 54px;
 }
 
 .q-row .q-main-txt,
@@ -3338,15 +3377,15 @@ body.managing .role .row {
   }
   /* Compact embedded toolbar when hosted inside the ops-portal Android App shell */
   html.in-portal .toolbar {
-    height: 48px;
+    height: 40px;
   }
   html.in-portal .toolbar .brand-mark {
     display: none;
   }
   html.in-portal .toolbar .ttl {
-    font-size: 15px;
-    font-weight: 600;
-    color: var(--ink);
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--ink3);
   }
   .aux-panels .ctrl-alert {
     border-radius: 10px;
@@ -3431,22 +3470,23 @@ body.managing .role .row {
   }
   #ctrlMid,
   #ctrlMidIn {
-    min-height: 132px;
+    min-height: 108px;
   }
   #ctrlMid::before {
     background-size: auto 100%;
     background-position: right -13px bottom;
+    opacity: .72;
     mask-image: linear-gradient(to bottom, transparent, #000 28%, #000 70%, transparent);
     -webkit-mask-image: linear-gradient(to bottom, transparent, #000 28%, #000 70%, transparent);
   }
   #ctrlMid::after {
-    background: linear-gradient(90deg, var(--card) 32%, transparent 76%);
+    background: linear-gradient(90deg, var(--card) 42%, transparent 82%);
   }
   .hero,
   .hero.track-run {
-    min-height: 132px;
-    gap: 8px;
-    padding: 18px var(--pad) 16px;
+    min-height: 108px;
+    gap: 6px;
+    padding: 14px var(--pad) 13px;
     align-items: flex-start;
   }
   .hero {

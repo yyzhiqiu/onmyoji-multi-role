@@ -173,24 +173,28 @@ export function renderDailyYieldCard() {
     })
     .join("");
 
-  const dokanPillText =
+  const dokanSummary =
     t.hitRateText !== "—"
       ? `道馆 ${t.dokanRoundsToday} 场 · 大退命中 ${t.hitRateText}`
-      : `今日道馆 ${t.dokanRoundsToday} 场`;
+      : t.dokanRoundsToday > 0
+        ? `今日道馆 ${t.dokanRoundsToday} 场`
+        : "今日暂无道馆";
 
+  const metaLine = `太鼓 ${t.taikoRoles} / 斗鱼 ${t.fishRoles} · ${dokanSummary}`;
   const html =
     `<div class="ys-head">` +
     `<div class="ys-head-top">` +
+    `<div class="ys-title-block">` +
     `<div class="ys-title-wrap">` +
     `<strong class="ys-title">今日总览</strong>` +
     (view.shortDate ? `<span class="ys-date num">${esc(view.shortDate)}</span>` : "") +
+    (t.cardAlertCount > 0
+      ? `<span class="ys-pill warn num">预警 ${t.cardAlertCount}</span>`
+      : "") +
+    `</div>` +
+    `<div class="ys-meta-line num">${esc(metaLine)}</div>` +
     `</div>` +
     `<button type="button" class="ys-open-btn" data-open-dokan-report>道馆战报${uiIconSvg("next", 14)}</button>` +
-    `</div>` +
-    `<div class="ys-meta-pills">` +
-    `<span class="ys-pill num">太鼓 ${t.taikoRoles} / 斗鱼 ${t.fishRoles}</span>` +
-    `<span class="ys-pill num">${esc(dokanPillText)}</span>` +
-    `<span class="ys-pill ${t.cardAlertCount > 0 ? "warn" : "ok"} num">${t.cardAlertCount > 0 ? `预警 ${t.cardAlertCount}` : "库存正常"}</span>` +
     `</div>` +
     `</div>` +
     alertHtml +

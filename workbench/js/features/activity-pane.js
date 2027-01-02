@@ -93,11 +93,12 @@ export function renderActivity() {
           const s0 = shots[0];
           shotBtn = `<button type="button" class="act-shot-pill" data-open-shot-url="${esc(api.diagShotUrl(e.pid, s0.task, s0.at))}" title="${isRewardShot ? "查看道馆收益/结算截图" : "查看保存的异常现场截图"}">${isRewardShot ? "收益图" : "现场图"}</button>`;
         }
+        const rowTone = isErr ? " is-err" : isWarn ? " is-warn" : "";
         return (
-          `<div class="act-row">` +
+          `<div class="act-row${rowTone}">` +
           `<button type="button" class="act" data-act="${idx}">` +
           `<span class="act-rail"><span class="tm num">${hm(e.at)}</span><span class="${dotCls}"></span></span>` +
-          `<span class="mid"><span class="task">${esc(e.task_name || e.task)}</span><span class="${a2Cls}">${esc(`${boardRoleName(d, e.pid, true)} · ${e.detail}`)}</span></span>` +
+          `<span class="mid"><span class="task">${esc(e.task_name || e.task)}</span><span class="${a2Cls}">${esc(`${boardRoleName(d, e.pid, false)} · ${e.detail}`)}</span></span>` +
           `<span class="${chipCls}">${esc(e.phase)}</span></button>` +
           shotBtn +
           `</div>`

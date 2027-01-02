@@ -219,15 +219,36 @@ export function renderRvHero() {
     heroAlertHandler = null;
   }
 
-  $("rvHeroZone").textContent = r ? roleMetaText(r) : "正在读取角色信息…";
   const stEl = $("rvHeroSt");
   const stTxt = $("rvHeroStText");
-  const liveTask =
+  const zoneEl = $("rvHeroZone");
+  const liveObj =
     data.lastBoard && data.lastBoard.live && data.lastBoard.live.pid === pid
-      ? data.lastBoard.live.task_name
-      : r && r.running
-        ? r.running
-        : "";
+      ? data.lastBoard.live
+      : null;
+  const liveTask = liveObj
+    ? liveObj.task_name
+    : r && r.running
+      ? r.running
+      : "";
+  const liveStep =
+    liveObj &&
+    data.liveStep &&
+    data.liveStep.pid === liveObj.pid &&
+    data.liveStep.task === liveObj.task &&
+    data.liveStep.text
+      ? data.liveStep
+      : null;
+  if (zoneEl) {
+    if (liveStep) {
+      zoneEl.hidden = false;
+      zoneEl.className = "rv-hero-live-step";
+      zoneEl.textContent = [liveStep.time, liveStep.text].filter(Boolean).join(" · ");
+    } else {
+      zoneEl.hidden = true;
+      zoneEl.textContent = "";
+    }
+  }
   if (liveTask) {
     stEl.className = "rv-hero-st run";
     stTxt.textContent = "正在运行 · " + liveTask;

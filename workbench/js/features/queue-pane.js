@@ -17,6 +17,9 @@ function groupHTML(name, title, count, inner) {
 
 function queueRowHTML(opts) {
   const taskAttr = opts.task ? ` data-q-open-task="${esc(opts.task)}"` : "";
+  const logBtn = opts.showLogBtn
+    ? `<button type="button" class="q-log-btn" data-q-log="${esc(opts.pid)}" title="查看角色日志" aria-label="查看角色日志">${logIconSvg(14)}</button>`
+    : "";
   return (
     `<div class="q-row${opts.running ? " running" : ""}">` +
     `<button type="button" class="q-row-main" data-q-open-pid="${esc(opts.pid)}"${taskAttr}>` +
@@ -27,7 +30,7 @@ function queueRowHTML(opts) {
       : "") +
     "</span></button>" +
     '<div class="q-acts">' +
-    `<button type="button" class="q-log-btn" data-q-log="${esc(opts.pid)}" title="查看角色日志" aria-label="查看角色日志">${logIconSvg(14)}</button>` +
+    logBtn +
     `<span class="q-arr" aria-hidden="true">${chevRightSvg(14)}</span>` +
     "</div></div>"
   );
@@ -96,11 +99,12 @@ export function renderQueue() {
         : [d.live.phase, d.live.detail].filter(Boolean).join(" · ");
       const liveHtml = queueRowHTML({
         running: true,
+        showLogBtn: true,
         pid: d.live.pid,
         task: d.live.task,
         time: "运行中",
         timeCls: "run",
-        title: `${boardRoleName(d, d.live.pid, true)} · ${d.live.task_name}`,
+        title: `${boardRoleName(d, d.live.pid, false)} · ${d.live.task_name}`,
         subHtml:
           esc(step || "执行中") +
           (d.live.start
@@ -129,38 +133,35 @@ export function renderQueue() {
     const hold = d.service;
     const readyRows = ready
       .map((t, i) => {
-        const st = hold
+        const isNextUp = !hold && i === 0 && !t.behind && !t.after_force_quit;
+        const badgeHtml = isNextUp
+          ? `<span class="q-badge pri">${t.relay_next ? "同号接力" : "下一个"}</span>`
+          : hold && i === 0
+            ? '<span class="q-badge">等待恢复</span>'
+            : "";
+        const reason = hold
           ? i === 0
-            ? "等待游戏恢复 · 预计首项"
+            ? "游戏恢复后优先执行"
             : "等待游戏恢复"
           : t.after_force_quit
             ? "大退后顺排"
-            : t.behind
+            : t.behind || (t.relay_next && !isNextUp)
               ? "同号接力"
-              : t.relay_next
-                ? i === 0
-                  ? "预计同号接力"
-                  : "同号接力"
-                : i === 0
-                  ? "预计优先"
-                  : "到点待调度";
-        const stCls = !hold && i === 0 && !t.behind && !t.after_force_quit ? " pri" : "";
+              : "";
         const overTxt = fmtOverdue(t.due, nowSec);
-        const badges =
-          `<span class="q-badge${stCls}">${esc(st)}</span>` +
-          (overTxt
-            ? `<span class="q-badge over num" data-cd-overdue="${t.due}">${esc(overTxt)}</span>`
-            : "");
-        const info = boardRoleInfo(d, t.pid);
-        const z = info ? info.zone : "";
+        const subParts = [];
+        if (reason) subParts.push(`<span>${esc(reason)}</span>`);
+        if (overTxt) {
+          subParts.push(`<span class="q-over-txt num" data-cd-overdue="${t.due}">${esc(overTxt)}</span>`);
+        }
         return queueRowHTML({
           pid: t.pid,
           task: t.task,
           time: fmtPlanTime(t.due, d.now),
           timeCls: "due",
           title: `${boardRoleName(d, t.pid, false)} · ${t.task_name}`,
-          badgesHtml: badges,
-          subHtml: esc(z || "点击查看任务配置"),
+          badgesHtml: badgeHtml,
+          subHtml: subParts.join('<span class="q-sub-dot" aria-hidden="true">·</span>'),
         });
       })
       .join("");
@@ -207,14 +208,12 @@ export function renderQueue() {
   });
   (d.waiting || []).forEach((t) => {
     if (qf !== "all" && t.pid !== qf) return;
-    const info = boardRoleInfo(d, t.pid);
-    const z = info ? info.zone : "";
     const cd = fmtCountdown(t.due, nowSec);
     const cdBadge = cd
       ? `<span class="q-badge cd num" data-cd-due="${t.due}">${esc(cd)}</span>`
       : "";
     const qNote = t.quiet_until
-      ? " · 禁跑顺延" + (t.quiet_label ? `(${t.quiet_label})` : "")
+      ? "禁跑顺延" + (t.quiet_label ? `（${t.quiet_label}）` : "")
       : "";
     planItems.push({
       kind: "waiting",
@@ -224,7 +223,7 @@ export function renderQueue() {
       timeCls: "",
       title: `${boardRoleName(d, t.pid, false)} · ${t.task_name}`,
       badgesHtml: cdBadge,
-      subHtml: esc((z || "") + qNote),
+      subHtml: qNote ? esc(qNote) : "",
     });
   });
   (d.idle || []).forEach((pid) => {
@@ -270,7 +269,7 @@ export function renderQueue() {
   const structuralKey = out
     .replace(/(<span class="qElapsed num"[^>]*>)[^<]*/g, "$1")
     .replace(/(<span class="q-badge cd num"[^>]*>)[^<]*/g, "$1")
-    .replace(/(<span class="q-badge over num"[^>]*>)[^<]*/g, "$1");
+    .replace(/(<span class="q-over-txt num"[^>]*>)[^<]*/g, "$1");
 
   if (pane.dataset.structKey === structuralKey) {
     // Only patch the meta timestamp & refresh button state in place

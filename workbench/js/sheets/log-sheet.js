@@ -1,5 +1,5 @@
 import { translateDokanStage } from "../core/dokan-report-model.js";
-import { esc, mdHm } from "../core/format.js";
+import { esc, mdHm, shanghaiNow } from "../core/format.js";
 import {
   buildReadableLogEntries,
   extractLiveProgressSummary,
@@ -104,6 +104,18 @@ function renderFilteredLogPre() {
   } else {
     pre.scrollTop = 0;
   }
+}
+
+function formatHistStamp(stamp) {
+  const s = String(stamp || "").trim();
+  const m = s.match(/^(\d{4})-(\d{2}-\d{2})\s+(\d{2}:\d{2})(?::\d{2})?$/);
+  if (!m) return s;
+  const nowStr = shanghaiNow();
+  const todayDate = nowStr.slice(0, 10);
+  const thisYear = nowStr.slice(0, 4);
+  if (`${m[1]}-${m[2]}` === todayDate) return `今天 ${m[3]}`;
+  if (m[1] === thisYear) return `${m[2]} ${m[3]}`;
+  return `${m[1]}-${m[2]} ${m[3]}`;
 }
 
 function formatDiagShotLabel(taskCode) {
@@ -235,7 +247,7 @@ export async function refreshLogSheet(pid) {
               : it.status;
             return (
               '<div class="lh-row">' +
-              `<div class="lh-top"><span class="lh-dot${tone ? " " + tone : ""}"></span><span class="lh-task">${esc(it.taskZh)}</span>${isActiveRun ? '<span class="lh-run-tag">进行中</span>' : ""}<span class="lh-time num">${esc(it.stamp)}</span></div>` +
+              `<div class="lh-top"><span class="lh-dot${tone ? " " + tone : ""}"></span><span class="lh-task">${esc(it.taskZh)}</span>${isActiveRun ? '<span class="lh-run-tag">进行中</span>' : ""}<span class="lh-time num" title="${esc(it.stamp)}">${esc(formatHistStamp(it.stamp))}</span></div>` +
               `<div class="lh-st${tone ? " " + tone : ""}">${esc(statusText)}</div>` +
               "</div>"
             );
