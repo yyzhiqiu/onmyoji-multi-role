@@ -95,12 +95,15 @@ function bindDiagnosticImage(container) {
   if (!img) return;
   const shimmer = container.querySelector(".sh-shimmer");
   const empty = container.querySelector(".sh-empty");
+  const cap = container.querySelector(".sh-cap");
   const onLoad = () => {
     img.classList.add("loaded");
+    if (cap) cap.hidden = false;
   };
   const onError = () => {
     img.hidden = true;
     if (shimmer) shimmer.hidden = true;
+    if (cap) cap.hidden = true;
     if (empty) empty.hidden = false;
   };
   img.addEventListener("load", onLoad, { once: true });
@@ -432,6 +435,14 @@ export function initCheckSheet() {
     });
   }
   const sf = $("shotFull");
+  const sfImg = $("shotFullImg");
+  if (sfImg) {
+    sfImg.addEventListener("error", () => {
+      if (sf && sf.classList.contains("show")) {
+        toast("截图加载失败或已被清理");
+      }
+    });
+  }
   if (sf) {
     sf.addEventListener("click", (e) => {
       const chip = e.target.closest("[data-sf-idx]");

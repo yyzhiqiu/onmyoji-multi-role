@@ -1,5 +1,5 @@
-button, [role="button"], select, summary, input:not([type="checkbox"], [type="radio"]) {
-  min-height: 2rem;
+:where(button, [role="button"], select, summary, input:not([type="checkbox"], [type="radio"])) {
+  min-height: 2.25rem;
 }
 
 * {
@@ -209,6 +209,13 @@ html[data-theme="dark"]:not(.in-portal) .auth-banner-btn {
   display: flow-root;
   min-height: 0;
   overflow: hidden;
+  visibility: hidden;
+  transition: visibility 0s linear .24s;
+}
+
+.acc-wrap.open > .acc-in {
+  visibility: visible;
+  transition: visibility 0s linear 0s;
 }
 
 .acc-wrap.open {

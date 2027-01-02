@@ -149,12 +149,14 @@
   border: 0;
   border-radius: 18px 18px 0 0;
   padding: 8px 16px calc(16px + env(safe-area-inset-bottom));
+  pointer-events: none;
   transition: transform .24s var(--ease-out);
   box-shadow: var(--shadow-lift);
 }
 
 .sheet.show {
   transform: translate(-50%, 0);
+  pointer-events: auto;
 }
 
 .sheet.sheet-dragging {
@@ -482,7 +484,7 @@
 }
 
 .shot-full .sf-chip {
-  min-height: 30px;
+  min-height: 36px;
   padding: 0 12px;
   font-size: 12px;
   font-weight: 500;
@@ -615,7 +617,7 @@
 
 #toast .t-act {
   flex: none;
-  min-height: 32px;
+  min-height: 36px;
   padding: 0 10px;
   color: var(--toast-act);
   font-weight: 700;
@@ -868,7 +870,7 @@
 .quiet-sync-box { border-top: .5px solid var(--line); padding-top: 8px; margin-top: 2px; }
 .quiet-sync-tog { font-size: 12px; font-weight: 600; color: var(--ink2); display: inline-flex; align-items: center; gap: 4px; min-height: 36px; padding: 2px 0; }
 .quiet-sync-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
-.quiet-sync-chip { display: inline-flex; align-items: center; gap: 5px; min-height: 34px; padding: 4px 10px; border: 1px solid var(--hairline); border-radius: 999px; font-size: 12px; background: var(--card); cursor: pointer; }
+.quiet-sync-chip { display: inline-flex; align-items: center; gap: 5px; min-height: 36px; padding: 4px 10px; border: 1px solid var(--hairline); border-radius: 999px; font-size: 12px; background: var(--card); cursor: pointer; }
 .quiet-sync-chip.checked { border-color: var(--ink); background: var(--subrail); font-weight: 600; }
 .quiet-sync-chip input { width: 14px; height: 14px; accent-color: var(--ink); }
 
@@ -1084,9 +1086,9 @@
 .nt-chip {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
   max-width: 100%;
-  padding: 3px 6px 3px 10px;
+  padding: 0 2px 0 10px;
   border-radius: 999px;
   background: var(--card);
   border: 1px solid var(--line-strong);
@@ -1101,9 +1103,9 @@
 }
 
 .nt-chip-del {
-  width: 22px;
-  height: 22px;
-  min-height: 22px;
+  width: 36px;
+  height: 36px;
+  min-height: 36px;
   border-radius: 50%;
   color: var(--ink3);
   display: inline-flex;
@@ -1161,7 +1163,7 @@
 
 .nt-role-list {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(290px, 100%), 1fr));
   gap: 8px;
 }
 
@@ -1214,8 +1216,8 @@
 
 .nt-role-test {
   flex: none;
-  min-height: 28px;
-  padding: 0 9px;
+  min-height: 36px;
+  padding: 0 12px;
   border-radius: 999px;
   border: 1px solid var(--line);
   background: var(--subrail);
@@ -1237,7 +1239,7 @@
 }
 
 .nt-mode-btn {
-  min-height: 30px;
+  min-height: 36px;
   border-radius: 7px;
   font-size: 11.5px;
   font-weight: 600;
@@ -1278,7 +1280,7 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  min-height: 32px;
+  min-height: 36px;
   padding: 4px 10px;
   border-radius: 999px;
   border: 1px solid var(--line);
@@ -1304,7 +1306,7 @@
 
 .nt-grid-2 {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr));
   gap: 8px;
 }
 
@@ -1359,8 +1361,8 @@
 .nt-presets-l { font-size: 11.5px; color: var(--ink3); }
 
 .nt-preset-btn {
-  min-height: 28px;
-  padding: 0 10px;
+  min-height: 36px;
+  padding: 0 12px;
   border-radius: 999px;
   border: 1px solid var(--line-strong);
   background: var(--card);
