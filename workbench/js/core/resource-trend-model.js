@@ -1,6 +1,10 @@
 /**
  * Pure presentation & SVG geometry helpers for Daily Resource Trends (勾玉 / 体力 / 蓝票 / 金币).
  * Kept 100% DOM-free so Node.js unit tests run directly.
+ *
+ * Modes:
+ * - ``pid === "all"`` -> ``mode: "compare"``: one separate colored line per role on a shared axis.
+ * - specific ``pid``  -> ``mode: "single"``: single role area-filled curve with per-point deltas.
  */
 
 export const RESOURCE_METRICS = Object.freeze([
@@ -9,6 +13,8 @@ export const RESOURCE_METRICS = Object.freeze([
   { key: "blue_tickets", label: "蓝票", tone: "blue" },
   { key: "gold", label: "金币", tone: "gold" },
 ]);
+
+export const ROLE_SERIES_COLOR_COUNT = 6;
 
 function trimFixed(num, digits = 2) {
   return num.toFixed(digits).replace(/\.?0+$/, "");
@@ -47,7 +53,6 @@ export function formatAxisTick(metric, val) {
     if (n >= 10_000) return `${Math.round(n / 10_000)}万`;
     return String(Math.round(n));
   }
-  if (n >= 100_000) return `${trimFixed(n / 10_000, 1)}万`;
   if (n >= 10_000) return `${trimFixed(n / 10_000, 1)}万`;
   return String(Math.round(n));
 }
@@ -57,65 +62,65 @@ function shortDateStr(d) {
   return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s.slice(5) : s;
 }
 
-function filterSeriesByDays(series, days) {
-  if (!Array.isArray(series) || !series.length) return [];
+function cutoffDateStr(anchorDate, days) {
   const lim = Math.max(1, Number(days) || 30);
-  if (series.length <= 1) return series.slice();
-  const lastDate = String(series[series.length - 1]?.date || "");
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(lastDate)) {
-    return series.slice(-lim);
-  }
-  const [y, m, d] = lastDate.split("-").map(Number);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(anchorDate || ""))) return "";
+  const [y, m, d] = String(anchorDate).split("-").map(Number);
   const cutoffMs = Date.UTC(y, m - 1, d) - (lim - 1) * 86400 * 1000;
   const dt = new Date(cutoffMs);
-  const cutoffStr =
-    `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, "0")}-${String(dt.getUTCDate()).padStart(2, "0")}`;
-  return series.filter((row) => String(row?.date || "") >= cutoffStr);
+  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, "0")}-${String(dt.getUTCDate()).padStart(2, "0")}`;
 }
 
-export function buildResourceChartModel(payload, opts = {}) {
-  const metric = RESOURCE_METRICS.some((m) => m.key === opts.metric) ? opts.metric : "jade";
-  const days = Number(opts.days) === 7 ? 7 : 30;
-  const pid = String(opts.pid || "all");
+function filterSeriesByDays(series, days, anchorDate = "") {
+  if (!Array.isArray(series) || !series.length) return [];
+  const lim = Math.max(1, Number(days) || 30);
+  const refDate = anchorDate || String(series[series.length - 1]?.date || "");
+  const cut = cutoffDateStr(refDate, lim);
+  if (!cut) return series.slice(-lim);
+  return series.filter((row) => String(row?.date || "") >= cut);
+}
 
-  const emptyKpis = RESOURCE_METRICS.map((m) => ({
-    ...m,
-    latestValue: null,
-    formattedLatest: "—",
-    deltaPeriod: null,
-    formattedDelta: "",
-    deltaTone: "muted",
-    delta1d: null,
-    formattedDelta1d: "",
-    active: m.key === metric,
-  }));
-
-  if (!payload || typeof payload !== "object") {
-    return {
-      pid,
-      metric,
-      days,
-      roles: [],
-      hasData: false,
-      kpis: emptyKpis,
-      points: [],
-      yTicks: [],
-      xLabels: [],
-      linePath: "",
-      areaPath: "",
-      viewBox: { width: 600, height: 190, padLeft: 56, padRight: 18, padTop: 18, padBottom: 30 },
-    };
+function computeYScale(values) {
+  const rawMin = Math.min(...values);
+  const rawMax = Math.max(...values);
+  let yMin = rawMin;
+  let yMax = rawMax;
+  if (rawMax === rawMin) {
+    const pad = Math.max(1, Math.round(Math.abs(rawMax) * 0.06));
+    yMin = Math.max(0, rawMin - pad);
+    yMax = rawMax + pad;
+  } else {
+    const span = rawMax - rawMin;
+    yMin = Math.max(0, rawMin - span * 0.14);
+    yMax = rawMax + span * 0.14;
   }
+  return { yMin, yMax, ySpan: Math.max(1e-6, yMax - yMin) };
+}
 
-  const roles = Array.isArray(payload.roles) ? payload.roles : [];
-  const byRole = payload.by_role && typeof payload.by_role === "object" ? payload.by_role : {};
-  const useRole = pid !== "all" && byRole[pid];
-  const scope = useRole ? byRole[pid] : payload.aggregate || {};
-  const rawSeries = Array.isArray(scope.series) ? scope.series : [];
-  const windowed = filterSeriesByDays(rawSeries, days);
-  const latestRow = windowed.length ? windowed[windowed.length - 1] : scope.latest || null;
+function buildXLabels(dateItems) {
+  const len = dateItems.length;
+  if (!len) return [];
+  const maxXLabels = Math.min(6, len);
+  const indices = new Set();
+  if (len <= maxXLabels) {
+    for (let i = 0; i < len; i++) indices.add(i);
+  } else {
+    for (let k = 0; k < maxXLabels; k++) {
+      indices.add(Math.round((k * (len - 1)) / (maxXLabels - 1)));
+    }
+  }
+  return Array.from(indices)
+    .sort((a, b) => a - b)
+    .map((idx) => ({
+      index: idx,
+      label: dateItems[idx].shortDate,
+      x: dateItems[idx].x,
+      anchor: len === 1 ? "middle" : idx === 0 ? "start" : idx === len - 1 ? "end" : "middle",
+    }));
+}
 
-  const kpis = RESOURCE_METRICS.map((m) => {
+function buildKpis(windowed, latestRow, activeMetric) {
+  return RESOURCE_METRICS.map((m) => {
     const validVals = windowed
       .map((row) => row?.[m.key])
       .filter((v) => v !== null && v !== undefined && Number.isFinite(Number(v)))
@@ -140,13 +145,15 @@ export function buildResourceChartModel(payload, opts = {}) {
       deltaTone,
       delta1d,
       formattedDelta1d: formatResourceDelta(m.key, delta1d),
-      active: m.key === metric,
+      active: m.key === activeMetric,
     };
   });
+}
 
-  const metricRows = windowed.filter(
-    (row) => row && row[metric] !== null && row[metric] !== undefined && Number.isFinite(Number(row[metric])),
-  );
+export function buildResourceChartModel(payload, opts = {}) {
+  const metric = RESOURCE_METRICS.some((m) => m.key === opts.metric) ? opts.metric : "jade";
+  const days = Number(opts.days) === 7 ? 7 : 30;
+  const pid = String(opts.pid || "all");
 
   const width = 600;
   const height = 190;
@@ -157,73 +164,302 @@ export function buildResourceChartModel(payload, opts = {}) {
   const plotW = width - padLeft - padRight;
   const plotH = height - padTop - padBottom;
   const baseY = padTop + plotH;
+  const viewBox = { width, height, padLeft, padRight, padTop, padBottom };
 
-  if (!metricRows.length) {
+  const emptyKpis = RESOURCE_METRICS.map((m) => ({
+    ...m,
+    latestValue: null,
+    formattedLatest: "—",
+    deltaPeriod: null,
+    formattedDelta: "",
+    deltaTone: "muted",
+    delta1d: null,
+    formattedDelta1d: "",
+    active: m.key === metric,
+  }));
+
+  if (!payload || typeof payload !== "object") {
     return {
-      pid: useRole ? pid : "all",
+      mode: pid === "all" ? "compare" : "single",
+      pid,
       metric,
       days,
-      roles,
-      hasData: kpis.some((k) => k.latestValue !== null),
-      latestDate: latestRow?.date || "",
-      kpis,
+      roles: [],
+      hasData: false,
+      kpis: emptyKpis,
       points: [],
+      seriesList: [],
+      dates: [],
       yTicks: [],
       xLabels: [],
       linePath: "",
       areaPath: "",
-      viewBox: { width, height, padLeft, padRight, padTop, padBottom },
+      viewBox,
     };
   }
 
-  const values = metricRows.map((r) => Number(r[metric]));
-  const rawMin = Math.min(...values);
-  const rawMax = Math.max(...values);
-  let yMin = rawMin;
-  let yMax = rawMax;
-  if (rawMax === rawMin) {
-    const pad = Math.max(1, Math.round(Math.abs(rawMax) * 0.06));
-    yMin = Math.max(0, rawMin - pad);
-    yMax = rawMax + pad;
-  } else {
-    const span = rawMax - rawMin;
-    yMin = Math.max(0, rawMin - span * 0.14);
-    yMax = rawMax + span * 0.14;
-  }
-  const ySpan = Math.max(1e-6, yMax - yMin);
+  const roles = Array.isArray(payload.roles) ? payload.roles : [];
+  const byRole = payload.by_role && typeof payload.by_role === "object" ? payload.by_role : {};
+  const useRole = pid !== "all" && byRole[pid];
 
-  const points = metricRows.map((row, i) => {
-    const val = Number(row[metric]);
-    const prevVal = i > 0 ? Number(metricRows[i - 1][metric]) : null;
-    const deltaPrev = prevVal !== null ? val - prevVal : null;
-    const x =
-      metricRows.length === 1
-        ? padLeft + plotW / 2
-        : padLeft + (plotW * i) / (metricRows.length - 1);
-    const y = padTop + plotH - ((val - yMin) / ySpan) * plotH;
+  // ── Single-role view ───────────────────────────────────────────────
+  if (useRole) {
+    const scope = byRole[pid];
+    const rawSeries = Array.isArray(scope.series) ? scope.series : [];
+    const windowed = filterSeriesByDays(rawSeries, days);
+    const latestRow = windowed.length ? windowed[windowed.length - 1] : scope.latest || null;
+    const kpis = buildKpis(windowed, latestRow, metric);
+
+    const metricRows = windowed.filter(
+      (row) => row && row[metric] !== null && row[metric] !== undefined && Number.isFinite(Number(row[metric])),
+    );
+    if (!metricRows.length) {
+      return {
+        mode: "single",
+        pid,
+        metric,
+        days,
+        roles,
+        hasData: kpis.some((k) => k.latestValue !== null),
+        latestDate: latestRow?.date || "",
+        kpis,
+        points: [],
+        seriesList: [],
+        dates: [],
+        yTicks: [],
+        xLabels: [],
+        linePath: "",
+        areaPath: "",
+        viewBox,
+      };
+    }
+
+    const values = metricRows.map((r) => Number(r[metric]));
+    const { yMin, yMax, ySpan } = computeYScale(values);
+
+    const points = metricRows.map((row, i) => {
+      const val = Number(row[metric]);
+      const prevVal = i > 0 ? Number(metricRows[i - 1][metric]) : null;
+      const deltaPrev = prevVal !== null ? val - prevVal : null;
+      const x =
+        metricRows.length === 1
+          ? padLeft + plotW / 2
+          : padLeft + (plotW * i) / (metricRows.length - 1);
+      const y = padTop + plotH - ((val - yMin) / ySpan) * plotH;
+      return {
+        index: i,
+        date: String(row.date || ""),
+        shortDate: shortDateStr(row.date),
+        value: val,
+        formattedValue: formatResourceValue(metric, val),
+        deltaPrev,
+        formattedDeltaPrev: formatResourceDelta(metric, deltaPrev),
+        roleCount: row.role_count ?? null,
+        capturedRoles: row.captured_roles ?? null,
+        x: Math.round(x * 10) / 10,
+        y: Math.round(y * 10) / 10,
+      };
+    });
+
+    const linePath =
+      points.length >= 2
+        ? points.map((p, idx) => `${idx === 0 ? "M" : "L"}${p.x} ${p.y}`).join(" ")
+        : "";
+    const areaPath =
+      points.length >= 2
+        ? `${linePath} L${points[points.length - 1].x} ${baseY} L${points[0].x} ${baseY} Z`
+        : "";
+
+    const yTicks = [yMax, (yMax + yMin) / 2, yMin].map((val) => {
+      const y = padTop + plotH - ((val - yMin) / ySpan) * plotH;
+      return {
+        value: val,
+        label: formatAxisTick(metric, val),
+        y: Math.round(y * 10) / 10,
+      };
+    });
+
     return {
-      index: i,
-      date: String(row.date || ""),
-      shortDate: shortDateStr(row.date),
-      value: val,
-      formattedValue: formatResourceValue(metric, val),
-      deltaPrev,
-      formattedDeltaPrev: formatResourceDelta(metric, deltaPrev),
-      roleCount: row.role_count ?? null,
-      capturedRoles: row.captured_roles ?? null,
-      x: Math.round(x * 10) / 10,
-      y: Math.round(y * 10) / 10,
+      mode: "single",
+      pid,
+      metric,
+      days,
+      roles,
+      hasData: true,
+      latestDate: latestRow?.date || points[points.length - 1].date,
+      kpis,
+      points,
+      seriesList: [],
+      dates: [],
+      yTicks,
+      xLabels: buildXLabels(points),
+      linePath,
+      areaPath,
+      viewBox,
     };
+  }
+
+  // ── Multi-role comparison view (default: pid === "all") ────────────
+  // Order roles by catalog order, appending any extra pid present in by_role
+  const orderedMeta = [];
+  const seenPid = new Set();
+  for (const r of roles) {
+    const id = String(r?.id || "");
+    if (!id || seenPid.has(id)) continue;
+    seenPid.add(id);
+    orderedMeta.push({
+      pid: id,
+      label: String(r.manual_name || r.name || byRole[id]?.role_name || id.slice(0, 6)),
+      zone: String(r.zone || byRole[id]?.zone || ""),
+    });
+  }
+  for (const id of Object.keys(byRole)) {
+    if (seenPid.has(id)) continue;
+    seenPid.add(id);
+    orderedMeta.push({
+      pid: id,
+      label: String(byRole[id]?.role_name || id.slice(0, 6)),
+      zone: String(byRole[id]?.zone || ""),
+    });
+  }
+
+  // Determine the latest date across all roles & aggregate so the N-day window is aligned
+  const allDatesSet = new Set();
+  for (const meta of orderedMeta) {
+    const raw = Array.isArray(byRole[meta.pid]?.series) ? byRole[meta.pid].series : [];
+    for (const row of raw) {
+      if (row && row.date) allDatesSet.add(String(row.date));
+    }
+  }
+  const aggRaw = Array.isArray(payload.aggregate?.series) ? payload.aggregate.series : [];
+  for (const row of aggRaw) {
+    if (row && row.date) allDatesSet.add(String(row.date));
+  }
+  const sortedAllDates = Array.from(allDatesSet).sort();
+  const anchorDate = sortedAllDates.length ? sortedAllDates[sortedAllDates.length - 1] : "";
+  const cut = cutoffDateStr(anchorDate, days);
+
+  const aggWindowed = filterSeriesByDays(aggRaw, days, anchorDate);
+  const aggLatest = aggWindowed.length ? aggWindowed[aggWindowed.length - 1] : payload.aggregate?.latest || null;
+  const kpis = buildKpis(aggWindowed, aggLatest, metric);
+
+  // Collect per-role filtered rows for the active metric
+  const roleMetricRows = [];
+  const metricDatesSet = new Set();
+  const allMetricVals = [];
+  orderedMeta.forEach((meta, idx) => {
+    const raw = Array.isArray(byRole[meta.pid]?.series) ? byRole[meta.pid].series : [];
+    const filtered = raw.filter((row) => {
+      if (!row || !row.date) return false;
+      if (cut && String(row.date) < cut) return false;
+      const v = row[metric];
+      return v !== null && v !== undefined && Number.isFinite(Number(v));
+    });
+    if (!filtered.length) return;
+    filtered.forEach((row) => {
+      metricDatesSet.add(String(row.date));
+      allMetricVals.push(Number(row[metric]));
+    });
+    roleMetricRows.push({
+      ...meta,
+      colorIndex: idx % ROLE_SERIES_COLOR_COUNT,
+      rows: filtered,
+    });
   });
 
-  const linePath =
-    points.length >= 2
-      ? points.map((p, idx) => `${idx === 0 ? "M" : "L"}${p.x} ${p.y}`).join(" ")
-      : "";
-  const areaPath =
-    points.length >= 2
-      ? `${linePath} L${points[points.length - 1].x} ${baseY} L${points[0].x} ${baseY} Z`
-      : "";
+  const sortedMetricDates = Array.from(metricDatesSet).sort();
+  if (!sortedMetricDates.length || !allMetricVals.length) {
+    return {
+      mode: "compare",
+      pid: "all",
+      metric,
+      days,
+      roles,
+      hasData: kpis.some((k) => k.latestValue !== null),
+      latestDate: anchorDate,
+      kpis,
+      points: [],
+      seriesList: [],
+      dates: [],
+      yTicks: [],
+      xLabels: [],
+      linePath: "",
+      areaPath: "",
+      viewBox,
+    };
+  }
+
+  const { yMin, yMax, ySpan } = computeYScale(allMetricVals);
+  const dateIndexMap = new Map(sortedMetricDates.map((d, i) => [d, i]));
+  const dateX = (i) =>
+    sortedMetricDates.length === 1
+      ? Math.round((padLeft + plotW / 2) * 10) / 10
+      : Math.round((padLeft + (plotW * i) / (sortedMetricDates.length - 1)) * 10) / 10;
+
+  const dateBuckets = sortedMetricDates.map((d, i) => ({
+    index: i,
+    date: d,
+    shortDate: shortDateStr(d),
+    x: dateX(i),
+    entries: [],
+  }));
+
+  const seriesList = roleMetricRows.map((rm) => {
+    const pts = rm.rows.map((row, idx) => {
+      const val = Number(row[metric]);
+      const prevVal = idx > 0 ? Number(rm.rows[idx - 1][metric]) : null;
+      const deltaPrev = prevVal !== null ? val - prevVal : null;
+      const dateStr = String(row.date);
+      const dIdx = dateIndexMap.get(dateStr);
+      const x = dateX(dIdx);
+      const y = Math.round((padTop + plotH - ((val - yMin) / ySpan) * plotH) * 10) / 10;
+      const pt = {
+        index: idx,
+        dateIdx: dIdx,
+        date: dateStr,
+        shortDate: shortDateStr(dateStr),
+        value: val,
+        formattedValue: formatResourceValue(metric, val),
+        deltaPrev,
+        formattedDeltaPrev: formatResourceDelta(metric, deltaPrev),
+        x,
+        y,
+      };
+      dateBuckets[dIdx].entries.push({
+        pid: rm.pid,
+        label: rm.label,
+        zone: rm.zone,
+        colorIndex: rm.colorIndex,
+        value: val,
+        formattedValue: pt.formattedValue,
+        deltaPrev,
+        formattedDeltaPrev: pt.formattedDeltaPrev,
+        y,
+      });
+      return pt;
+    });
+
+    const latestPt = pts[pts.length - 1];
+    const deltaPeriod = pts.length >= 2 ? latestPt.value - pts[0].value : null;
+    const deltaTone =
+      deltaPeriod === null ? "muted" : deltaPeriod > 0 ? "up" : deltaPeriod < 0 ? "down" : "muted";
+    const linePath =
+      pts.length >= 2 ? pts.map((p, i) => `${i === 0 ? "M" : "L"}${p.x} ${p.y}`).join(" ") : "";
+
+    return {
+      pid: rm.pid,
+      label: rm.label,
+      zone: rm.zone,
+      colorIndex: rm.colorIndex,
+      points: pts,
+      linePath,
+      latestValue: latestPt.value,
+      formattedLatest: latestPt.formattedValue,
+      deltaPeriod,
+      formattedDelta: formatResourceDelta(metric, deltaPeriod),
+      deltaTone,
+    };
+  });
 
   const yTicks = [yMax, (yMax + yMin) / 2, yMin].map((val) => {
     const y = padTop + plotH - ((val - yMin) / ySpan) * plotH;
@@ -234,37 +470,22 @@ export function buildResourceChartModel(payload, opts = {}) {
     };
   });
 
-  const maxXLabels = Math.min(6, points.length);
-  const xLabelIndices = new Set();
-  if (points.length <= maxXLabels) {
-    for (let i = 0; i < points.length; i++) xLabelIndices.add(i);
-  } else {
-    for (let k = 0; k < maxXLabels; k++) {
-      xLabelIndices.add(Math.round((k * (points.length - 1)) / (maxXLabels - 1)));
-    }
-  }
-  const xLabels = Array.from(xLabelIndices)
-    .sort((a, b) => a - b)
-    .map((idx) => ({
-      index: idx,
-      label: points[idx].shortDate,
-      x: points[idx].x,
-      anchor: idx === 0 ? "start" : idx === points.length - 1 ? "end" : "middle",
-    }));
-
   return {
-    pid: useRole ? pid : "all",
+    mode: "compare",
+    pid: "all",
     metric,
     days,
     roles,
     hasData: true,
-    latestDate: latestRow?.date || points[points.length - 1].date,
+    latestDate: sortedMetricDates[sortedMetricDates.length - 1],
     kpis,
-    points,
+    points: [],
+    seriesList,
+    dates: dateBuckets,
     yTicks,
-    xLabels,
-    linePath,
-    areaPath,
-    viewBox: { width, height, padLeft, padRight, padTop, padBottom },
+    xLabels: buildXLabels(dateBuckets),
+    linePath: "",
+    areaPath: "",
+    viewBox,
   };
 }

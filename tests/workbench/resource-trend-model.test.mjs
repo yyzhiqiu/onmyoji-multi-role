@@ -84,8 +84,29 @@ test("buildResourceChartModel builds KPIs, SVG path, and 7d/30d filtering cleanl
 
   // Single-point role renders cleanly without linePath crash
   const single = buildResourceChartModel(payload, { pid: PID_B, metric: "gold", days: 7 });
+  assert.equal(single.mode, "single");
   assert.equal(single.hasData, true);
   assert.equal(single.points.length, 1);
   assert.equal(single.linePath, "");
   assert.equal(single.kpis.find((k) => k.key === "gold").formattedLatest, "1.25亿");
+
+  // Default "all" mode renders separate per-role comparison series (NOT summed into one line)
+  const cmp = buildResourceChartModel(payload, { pid: "all", metric: "jade", days: 30 });
+  assert.equal(cmp.mode, "compare");
+  assert.equal(cmp.hasData, true);
+  assert.equal(cmp.seriesList.length, 2);
+  assert.equal(cmp.seriesList[0].pid, PID_A);
+  assert.equal(cmp.seriesList[0].colorIndex, 0);
+  assert.equal(cmp.seriesList[0].points.length, 3);
+  assert.ok(cmp.seriesList[0].linePath.startsWith("M"));
+  assert.equal(cmp.seriesList[1].pid, PID_B);
+  assert.equal(cmp.seriesList[1].colorIndex, 1);
+  assert.equal(cmp.seriesList[1].points.length, 1);
+  assert.equal(cmp.seriesList[1].latestValue, 4200);
+  // Shared dates axis has 3 dates, with both roles present on 2027-01-02 at identical x
+  assert.equal(cmp.dates.length, 3);
+  assert.equal(cmp.dates[2].date, "2027-01-02");
+  assert.equal(cmp.dates[2].entries.length, 2);
+  assert.equal(cmp.seriesList[0].points[2].x, cmp.seriesList[1].points[0].x);
+  assert.notEqual(cmp.seriesList[0].points[2].y, cmp.seriesList[1].points[0].y);
 });

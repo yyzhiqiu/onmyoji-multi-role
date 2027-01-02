@@ -965,6 +965,142 @@
   stroke-width: 2;
 }
 
+.rt-s0 { --rt-color: #159485; }
+.rt-s1 { --rt-color: #2f73d9; }
+.rt-s2 { --rt-color: #d47a16; }
+.rt-s3 { --rt-color: #b84a6f; }
+.rt-s4 { --rt-color: #7b5cd6; }
+.rt-s5 { --rt-color: #4b8f3b; }
+
+[data-theme="dark"] .rt-s0 { --rt-color: #3ccbb9; }
+[data-theme="dark"] .rt-s1 { --rt-color: #6ea8ff; }
+[data-theme="dark"] .rt-s2 { --rt-color: #f0a84b; }
+[data-theme="dark"] .rt-s3 { --rt-color: #ea7da0; }
+[data-theme="dark"] .rt-s4 { --rt-color: #a88ef0; }
+[data-theme="dark"] .rt-s5 { --rt-color: #7cc46b; }
+
+.rt-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.rt-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--card);
+  color: var(--ink2);
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.rt-legend-item:hover {
+  border-color: var(--rt-color);
+}
+
+.rt-legend-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--rt-color);
+  flex: none;
+}
+
+.rt-legend-name {
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.rt-legend-val {
+  font-weight: 700;
+  color: var(--rt-color);
+}
+
+.rt-legend-delta {
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.rt-legend-delta.up {
+  color: var(--green);
+}
+
+.rt-legend-delta.down {
+  color: var(--amber);
+}
+
+.rt-legend-delta.muted {
+  color: var(--ink3);
+}
+
+.rt-readout-compare {
+  gap: 5px 8px;
+}
+
+.rt-cmp-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  color: var(--ink2);
+}
+
+.rt-cmp-chip strong {
+  color: var(--ink);
+  font-weight: 700;
+}
+
+.rt-cmp-chip em {
+  font-style: normal;
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.rt-cmp-chip em.up {
+  color: var(--green);
+}
+
+.rt-cmp-chip em.down {
+  color: var(--amber);
+}
+
+.rt-cmp-chip em.muted {
+  color: var(--ink3);
+}
+
+.rt-crosshair {
+  stroke: var(--line-strong);
+  stroke-width: 1;
+  stroke-dasharray: 2 3;
+}
+
+.rt-hit-col {
+  fill: transparent;
+  cursor: pointer;
+}
+
+.rt-back-all-btn {
+  margin-left: auto;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  background: var(--card);
+  color: var(--ink2);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.rt-back-all-btn:hover {
+  color: var(--ink);
+  border-color: var(--accent);
+}
+
 .rt-empty {
   padding: 22px 14px;
   text-align: center;
