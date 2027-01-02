@@ -1182,8 +1182,6 @@
     },
     "trifles": {
       "share_collect": true,
-      "share_area_boss": true,
-      "share_secret": true,
       "broken_amulet": 100
     }
   },

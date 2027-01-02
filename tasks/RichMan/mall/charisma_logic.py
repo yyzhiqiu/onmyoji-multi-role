@@ -120,29 +120,20 @@ def compute_needed_charisma(
 
 def should_gift_seimei_fan(
     gift_enabled: bool,
-    want_black: bool,
-    black_remain: int,
-    want_blue: bool,
-    blue_remain: int,
-    current_charisma: int | None,
+    want_black: bool = False,
+    black_remain: int = 0,
+    want_blue: bool = False,
+    blue_remain: int = 0,
+    current_charisma: int | None = None,
 ) -> bool:
     """Decide whether to navigate to Lineup Helper to gift Seimei Fans.
 
     - Disabled -> False.
-    - Enabled with neither shop item checked -> True (user explicitly wants to farm weekly charisma).
-    - Enabled with shop items checked -> True ONLY when at least one item still has remaining
-      stock AND current charisma is insufficient (or unreadable).
+    - Enabled -> ALWAYS True: visit 阵容助手 -> 社区 on every Charisma run to farm weekly
+      charisma up to the 1460 cap (protected by weekly-cap detection and the four-layer
+      anti-jade safety interlock), not only when current charisma is below shop cost.
     """
-    if not gift_enabled:
-        return False
-    if not want_black and not want_blue:
-        return True
-    needed = compute_needed_charisma(want_black, black_remain, want_blue, blue_remain)
-    if needed <= 0:
-        return False
-    if current_charisma is None:
-        return True
-    return int(current_charisma) < needed
+    return bool(gift_enabled)
 
 
 def verify_seimei_fan_send_safety(

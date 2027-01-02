@@ -42,7 +42,6 @@ SOFT_DEFER_MINUTES = {
     'KekkaiActivation': 15,
     'AreaBoss': 30,
     'Delegation': 30,
-    'DailyTrifles': 30,
     'DemonEncounter': 30,
     'Hunt': 20,
     'Dokan': 15,

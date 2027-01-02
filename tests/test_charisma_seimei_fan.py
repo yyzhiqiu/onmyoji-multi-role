@@ -57,20 +57,15 @@ class TestCharismaLogic(unittest.TestCase):
         self.assertIsNone(logic.parse_gift_quantity("0"))
         self.assertIsNone(logic.parse_gift_quantity("1752000"))
 
-    def test_should_gift_seimei_fan_smart_trigger(self):
+    def test_should_gift_seimei_fan_always_when_enabled(self):
         # Disabled -> never gift
         self.assertFalse(logic.should_gift_seimei_fan(False, True, 2, True, 1, 0))
-        # Enabled, both items still available (need 1040), only 100 charisma -> MUST gift
+        # Enabled -> ALWAYS gift regardless of current balance or remaining shop stock
         self.assertTrue(logic.should_gift_seimei_fan(True, True, 2, True, 1, 100))
-        # Enabled, already have 1560 >= 1040 -> skip gifting (save gold!)
-        self.assertFalse(logic.should_gift_seimei_fan(True, True, 2, True, 1, 1560))
-        # Exact boundary 1040 == 1040 -> skip gifting
-        self.assertFalse(logic.should_gift_seimei_fan(True, True, 2, True, 1, 1040))
-        # Only 1 black scrap remaining (320) + 0 blue -> need 320, have 100 -> gift
+        self.assertTrue(logic.should_gift_seimei_fan(True, True, 2, True, 1, 1560))
+        self.assertTrue(logic.should_gift_seimei_fan(True, True, 2, True, 1, 1040))
         self.assertTrue(logic.should_gift_seimei_fan(True, True, 1, True, 0, 100))
-        # Both items sold out (0 remaining) -> skip gifting
-        self.assertFalse(logic.should_gift_seimei_fan(True, True, 0, True, 0, 0))
-        # Neither shop item checked, but gift_seimei_fan explicitly enabled -> farm charisma
+        self.assertTrue(logic.should_gift_seimei_fan(True, True, 0, True, 0, 5000))
         self.assertTrue(logic.should_gift_seimei_fan(True, False, 0, False, 0, 5000))
 
     def test_verify_seimei_fan_send_safety_blocks_every_jade_or_invalid_case(self):
@@ -200,7 +195,7 @@ class TestCharismaFlow(unittest.TestCase):
                 repo_path("tasks", "RichMan", "mall", "charisma.py"),
             )
 
-    def test_execute_charisma_gifts_when_low_and_buys_after_return(self):
+    def test_execute_charisma_always_gifts_first_then_enters_shop_once(self):
         mod = self._load_charisma()
         ch = mod.Charisma()
         ch._richman_notes = []
@@ -211,15 +206,13 @@ class TestCharismaFlow(unittest.TestCase):
         ch.I_CH_CHECK_BLUE = "blue_chk"
         ch.device = types.SimpleNamespace(image="img")
 
-        balances = iter([100, 1560])
-        money_ocr = types.SimpleNamespace(ocr=lambda _img: next(balances))
+        # Even when current charisma is already high (e.g. 5000), STILL visits 阵容助手 first!
+        money_ocr = types.SimpleNamespace(ocr=lambda _img: 5000)
         calls = []
 
         ch._enter_charisma = lambda: (calls.append("enter_charisma") or True)
         ch.screenshot = lambda: calls.append("shot")
         ch.resolve_mall_resource_ocr = lambda *a: money_ocr
-        ch.appear = lambda asset: asset in ("black_btn", "blue_btn")
-        ch._special_check_remain = lambda asset: 2 if asset == "black_btn" else 1
         ch._gift_seimei_fan_in_lineup_helper = lambda: (calls.append("gift_fan"), ("gifted", 1460))[1]
         ch.goto_page = lambda page, **k: calls.append(("goto", page))
         ch.buy_mall_more = lambda **k: (calls.append(("buy_black", k["buy_number"])), True)[1]
@@ -233,13 +226,16 @@ class TestCharismaFlow(unittest.TestCase):
         )
         ch.execute_charisma(con)
 
-        self.assertIn("gift_fan", calls)
+        # Visits 阵容助手 FIRST, then enters Charisma Shop ONCE (no double-entry round-trip)
+        self.assertEqual(calls.count("gift_fan"), 1)
+        self.assertEqual(calls.count("enter_charisma"), 1)
+        self.assertLess(calls.index("gift_fan"), calls.index("enter_charisma"))
         self.assertIn(("goto", "page_mall"), calls)
         self.assertIn(("buy_black", 2), calls)
         self.assertIn("buy_blue", calls)
         self.assertEqual(ch._richman_notes, ["晴明扇+1460魅力", "魅力买2项"])
 
-    def test_execute_charisma_skips_gifting_when_balance_already_sufficient(self):
+    def test_execute_charisma_skips_gifting_only_when_disabled(self):
         mod = self._load_charisma()
         ch = mod.Charisma()
         ch._richman_notes = []
@@ -255,15 +251,13 @@ class TestCharismaFlow(unittest.TestCase):
         ch._enter_charisma = lambda: True
         ch.screenshot = lambda: None
         ch.resolve_mall_resource_ocr = lambda *a: money_ocr
-        ch.appear = lambda asset: asset in ("black_btn", "blue_btn")
-        ch._special_check_remain = lambda asset: 2 if asset == "black_btn" else 1
         ch._gift_seimei_fan_in_lineup_helper = lambda: (gifted.append(1), ("gifted", 1460))[1]
         ch.buy_mall_more = lambda **k: True
         ch.buy_mall_one = lambda **k: True
 
         con = types.SimpleNamespace(
             enable=True,
-            gift_seimei_fan=True,
+            gift_seimei_fan=False,
             black_daruma_scrap=True,
             mystery_amulet=True,
         )

@@ -396,46 +396,37 @@ class Charisma(FriendshipPoints):
         if not con.enable:
             logger.info('Charisma is not enable')
             return
+        notes = getattr(self, '_richman_notes', None)
+        bought = 0
+
+        gift_enabled = bool(getattr(con, 'gift_seimei_fan', False))
+        if should_gift_seimei_fan(
+            gift_enabled=gift_enabled,
+            want_black=bool(con.black_daruma_scrap),
+            want_blue=bool(con.mystery_amulet),
+        ):
+            # 每次开启赠送晴明扇时直接先去阵容助手领满本周魅力，避免先逛商店再折返的二次进入
+            gift_status, gained = self._gift_seimei_fan_in_lineup_helper()
+            if notes is not None:
+                if gift_status == 'gifted' and gained > 0:
+                    notes.append(f'晴明扇+{gained}魅力')
+                elif gift_status == 'capped':
+                    notes.append('魅力本周已满')
+                elif gift_status == 'no_gold':
+                    notes.append('晴明扇金币不足')
+            if con.black_daruma_scrap or con.mystery_amulet:
+                self.goto_page(page_mall, confirm_wait=2.0)
+            else:
+                self.goto_page(page_main)
+                return
+
+        if not (con.black_daruma_scrap or con.mystery_amulet):
+            return
         if self._enter_charisma() is False:
             logger.warning('Enter charisma shop timeout')
             return
         self.screenshot()
         money_ocr = self._resolve_charisma_money_ocr()
-        notes = getattr(self, '_richman_notes', None)
-        bought = 0
-
-        gift_enabled = bool(getattr(con, 'gift_seimei_fan', False))
-        if gift_enabled:
-            black_remain = self._probe_item_remain(self.I_CH_BLACK) if con.black_daruma_scrap else 0
-            blue_remain = self._probe_item_remain(self.I_CH_BLUE) if con.mystery_amulet else 0
-            current_charisma = self._read_charisma_balance(money_ocr)
-            if should_gift_seimei_fan(
-                gift_enabled=gift_enabled,
-                want_black=bool(con.black_daruma_scrap),
-                black_remain=black_remain,
-                want_blue=bool(con.mystery_amulet),
-                blue_remain=blue_remain,
-                current_charisma=current_charisma,
-            ):
-                gift_status, gained = self._gift_seimei_fan_in_lineup_helper()
-                if notes is not None:
-                    if gift_status == 'gifted' and gained > 0:
-                        notes.append(f'晴明扇+{gained}魅力')
-                    elif gift_status == 'capped':
-                        notes.append('魅力本周已满')
-                    elif gift_status == 'no_gold':
-                        notes.append('晴明扇金币不足')
-                # Return to Charisma Shop to buy black scraps & mystery amulet
-                if con.black_daruma_scrap or con.mystery_amulet:
-                    self.goto_page(page_mall, confirm_wait=2.0)
-                    if self._enter_charisma() is False:
-                        logger.warning('Re-enter charisma shop after gifting failed')
-                        return
-                    self.screenshot()
-                    money_ocr = self._resolve_charisma_money_ocr()
-                else:
-                    self.goto_page(page_main)
-                    return
 
         # 开始购买
         # 黑蛋碎片（每周限购 2 片，320/片）

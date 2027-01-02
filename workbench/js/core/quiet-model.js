@@ -9,7 +9,7 @@ export const QUIET_COMMON_TASKS = [
   "AreaBoss",
   "Hunt",
   "DemonEncounter",
-  "DailyTrifles",
+  "Secret",
 ];
 
 export const QUIET_TASK_SHORT = {
@@ -19,7 +19,7 @@ export const QUIET_TASK_SHORT = {
   AreaBoss: "鬼王",
   Hunt: "狩猎",
   DemonEncounter: "逢魔",
-  DailyTrifles: "琐事",
+  Secret: "秘闻",
 };
 
 const identityTr = (k, fb) => (fb !== undefined ? fb : k);

@@ -426,6 +426,11 @@ class TestShrineAndAffairsRefresh(unittest.TestCase):
         self.assertNotIn("def run_friend_love", dt_task)
         self.assertNotIn("def run_luck_msg", dt_task)
         self.assertIn("def run_store_sign", dt_task)
+        # DailyTrifles retired from menu & scheduler (store_sign stays as internal helper for KekkaiUtilize)
+        manual_src = (ROOT / "module/config/config_manual.py").read_text(encoding="utf-8")
+        self.assertNotIn("'DailyTrifles'", menu_src)
+        self.assertNotIn('"DailyTrifles"', menu_src)
+        self.assertNotIn("DailyTrifles", manual_src)
 
 
 if __name__ == "__main__":

@@ -225,22 +225,19 @@ class TestWeeklyTriflesHardening(unittest.TestCase):
             weekly_trifles=types.SimpleNamespace(
                 trifles=types.SimpleNamespace(
                     share_collect=True,
-                    share_area_boss=True,
-                    share_secret=True,
                     save_touch_fish=False,
                     broken_amulet=0,
                 )
             )
         )
         t._share_collect = lambda: "图鉴已领"
-        t._share_area_boss = lambda: "地鬼已领"
-        t._share_secret = lambda: "秘闻已领"
+        t._share_area_boss = lambda: (_ for _ in ()).throw(AssertionError("AreaBoss share moved inline to AreaBoss"))
+        t._share_secret = lambda: (_ for _ in ()).throw(AssertionError("Secret share moved inline to Secret"))
         t._broken_amulet = lambda n: (_ for _ in ()).throw(AssertionError("should not summon"))
-        TaskEnd = sys.modules.get("module.exception")
         with self.assertRaises(Exception) as ctx:
             t.run()
         self.assertEqual(type(ctx.exception).__name__, "TaskEnd")
-        self.assertEqual(t.result_message, "图鉴已领 · 地鬼已领 · 秘闻已领")
+        self.assertEqual(t.result_message, "图鉴已领")
         self.assertIn("page_main", t.visited)
 
     def test_share_secret_exits_via_goto_page_main(self):

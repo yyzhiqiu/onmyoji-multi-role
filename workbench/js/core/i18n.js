@@ -24,7 +24,7 @@ export const RV_FALLBACK_I18N = {
   netherworld_force_quit: "阴界之门开战后直接大退",
   netherworld_force_quit_help: "进入阴界之门战斗并点完准备确认开打后直接大退切号，战斗由服务器自动打完、奖励发至邮箱（仅影响周五至周日阴界之门，不影响麒麟）",
   gift_seimei_fan: "阵容助手赠送晴明扇",
-  gift_seimei_fan_help: "魅力不足时自动前往式神录→阵容助手→社区，用金币赠送晴明扇至本周上限（绝不消耗勾玉）后再购买蓝票与黑碎",
+  gift_seimei_fan_help: "每次执行魅力商店时自动前往式神录→阵容助手→社区，用金币赠送晴明扇至本周上限（绝不消耗勾玉），再购买蓝票与黑碎",
   thousand_things: "千物宝库",
   earn_money: "获取樱灯饰",
   earn_money_help: "每周前往珍旅居→唤妖借处替换/借出一名式神，自动领取 500 樱灯饰（本周已领会自动跳过奖励等待）",

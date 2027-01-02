@@ -48,10 +48,6 @@ class ScriptTask(GameUi, WeeklyTriflesAssets):
         parts = []
         if con.share_collect:
             parts.append(self._share_collect())
-        if con.share_area_boss:
-            parts.append(self._share_area_boss())
-        if con.share_secret:
-            parts.append(self._share_secret())
         if con.save_touch_fish:
             tf_note = self._save_touch_fish()
             parts.append(tf_note or '摸鱼已处理')
