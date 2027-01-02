@@ -109,8 +109,8 @@ export function renderDailyYieldCard() {
       "yieldSummary",
       card,
       `<div class="ys-head"><div class="ys-head-top">` +
-        `<div class="ys-title-wrap"><strong class="ys-title">今日收益总账</strong></div>` +
-        `<button type="button" class="ys-open-btn" data-open-dokan-report>道馆战报 &amp; 对比${uiIconSvg("next", 14)}</button>` +
+        `<div class="ys-title-wrap"><strong class="ys-title">今日总览</strong></div>` +
+        `<button type="button" class="ys-open-btn" data-open-dokan-report>道馆战报${uiIconSvg("next", 14)}</button>` +
         `</div></div>` +
         `<div class="ys-empty">今日暂无结界蹭卡与道馆记录，可点击右上角查看近 14 天道馆战报。</div>`,
     );
@@ -132,6 +132,25 @@ export function renderDailyYieldCard() {
             )
             .join("")
         : '<span class="ys-dk-chip">今日暂无道馆</span>';
+
+      const resHtml =
+        r.resources && r.resources.hasResources
+          ? `<div class="ys-res-strip" aria-label="${esc(r.roleName)}当前资源库存">` +
+            r.resources.metrics
+              .map(
+                (m) =>
+                  `<button type="button" class="ys-res-cell rt-tone-${esc(m.tone)}" data-ys-focus-pid="${esc(r.pid)}" data-ys-focus-metric="${esc(m.key)}" title="点击查看${esc(r.roleName)}的${esc(m.label)}走势">` +
+                  `<span class="ys-res-lbl">${esc(m.label)}</span>` +
+                  `<strong class="ys-res-val num">${esc(m.formattedValue)}</strong>` +
+                  (m.formattedDelta1d
+                    ? `<span class="ys-res-delta num ${esc(m.deltaTone)}">${esc(m.formattedDelta1d)}</span>`
+                    : "") +
+                  `</button>`,
+              )
+              .join("") +
+            `</div>`
+          : `<div class="ys-row-kv"><span class="ys-k">资源库存</span><span class="ys-v muted">待首次任务后盘点</span></div>`;
+
       return (
         `<div class="ys-role-card" data-ys-pid="${esc(r.pid)}">` +
         `<div class="ys-role-top"><span class="ys-role-name">${esc(r.roleName)}</span>` +
@@ -139,24 +158,30 @@ export function renderDailyYieldCard() {
         `</div>` +
         `<div class="ys-row-kv"><span class="ys-k">蹭卡</span><span class="ys-v ${esc(r.utilizeTone)}">${esc(r.utilizeLabel)}</span></div>` +
         `<div class="ys-row-kv"><span class="ys-k">挂卡库存</span><span class="ys-v ${esc(r.stockTone)}">${esc(r.stockLabel)}</span></div>` +
+        resHtml +
         `<div class="ys-dokan-chips">${dkHtml}</div>` +
         `</div>`
       );
     })
     .join("");
 
+  const dokanPillText =
+    t.hitRateText !== "—"
+      ? `道馆 ${t.dokanRoundsToday} 场 · 大退命中 ${t.hitRateText}`
+      : `今日道馆 ${t.dokanRoundsToday} 场`;
+
   const html =
     `<div class="ys-head">` +
     `<div class="ys-head-top">` +
     `<div class="ys-title-wrap">` +
-    `<strong class="ys-title">今日收益总账</strong>` +
+    `<strong class="ys-title">今日总览</strong>` +
     (view.shortDate ? `<span class="ys-date num">${esc(view.shortDate)}</span>` : "") +
     `</div>` +
-    `<button type="button" class="ys-open-btn" data-open-dokan-report>道馆战报 &amp; 对比${uiIconSvg("next", 14)}</button>` +
+    `<button type="button" class="ys-open-btn" data-open-dokan-report>道馆战报${uiIconSvg("next", 14)}</button>` +
     `</div>` +
     `<div class="ys-meta-pills">` +
     `<span class="ys-pill num">太鼓 ${t.taikoRoles} / 斗鱼 ${t.fishRoles}</span>` +
-    `<span class="ys-pill num">道馆 ${t.dokanRoundsToday} 场 · 大退命中 ${esc(t.hitRateText)}</span>` +
+    `<span class="ys-pill num">${esc(dokanPillText)}</span>` +
     `<span class="ys-pill ${t.cardAlertCount > 0 ? "warn" : "ok"} num">${t.cardAlertCount > 0 ? `预警 ${t.cardAlertCount}` : "库存正常"}</span>` +
     `</div>` +
     `</div>` +

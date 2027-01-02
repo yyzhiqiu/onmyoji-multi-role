@@ -399,6 +399,14 @@ async function run() {
       !alertStripText.includes("undefined"),
       `#yieldSummaryCard .ys-alert-strip must not render 'undefined', got: ${JSON.stringify(alertStripText)}`,
     );
+    // Verify per-role current resource inventory strip sits inside top role cards and links to trend chart
+    const yieldText = await evalJs(`document.getElementById('yieldSummaryCard')?.textContent || ''`);
+    assert.ok(yieldText.includes("10,251") && yieldText.includes("20,367") && yieldText.includes("5213万"), "Top role card should display current resource inventory (勾玉/体力/金币)");
+    assert.ok(yieldText.includes("生效中 · 余 17h"), "Null activation counts must render activation remaining time instead of fake 0/0");
+    await clickSelector('[data-ys-focus-pid="r000000000000000000000001"][data-ys-focus-metric="ap"]');
+    await waitFor(`() => document.getElementById('rtRoleSelect')?.value === 'r000000000000000000000001' && (document.querySelector('#resourceTrendCard .rt-readout-val')?.textContent || '').includes('体力')`, 3000, "Clicking top role resource tile focused matching role & metric in trend chart");
+    // Switch back to aggregate for remaining checks
+    await evalJs(`(() => { const s = document.getElementById('rtRoleSelect'); if (s) { s.value = 'all'; s.dispatchEvent(new Event('change', { bubbles: true })); } })()`);
     // Test Resource Trends interactions: switch metric (蓝票 & 金币), period (30天), role filter, point click
     await clickSelector('[data-rt-metric="blue_tickets"]');
     await waitFor(`() => (document.querySelector('#resourceTrendCard .rt-readout-val')?.textContent || '').includes('蓝票')`, 3000, "Resource chart switched to 蓝票");

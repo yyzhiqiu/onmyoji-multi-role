@@ -1,7 +1,6 @@
 import {
   buildDokanReportView,
   compareDokanDays,
-  formatCompactGold,
   formatSignedDelta,
 } from "../core/dokan-report-model.js";
 import { esc } from "../core/format.js";
@@ -60,8 +59,8 @@ function renderComparePanel(view) {
   if (dates.length < 2) {
     return (
       '<div class="dk-compare-card">' +
-      '<div class="dk-compare-hd">两天 / 两场收益对比</div>' +
-      '<p class="dk-compare-hint">当前记录不足 2 天，已为你突出展示每日各角色两场道馆的横向差值。</p>' +
+      '<div class="dk-compare-hd">两天战报对比</div>' +
+      '<p class="dk-compare-hint">当前记录不足 2 天，已为你突出展示每日各角色两场道馆的赏金与防守对比。</p>' +
       "</div>"
     );
   }
@@ -80,17 +79,10 @@ function renderComparePanel(view) {
       .map((d) => `<option value="${esc(d)}"${d === selected ? " selected" : ""}>${esc(d)}</option>`)
       .join("");
 
-  const hasRewardTotals =
-    diff.summaryA.totalMedals +
-      diff.summaryB.totalMedals +
-      diff.summaryA.totalGold +
-      diff.summaryB.totalGold >
-    0;
-
   return (
     `<div class="dk-compare-card">` +
     `<div class="dk-compare-hd">` +
-    `<span>两天收益对比</span>` +
+    `<span>两天战报对比</span>` +
     `<div class="dk-compare-pick">` +
     `<select id="dkCmpDateA" aria-label="对比日期 A">${opts(dA)}</select>` +
     `<span>对比</span>` +
@@ -100,11 +92,8 @@ function renderComparePanel(view) {
     `<div class="dk-compare-grid">` +
     `<div class="dk-cmp-item"><span>场次差</span><strong class="num">${esc(formatSignedDelta(diff.roundsDelta, " 场"))}</strong></div>` +
     `<div class="dk-cmp-item"><span>均赏金差</span><strong class="num">${esc(formatSignedDelta(diff.avgBountyDeltaWan, " 万"))}</strong></div>` +
-    (hasRewardTotals
-      ? `<div class="dk-cmp-item"><span>勋章差</span><strong class="num">${esc(formatSignedDelta(diff.medalsDelta))}</strong></div>` +
-        `<div class="dk-cmp-item"><span>金币差</span><strong class="num">${esc(diff.goldDelta >= 0 ? "+" : "-")}${esc(formatCompactGold(Math.abs(diff.goldDelta)))}</strong></div>`
-      : `<div class="dk-cmp-item"><span>${esc(dA.slice(5))} 命中率</span><strong class="num">${esc(diff.summaryA.hitRateText)}</strong></div>` +
-        `<div class="dk-cmp-item"><span>${esc(dB.slice(5))} 命中率</span><strong class="num">${esc(diff.summaryB.hitRateText)}</strong></div>`) +
+    `<div class="dk-cmp-item"><span>${esc(dA.slice(5))} 命中率</span><strong class="num">${esc(diff.summaryA.hitRateText)}</strong></div>` +
+    `<div class="dk-cmp-item"><span>${esc(dB.slice(5))} 命中率</span><strong class="num">${esc(diff.summaryB.hitRateText)}</strong></div>` +
     `</div>` +
     `</div>`
   );
@@ -142,24 +131,19 @@ function renderDokanSheet() {
   ].join("");
 
   const sm = view.summary;
-  const rewardKpiHtml =
-    sm.totalMedals > 0 || sm.totalGold > 0
-      ? `<div class="dk-kpi"><span>累计勋章 / 金币</span><strong class="num">+${sm.totalMedals} / +${esc(formatCompactGold(sm.totalGold))}</strong></div>`
-      : `<div class="dk-kpi"><span>奖励结算</span><strong class="dk-tone-${sm.hitCount > 0 ? "ok" : "muted"}">${sm.hitCount > 0 ? "邮件发放" : "—"}</strong><small>${sm.hitCount > 0 ? "大退场次自动发至邮箱" : "暂无结算数字"}</small></div>`;
-
   const kpiHtml =
     `<div class="dk-kpis">` +
     `<div class="dk-kpi"><span>战报场次</span><strong class="num">${sm.totalRounds} 场 / ${sm.totalDays} 天</strong></div>` +
     `<div class="dk-kpi"><span>10分大退命中率</span><strong class="num dk-tone-${sm.hitRateText === "—" ? "muted" : "ok"}">${esc(sm.hitRateText)}</strong><small class="num">${sm.hitCount}命中 · ${sm.missCount}续打</small></div>` +
     `<div class="dk-kpi"><span>场均赏金</span><strong class="num">${esc(String(sm.avgBountyWan))} 万</strong></div>` +
-    rewardKpiHtml +
+    `<div class="dk-kpi"><span>场均防守</span><strong class="num">${sm.avgDefensePeople > 0 ? `${sm.avgDefensePeople} 人` : "—"}</strong></div>` +
     `</div>`;
 
   const toolbarHtml =
     `<div class="dk-toolbar">` +
     `<select class="dk-select" id="dkDateSelect" aria-label="按日期筛选">${dateOpts}</select>` +
     `<select class="dk-select" id="dkRoleSelect" aria-label="按角色筛选">${roleOpts}</select>` +
-    `<button type="button" class="dk-cmp-btn${ctx.compareMode ? " on" : ""}" id="dkCompareBtn" aria-pressed="${ctx.compareMode ? "true" : "false"}">对比两场/两天收益</button>` +
+    `<button type="button" class="dk-cmp-btn${ctx.compareMode ? " on" : ""}" id="dkCompareBtn" aria-pressed="${ctx.compareMode ? "true" : "false"}">对比两天战报</button>` +
     `</div>`;
 
   const compareHtml = renderComparePanel(view);
@@ -196,13 +180,6 @@ function renderDokanSheet() {
                     "</div>"
                   : '<div class="dk-timeline-empty">暂无阶段截图</div>';
 
-                const rewardMetaParts = [];
-                if (rd.medals > 0) rewardMetaParts.push(`<span>勋章 +${rd.medals}</span>`);
-                if (rd.gold > 0) rewardMetaParts.push(`<span>金币 +${esc(formatCompactGold(rd.gold))}</span>`);
-                if (!rewardMetaParts.length && rd.forceCloseStatus === "hit") {
-                  rewardMetaParts.push('<span class="dk-mail-tag">奖励邮件发放</span>');
-                }
-
                 const noteParts = [];
                 if (rd.fcBadge.detail) noteParts.push(rd.fcBadge.detail);
                 if (rd.outcomeLabel && (!rd.fcBadge.detail || !rd.fcBadge.detail.includes(rd.outcomeLabel))) {
@@ -220,7 +197,6 @@ function renderDokanSheet() {
                   `<span>赏金 ${rd.bountyWan !== null && rd.bountyWan !== undefined ? esc(String(rd.bountyWan)) + "万" : "—"}</span>` +
                   `<span>防守 ${rd.defensePeople !== null && rd.defensePeople !== undefined ? esc(String(rd.defensePeople)) + "人" : "—"}</span>` +
                   `<span>消耗 ${rd.challengeCostWan !== null && rd.challengeCostWan !== undefined ? esc(String(rd.challengeCostWan)) + "万" : "—"}</span>` +
-                  rewardMetaParts.join("") +
                   `</div>` +
                   (noteParts.length ? `<div class="dk-fc-note">${esc(noteParts.join(" · "))}</div>` : "") +
                   shotBtnsHtml +
@@ -229,28 +205,17 @@ function renderDokanSheet() {
               })
               .join("");
 
-            const hasRoundRewardDiff =
-              role.roundDiff &&
-              ((role.roundDiff.medals_delta || 0) !== 0 ||
-                (role.roundDiff.gold_delta || 0) !== 0 ||
-                role.dayTotals.medals > 0 ||
-                role.dayTotals.gold > 0);
             const diffHtml =
               role.roundDiff && (ctx.compareMode || role.rounds.length >= 2)
                 ? `<div class="dk-round-diff${ctx.compareMode ? " highlight" : ""}">` +
                   `<span>两场对比 (${esc(role.roundDiff.guild_a || "第1场")} → ${esc(role.roundDiff.guild_b || "第2场")})：</span>` +
                   `<span class="num">赏金 ${esc(formatSignedDelta(role.roundDiff.bounty_delta_wan, "万"))}</span>` +
                   `<span class="num">防守 ${esc(formatSignedDelta(role.roundDiff.defense_people_delta, "人"))}</span>` +
-                  (hasRoundRewardDiff
-                    ? `<span class="num">勋章 ${esc(formatSignedDelta(role.roundDiff.medals_delta))}</span>` +
-                      `<span class="num">金币 ${esc(role.roundDiff.gold_delta >= 0 ? "+" : "-")}${esc(formatCompactGold(Math.abs(role.roundDiff.gold_delta || 0)))}</span>`
-                    : "") +
                   `</div>`
                 : "";
 
             const daySumParts = [`当日 ${role.dayTotals.roundCount} 场`];
-            if (role.dayTotals.bountyWan > 0) daySumParts.push(`赏金 ${role.dayTotals.bountyWan} 万`);
-            if (role.dayTotals.medals > 0) daySumParts.push(`勋章 +${role.dayTotals.medals}`);
+            if (role.dayTotals.bountyWan > 0) daySumParts.push(`总赏金 ${role.dayTotals.bountyWan} 万`);
             if (role.dayTotals.hitRateText !== "—") daySumParts.push(`大退命中 ${role.dayTotals.hitRateText}`);
 
             return (

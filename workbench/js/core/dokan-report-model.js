@@ -2,6 +2,32 @@
  * Pure presentation helpers for Dokan Battle Report & 4-Role Daily Yield Summary.
  * Kept 100% DOM-free so Node.js unit tests run directly.
  */
+import {
+  RESOURCE_METRICS,
+  formatResourceDelta,
+  formatResourceValue,
+} from "./resource-trend-model.js";
+
+function parseOptionalNum(val) {
+  if (val === null || val === undefined || val === "") return null;
+  const n = Number(val);
+  return Number.isFinite(n) ? n : null;
+}
+
+function formatRemainingActivationStatus(statusText) {
+  const s = String(statusText || "").trim();
+  if (!s) return "";
+  const m = s.match(/剩余\s*(\d{1,2}):(\d{2})/);
+  if (m) {
+    const hh = Number(m[1]);
+    const mm = Number(m[2]);
+    if (hh > 0 && mm > 0) return `生效中 · 余 ${hh}h${mm}m`;
+    if (hh > 0) return `生效中 · 余 ${hh}h`;
+    if (mm > 0) return `生效中 · 余 ${mm}m`;
+  }
+  if (/生效|激活|上卡成功/.test(s)) return "结界卡生效中";
+  return s.length > 16 ? s.slice(0, 16) + "…" : s;
+}
 
 export const STAGE_LABELS_ZH = Object.freeze({
   EntryMap: "进图巡检",
@@ -175,20 +201,57 @@ export function buildDailyYieldView(digest, roles = []) {
     const act = row.activation && typeof row.activation === "object" ? row.activation : {};
     const depleted = Boolean(act.depleted);
     const lowStock = Boolean(act.low_stock);
-    const hsTaiko = Number.isFinite(Number(act.high_star_taiko)) ? Number(act.high_star_taiko) : null;
-    const hsFish = Number.isFinite(Number(act.high_star_fish)) ? Number(act.high_star_fish) : null;
-    const hsTotal = Number.isFinite(Number(act.high_star_total)) ? Number(act.high_star_total) : null;
-    let stockLabel = "库存正常";
+    const hsTaiko = parseOptionalNum(act.high_star_taiko);
+    const hsFish = parseOptionalNum(act.high_star_fish);
+    const hsTotal = parseOptionalNum(act.high_star_total);
+    let stockLabel = "待盘点";
+    let stockTone = "muted";
     if (depleted) {
       stockLabel = "结界卡耗尽";
+      stockTone = "err";
     } else if (hsTaiko !== null || hsFish !== null) {
       stockLabel = `高星鼓${hsTaiko ?? 0} / 鱼${hsFish ?? 0}`;
       if (lowStock) stockLabel += " (偏低)";
+      stockTone = lowStock ? "warn" : "ok";
     } else if (hsTotal !== null) {
       stockLabel = `高星余 ${hsTotal} 张${lowStock ? " (偏低)" : ""}`;
+      stockTone = lowStock ? "warn" : "ok";
     } else if (lowStock) {
       stockLabel = "高星库存偏低";
+      stockTone = "warn";
+    } else {
+      const conciseAct = formatRemainingActivationStatus(act.status);
+      if (conciseAct) {
+        stockLabel = conciseAct;
+        stockTone = "ok";
+      }
     }
+
+    const resRaw = row.resources && typeof row.resources === "object" ? row.resources : null;
+    const resDelta = resRaw && resRaw.delta_1d && typeof resRaw.delta_1d === "object" ? resRaw.delta_1d : {};
+    const resMetrics = RESOURCE_METRICS.map((m) => {
+      const val = resRaw ? parseOptionalNum(resRaw[m.key]) : null;
+      const d1 = resRaw ? parseOptionalNum(resDelta[m.key]) : null;
+      return {
+        key: m.key,
+        label: m.label,
+        tone: m.tone,
+        value: val,
+        formattedValue: formatResourceValue(m.key, val),
+        delta1d: d1,
+        formattedDelta1d: d1 !== null && d1 !== 0 ? formatResourceDelta(m.key, d1) : "",
+        deltaTone: d1 === null || d1 === 0 ? "muted" : d1 > 0 ? "up" : "down",
+      };
+    });
+    const hasResources = resMetrics.some((m) => m.value !== null);
+    const resDate = resRaw ? String(resRaw.date || "") : "";
+    const resources = {
+      hasResources,
+      date: resDate,
+      shortDate: /^\d{4}-\d{2}-\d{2}$/.test(resDate) ? resDate.slice(5) : resDate,
+      isToday: Boolean(resRaw && resRaw.is_today),
+      metrics: resMetrics,
+    };
 
     const dk = row.dokan_today && typeof row.dokan_today === "object" ? row.dokan_today : {};
     const rounds = Array.isArray(dk.rounds) ? dk.rounds : [];
@@ -217,12 +280,13 @@ export function buildDailyYieldView(digest, roles = []) {
       star: uStar,
       hourlyRate: uRate,
       stockLabel,
-      stockTone: depleted ? "err" : lowStock ? "warn" : "ok",
+      stockTone,
       stockAlert: depleted || lowStock,
       alertMessage: String(act.alert_message || ""),
       synthesisRecommendations: Array.isArray(act.synthesis_recommendations)
         ? act.synthesis_recommendations
         : [],
+      resources,
       roundCount: rounds.length,
       roundChips,
       dokanBountyWan: Number(dk.total_bounty_wan) || 0,
@@ -295,6 +359,8 @@ export function buildDokanReportView(report, filters = {}) {
         missCount: 0,
         hitRateText: "—",
         avgBountyWan: 0,
+        totalBountyWan: 0,
+        avgDefensePeople: 0,
         totalMedals: 0,
         totalGold: 0,
       },
@@ -310,6 +376,8 @@ export function buildDokanReportView(report, filters = {}) {
   let missCount = 0;
   let bountySum = 0;
   let bountyCount = 0;
+  let defSum = 0;
+  let defCount = 0;
   let totalMedals = 0;
   let totalGold = 0;
 
@@ -332,6 +400,10 @@ export function buildDokanReportView(report, filters = {}) {
         if (rd.bounty_wan !== null && rd.bounty_wan !== undefined && Number.isFinite(Number(rd.bounty_wan))) {
           bountySum += Number(rd.bounty_wan);
           bountyCount += 1;
+        }
+        if (rd.defense_people !== null && rd.defense_people !== undefined && Number.isFinite(Number(rd.defense_people))) {
+          defSum += Number(rd.defense_people);
+          defCount += 1;
         }
         totalMedals += Number(rd.medals) || 0;
         totalGold += Number(rd.gold) || 0;
@@ -424,6 +496,8 @@ export function buildDokanReportView(report, filters = {}) {
       forceCloseSamples: fcSamples,
       hitRateText,
       avgBountyWan: bountyCount > 0 ? Math.round((bountySum / bountyCount) * 10) / 10 : 0,
+      totalBountyWan: Math.round(bountySum),
+      avgDefensePeople: defCount > 0 ? Math.round(defSum / defCount) : 0,
       totalMedals,
       totalGold,
     },

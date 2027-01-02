@@ -11,6 +11,7 @@ import {
   renderProgressPanel,
 } from "./features/overview-widgets.js";
 import {
+  focusResourceTrend,
   initResourceTrends,
   refreshResourceTrends,
   renderResourceTrends,
@@ -416,6 +417,15 @@ function bindGlobalClicks() {
     const dkOpen = e.target.closest("[data-open-dokan-report]");
     if (dkOpen) {
       openDokanSheet();
+      return;
+    }
+
+    const ysFocus = e.target.closest("[data-ys-focus-pid]");
+    if (ysFocus) {
+      focusResourceTrend({
+        pid: ysFocus.getAttribute("data-ys-focus-pid") || "all",
+        metric: ysFocus.getAttribute("data-ys-focus-metric") || "jade",
+      });
       return;
     }
 

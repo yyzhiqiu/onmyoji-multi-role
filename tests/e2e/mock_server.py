@@ -551,6 +551,15 @@ def _build_initial_state() -> dict[str, Any]:
                 "enabled": True,
                 "utilize": {"card_type": "taiko", "card_type_cn": "太鼓", "star": 6, "hourly_rate": 80, "status": "已寄养"},
                 "activation": {"high_star_taiko": 4, "high_star_fish": 2, "high_star_total": 6, "low_stock": False, "depleted": False, "alert_message": ""},
+                "resources": {
+                    "date": today_str,
+                    "is_today": True,
+                    "jade": 10251,
+                    "ap": 20367,
+                    "blue_tickets": 43,
+                    "gold": 52_130_000,
+                    "delta_1d": {"jade": 141, "ap": 217, "blue_tickets": 1, "gold": 530_000},
+                },
                 "dokan_today": {
                     "rounds": dokan_report["by_day"][0]["roles"][0]["rounds"],
                     "hit_rate": 50.0,
@@ -565,7 +574,16 @@ def _build_initial_state() -> dict[str, Any]:
                 "zone": "区服一",
                 "enabled": True,
                 "utilize": {"card_type": "fish", "card_type_cn": "斗鱼", "star": 5, "hourly_rate": 135, "status": "已寄养"},
-                "activation": {"high_star_taiko": 1, "high_star_fish": 1, "high_star_total": 2, "low_stock": False, "depleted": False, "alert_message": ""},
+                "activation": {"high_star_taiko": None, "high_star_fish": None, "high_star_total": None, "low_stock": False, "depleted": False, "status": "上卡成功，游戏已确认激活，剩余 17:00:00", "alert_message": ""},
+                "resources": {
+                    "date": today_str,
+                    "is_today": True,
+                    "jade": 4510,
+                    "ap": 12180,
+                    "blue_tickets": 22,
+                    "gold": 125_000_000,
+                    "delta_1d": {"jade": 130, "ap": 290, "blue_tickets": 2, "gold": 1_500_000},
+                },
                 "dokan_today": {"rounds": [], "hit_rate": None, "total_bounty_wan": 0, "total_medals": 0, "total_gold": 0},
             },
             {

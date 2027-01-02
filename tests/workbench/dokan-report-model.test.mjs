@@ -267,3 +267,64 @@ test("translateDokanStage, translateDokanOutcome, and keyTimeline hide raw Engli
   );
   assert.equal(rd.extraShotCount, 3);
 });
+
+test("buildDailyYieldView avoids null->0 bug on activation stock and formats per-role resources", () => {
+  const view = buildDailyYieldView({
+    date: "2027-01-02",
+    roles: [
+      {
+        pid: PID_A,
+        role_name: "role_A",
+        zone: "一区",
+        utilize: { card_type: "fish", card_type_cn: "斗鱼", star: 6, hourly_rate: 151 },
+        activation: {
+          high_star_taiko: null,
+          high_star_fish: null,
+          high_star_total: null,
+          low_stock: false,
+          depleted: false,
+          status: "上卡成功，游戏已确认激活，剩余 17:00:00",
+        },
+        resources: {
+          date: "2027-01-02",
+          is_today: true,
+          jade: 10251,
+          ap: 20367,
+          blue_tickets: 43,
+          gold: 52_130_000,
+          delta_1d: { jade: 180, ap: 420, blue_tickets: 2, gold: 1_200_000 },
+        },
+        dokan_today: { rounds: [] },
+      },
+      {
+        pid: PID_B,
+        role_name: "role_B",
+        zone: "二区",
+        utilize: {},
+        activation: {
+          high_star_taiko: null,
+          high_star_fish: null,
+          high_star_total: null,
+          low_stock: false,
+          depleted: false,
+          status: "",
+        },
+        resources: null,
+        dokan_today: { rounds: [] },
+      },
+    ],
+    alerts: [],
+    totals: { role_count: 2, taiko_roles: 0, fish_roles: 1, card_alert_count: 0, dokan_rounds_today: 0 },
+  });
+
+  assert.equal(view.roles[0].stockLabel, "生效中 · 余 17h");
+  assert.equal(view.roles[0].stockTone, "ok");
+  assert.equal(view.roles[0].resources.hasResources, true);
+  assert.equal(view.roles[0].resources.metrics[0].formattedValue, "10,251");
+  assert.equal(view.roles[0].resources.metrics[0].formattedDelta1d, "+180");
+  assert.equal(view.roles[0].resources.metrics[3].formattedValue, "5213万");
+
+  assert.equal(view.roles[1].stockLabel, "待盘点");
+  assert.equal(view.roles[1].stockTone, "muted");
+  assert.equal(view.roles[1].resources.hasResources, false);
+});

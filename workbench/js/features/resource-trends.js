@@ -200,6 +200,19 @@ export async function refreshResourceTrends(force = false) {
   return rtState.inFlight;
 }
 
+export function focusResourceTrend({ pid = "all", metric = "" } = {}) {
+  if (pid) rtState.pid = pid;
+  if (metric && RESOURCE_METRICS.some((m) => m.key === metric)) {
+    rtState.metric = metric;
+  }
+  rtState.selectedIdx = -1;
+  renderResourceTrends();
+  const card = $("resourceTrendCard");
+  if (card) {
+    card.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
+}
+
 export function initResourceTrends() {
   const card = $("resourceTrendCard");
   if (!card) return;

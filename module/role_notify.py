@@ -738,9 +738,12 @@ def build_daily_digest_message(
             f'({totals.get("dokan_hit_count_today", 0)}命中 / {totals.get("dokan_miss_count_today", 0)}续打)'
         ),
         (
-            f'- 今日道馆总计：赏金 {totals.get("total_bounty_wan_today", 0)} 万 | '
-            f'勋章 +{totals.get("total_medals_today", 0)} | '
-            f'金币 +{totals.get("total_gold_today", 0)}'
+            f'- 今日道馆总计：赏金 {totals.get("total_bounty_wan_today", 0)} 万'
+            + (
+                f' | 勋章 +{totals.get("total_medals_today", 0)} | 金币 +{totals.get("total_gold_today", 0)}'
+                if (totals.get("total_medals_today", 0) or totals.get("total_gold_today", 0))
+                else ''
+            )
         ),
         f'- 结界卡库存预警：{alert_count} 项',
     ]
