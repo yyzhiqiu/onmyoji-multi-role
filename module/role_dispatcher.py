@@ -1331,7 +1331,7 @@ def run_job(pid, command, due):
                 name, uid = activate(row['login'], row['zone'], row['uid'], before_verify=verify_stage)
         except FrameUnavailable as exc:
             # 还在切号或核对身份，尚未执行角色任务，可以保留原到期时间排队重试。
-            raise HandoffUnavailable(f'模拟器交接等待：{exc}，本轮任务尚未开始') from exc
+            raise HandoffUnavailable(f'模拟器交接等待：{board.reason(exc)}，本轮任务尚未开始') from exc
         except AuthExpiredError as exc:
             shot = getattr(exc, 'screenshot', None)
             if shot is not None:
@@ -1383,7 +1383,7 @@ def run_job(pid, command, due):
                         from module.role_vision import wait as wait_login_pages
                         relaunch_to_entry(device, wait_login_pages, LAUNCH_ENTRY_TIMEOUT)
                     raise RotationRetryPending(
-                        f'切号核验异常（{exc}），已重启游戏，稍后自动重试（第 {attempt}/{ROTATION_RETRY_LIMIT} 次）'
+                        f'切号核验异常（{board.reason(exc)}），已重启游戏，稍后自动重试（第 {attempt}/{ROTATION_RETRY_LIMIT} 次）'
                     ) from exc
                 return _skip_task_with_notice(pid, row, command, due, job, config, device, exc)
             raise
@@ -1506,7 +1506,7 @@ def run_job(pid, command, due):
             save_task_frame(device.image, pid, command)
             with database() as db:
                 minutes = foster_recheck_minutes(db, job)
-            script_task.result_message = f'寄养位待复查：{exc}。尚未提交，{minutes} 分钟后重查'
+            script_task.result_message = f'寄养位待复查：{board.reason(exc)}。尚未提交，{minutes} 分钟后重查'
             logger.warning(script_task.result_message)
             script_task.set_next_run(task=command, target=now_naive_shanghai() + timedelta(minutes=minutes), server=False)
         except Exception as exc:
@@ -1665,7 +1665,7 @@ def run_job(pid, command, due):
                 "UPDATE history SET status=?,stamp=CURRENT_TIMESTAMP WHERE task=? AND due=? AND a=? AND zone=?",
                 (result, *job),
             )
-            if recorded_result != result:
+            if recorded_result != result and passthrough_exc is not None:
                 board.add(db, pid, command, "收尾", level, result)
             if card_depleted:
                 profiles.add_notice(
@@ -2320,9 +2320,10 @@ def _count_consecutive_handoff_stalls(db, *, window_seconds: int = 1800) -> int:
 
 def _maybe_notify_handoff_stall(pid: str, command: str, exc: Exception) -> bool:
     """Alert via email with current emulator frame when handoff stalls repeatedly (>= 5 times, non-update)."""
-    reason_text = str(exc or '')
-    if '正在更新资源' in reason_text:
+    raw_text = str(exc or '')
+    if '正在更新资源' in raw_text:
         return False
+    reason_text = board.reason(exc)
     try:
         with database() as db:
             stall_count = _count_consecutive_handoff_stalls(db)
@@ -2371,8 +2372,9 @@ if __name__ == '__main__':
             level, detail = run_job(pid, command, due)
             board.record(pid, command, '结束', level, detail)
         except EntryUnavailable as e:
-            until = defer_service(str(e))
-            msg = str(e) + '，全局等到 ' + from_timestamp_shanghai(until).strftime('%H:%M:%S') + ' 后自动复查'
+            clean_reason = board.reason(e)
+            until = defer_service(clean_reason)
+            msg = clean_reason + '，全局等到 ' + from_timestamp_shanghai(until).strftime('%H:%M:%S') + ' 后自动复查'
             phase = '等待模拟器' if isinstance(e, HandoffUnavailable) else '等待游戏服务'
             board.record(pid, command, phase, '提醒', msg)
             logger.warning(msg)
@@ -2413,15 +2415,15 @@ if __name__ == '__main__':
                     "UPDATE history SET status=?,stamp=CURRENT_TIMESTAMP WHERE task=? AND due=? AND a=? AND zone=? AND status='待核对'",
                     (status, command, due, row['account'], row['zone']),
                 )
-            board.record(pid, command, '账号冷却', '提醒', str(e))
+            board.record(pid, command, '账号冷却', '提醒', board.reason(e))
             logger.warning(str(e))
             sys.exit(75)
         except DialogInWay as e:
-            board.record(pid, command, '等待重试', '提醒', str(e))
+            board.record(pid, command, '等待重试', '提醒', board.reason(e))
             logger.warning(str(e))
             sys.exit(76)
         except RotationRetryPending as e:
-            board.record(pid, command, '切号重试', '提醒', str(e))
+            board.record(pid, command, '切号重试', '提醒', board.reason(e))
             logger.warning(str(e))
             sys.exit(76)
         except RotationError as e:

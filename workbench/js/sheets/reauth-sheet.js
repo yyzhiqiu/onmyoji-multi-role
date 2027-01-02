@@ -1,7 +1,8 @@
 import { esc, fmtElapsed } from "../core/format.js";
 import { refreshAll } from "../services/poller.js";
 import { api, rvState } from "../state/store.js";
-import { $ } from "../ui/dom.js";
+import { $, $all } from "../ui/dom.js";
+import { confirmDialog } from "../ui/confirm-modal.js";
 import { closeOverlay, openOverlay, registerOverlay } from "../ui/overlay.js";
 import { toast } from "../ui/toast.js";
 
@@ -15,6 +16,7 @@ let reauthCtx = {
   controller: null,
   polling: false,
   busy: false,
+  busyAction: "",
   full: false,
   lastQrKey: "",
   reqSeq: 0,
@@ -47,6 +49,28 @@ function buildHintText(st) {
   return `请用对应${provider}手机客户端扫码授权；确认后无需其他操作，页面会自动完成核验`;
 }
 
+function bindReauthQrImage(container) {
+  const img = container.querySelector("#reauthQrImg");
+  if (!img) return;
+  const shimmer = container.querySelector("#reauthQrShimmer");
+  const errEl = container.querySelector("#reauthQrErr");
+  const onLoad = () => {
+    img.classList.add("loaded");
+    if (shimmer) shimmer.hidden = true;
+    if (errEl) errEl.hidden = true;
+  };
+  const onError = () => {
+    img.hidden = true;
+    if (shimmer) shimmer.hidden = true;
+    if (errEl) errEl.hidden = false;
+  };
+  img.addEventListener("load", onLoad, { once: true });
+  img.addEventListener("error", onError, { once: true });
+  if (img.complete) {
+    if (img.naturalWidth > 0) onLoad();
+    else onError();
+  }
+}
 function stopReauthPoll() {
   clearTimeout(reauthCtx.timer);
   reauthCtx.timer = null;
@@ -133,7 +157,11 @@ function renderReauthSheet() {
       html =
         `<div class="reauth-stage">${st.scanned ? '<span class="spin-xs"></span>' : ""}<span id="reauthStageText">${esc(st.stage_text || "请使用手机扫码授权")}</span></div>` +
         `<div class="reauth-qr-wrap${reauthCtx.full ? " full" : ""}">` +
+        '<div class="reauth-qr-stage">' +
         `<img id="reauthQrImg" class="reauth-qr-img" src="${esc(qUrl)}" alt="授权登录二维码" />` +
+        '<div class="reauth-qr-shimmer sk-shimmer" id="reauthQrShimmer"></div>' +
+        '<div class="reauth-qr-err" id="reauthQrErr" hidden>二维码加载失败，请点击下方「刷新二维码」重试</div>' +
+        "</div>" +
         "</div>" +
         '<div class="reauth-meta">' +
         (st.provider ? `<span>${esc(st.provider)} 授权</span><span>·</span>` : "") +
@@ -157,6 +185,9 @@ function renderReauthSheet() {
         `<div class="reauth-status-box${isCanceled ? "" : " err"}">可重新获取授权二维码，或打开实时画面检查模拟器当前界面。</div>`;
     }
     body.innerHTML = html;
+    if (status === "qr_ready") {
+      bindReauthQrImage(body);
+    }
   }
 
   acts.replaceChildren();
@@ -170,26 +201,34 @@ function renderReauthSheet() {
     const goBtn = document.createElement("button");
     goBtn.type = "button";
     goBtn.className = "btn-main";
-    goBtn.textContent = status === "idle" ? "开始获取授权二维码" : "重新获取二维码";
+    goBtn.textContent =
+      reauthCtx.busy && reauthCtx.busyAction === "start"
+        ? "正在发起授权…"
+        : status === "idle"
+          ? "开始获取授权二维码"
+          : "重新获取二维码";
     goBtn.disabled = reauthCtx.busy;
     goBtn.addEventListener("click", startReauthAction);
     const closeBtn = document.createElement("button");
     closeBtn.type = "button";
     closeBtn.className = "btn-sub";
     closeBtn.textContent = "关闭";
+    closeBtn.disabled = reauthCtx.busy;
     closeBtn.addEventListener("click", closeReauthSheet);
     acts.append(goBtn, closeBtn);
   } else if (status === "qr_ready") {
     const refBtn = document.createElement("button");
     refBtn.type = "button";
     refBtn.className = "btn-main";
-    refBtn.textContent = "刷新二维码";
+    refBtn.textContent =
+      reauthCtx.busy && reauthCtx.busyAction === "refresh" ? "正在刷新…" : "刷新二维码";
     refBtn.disabled = reauthCtx.busy;
     refBtn.addEventListener("click", refreshReauthQr);
     const stopBtn = document.createElement("button");
     stopBtn.type = "button";
     stopBtn.className = "btn-sub";
-    stopBtn.textContent = "取消授权";
+    stopBtn.textContent =
+      reauthCtx.busy && reauthCtx.busyAction === "cancel" ? "正在取消…" : "取消授权";
     stopBtn.disabled = reauthCtx.busy;
     stopBtn.addEventListener("click", cancelReauthAction);
     acts.append(refBtn, stopBtn);
@@ -197,7 +236,8 @@ function renderReauthSheet() {
     const cancelOnly = document.createElement("button");
     cancelOnly.type = "button";
     cancelOnly.className = "btn-sub btn-full";
-    cancelOnly.textContent = "取消授权";
+    cancelOnly.textContent =
+      reauthCtx.busy && reauthCtx.busyAction === "cancel" ? "正在取消…" : "取消授权";
     cancelOnly.disabled = reauthCtx.busy;
     cancelOnly.addEventListener("click", cancelReauthAction);
     acts.append(cancelOnly);
@@ -214,6 +254,7 @@ function renderReauthSheet() {
     const togFull = document.createElement("button");
     togFull.type = "button";
     togFull.textContent = reauthCtx.full ? "仅看二维码" : "查看完整画面";
+    togFull.disabled = reauthCtx.busy;
     togFull.addEventListener("click", () => {
       reauthCtx.full = !reauthCtx.full;
       reauthCtx.lastQrKey = "";
@@ -226,6 +267,7 @@ function renderReauthSheet() {
     const liveLink = document.createElement("button");
     liveLink.type = "button";
     liveLink.textContent = "打开实时画面";
+    liveLink.disabled = reauthCtx.busy;
     liveLink.addEventListener("click", () => {
       closeReauthSheet();
       callbacks.onOpenPreview();
@@ -237,7 +279,11 @@ function renderReauthSheet() {
     spR.className = "sp";
     const clrBtn = document.createElement("button");
     clrBtn.type = "button";
-    clrBtn.textContent = "我已手动登录，恢复调度";
+    clrBtn.textContent =
+      reauthCtx.busy && reauthCtx.busyAction === "clear"
+        ? "正在恢复调度…"
+        : "我已手动登录，恢复调度";
+    clrBtn.disabled = reauthCtx.busy;
     clrBtn.addEventListener("click", () => clearManualAuth(r, false));
     links.append(spR, clrBtn);
   }
@@ -307,9 +353,11 @@ async function startReauthAction() {
   const seq = ++reauthCtx.reqSeq;
   stopReauthPoll();
   reauthCtx.busy = true;
+  reauthCtx.busyAction = "start";
   reauthCtx.lastQrKey = "";
   $("reauthError").hidden = true;
   $("reauthError").textContent = "";
+  renderReauthSheet();
   const ac = new AbortController();
   reauthCtx.controller = ac;
   try {
@@ -332,6 +380,7 @@ async function startReauthAction() {
   } finally {
     if (reauthCtx.controller === ac) reauthCtx.controller = null;
     reauthCtx.busy = false;
+    reauthCtx.busyAction = "";
     if (reauthCtx.open && reauthCtx.reqSeq === seq) renderReauthSheet();
   }
 }
@@ -342,8 +391,10 @@ async function refreshReauthQr() {
   const seq = ++reauthCtx.reqSeq;
   stopReauthPoll();
   reauthCtx.busy = true;
+  reauthCtx.busyAction = "refresh";
   $("reauthError").hidden = true;
   $("reauthError").textContent = "";
+  renderReauthSheet();
   const ac = new AbortController();
   reauthCtx.controller = ac;
   try {
@@ -365,18 +416,32 @@ async function refreshReauthQr() {
   } finally {
     if (reauthCtx.controller === ac) reauthCtx.controller = null;
     reauthCtx.busy = false;
+    reauthCtx.busyAction = "";
     if (reauthCtx.open && reauthCtx.reqSeq === seq) renderReauthSheet();
   }
 }
 
 async function cancelReauthAction() {
   if (!reauthCtx.open || !reauthCtx.role || reauthCtx.busy) return;
+  const curStatus = reauthCtx.data && reauthCtx.data.status;
+  if (ACTIVE_STATUSES.includes(curStatus)) {
+    const confirmed = await confirmDialog({
+      title: "取消当前重新授权？",
+      message: "将中断本次扫码授权流程并释放模拟器，账号在重新授权前仍保持暂停调度。",
+      confirmText: "确认取消",
+      cancelText: "继续等待",
+      tone: "danger",
+    });
+    if (!confirmed || !reauthCtx.open || !reauthCtx.role || reauthCtx.busy) return;
+  }
   const r = reauthCtx.role;
   const seq = ++reauthCtx.reqSeq;
   stopReauthPoll();
   reauthCtx.busy = true;
+  reauthCtx.busyAction = "cancel";
   $("reauthError").hidden = true;
   $("reauthError").textContent = "";
+  renderReauthSheet();
   const ac = new AbortController();
   reauthCtx.controller = ac;
   try {
@@ -399,12 +464,37 @@ async function cancelReauthAction() {
   } finally {
     if (reauthCtx.controller === ac) reauthCtx.controller = null;
     reauthCtx.busy = false;
+    reauthCtx.busyAction = "";
     if (reauthCtx.open && reauthCtx.reqSeq === seq) renderReauthSheet();
   }
 }
 
 export async function clearManualAuth(role, fromCheckSheet = false) {
-  if (!role) return;
+  if (!role || reauthCtx.busy) return;
+  const confirmed = await confirmDialog({
+    title: `确认已为「${role.name}」手动登录？`,
+    message: "确认后将清除授权过期标记并恢复该账号的自动调度。",
+    detail: "若模拟器内尚未完成登录，后续任务可能再次触发授权过期。",
+    confirmText: "确认恢复调度",
+    cancelText: "暂不恢复",
+    tone: "primary",
+  });
+  if (!confirmed || reauthCtx.busy) return;
+
+  reauthCtx.busy = true;
+  reauthCtx.busyAction = "clear";
+  const errEl = fromCheckSheet ? $("sheetError") : $("reauthError");
+  if (errEl) {
+    errEl.hidden = true;
+    errEl.textContent = "";
+  }
+  if (fromCheckSheet) {
+    $all("#checkSheet button").forEach((b) => {
+      b.disabled = true;
+    });
+  } else if (reauthCtx.open) {
+    renderReauthSheet();
+  }
   try {
     await api.fetchJSON(`/rp/${encodeURIComponent(role.id)}/reauth/clear`, true);
     if (fromCheckSheet) {
@@ -421,11 +511,19 @@ export async function clearManualAuth(role, fromCheckSheet = false) {
     }
     toast(`已确认恢复「${role.name}」的调度`);
   } catch (e) {
-    const errEl = fromCheckSheet ? $("sheetError") : $("reauthError");
     if (errEl) {
       errEl.textContent = e.message || "恢复调度失败";
       errEl.hidden = false;
     }
+    if (fromCheckSheet) {
+      $all("#checkSheet button").forEach((b) => {
+        b.disabled = false;
+      });
+    }
+  } finally {
+    reauthCtx.busy = false;
+    reauthCtx.busyAction = "";
+    if (!fromCheckSheet && reauthCtx.open) renderReauthSheet();
   }
 }
 
@@ -442,6 +540,7 @@ export async function openReauthSheet(r, autoStart = false) {
     controller: null,
     polling: false,
     busy: false,
+    busyAction: "",
     full: false,
     lastQrKey: "",
     reqSeq: seq,

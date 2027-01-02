@@ -363,6 +363,20 @@ def _reap_reauth_worker(proc, session_id: str) -> None:
         pass
 
 
+def _sanitize_reauth_error(exc, fallback: str = '重新授权过程中发生异常，请重试') -> str:
+    try:
+        from module import role_board as board
+        text = board.reason(exc)
+        if text and text != '步骤未完成，详见角色日志':
+            return text
+    except Exception:
+        pass
+    raw = ' '.join(str(exc or '').split())
+    if any('\u4e00' <= ch <= '\u9fff' for ch in raw):
+        return raw[:200]
+    return fallback
+
+
 def start_reauth(pid: str) -> dict:
     """先抢占 device.lock 再校验状态并启动独立子进程引导登录到授权二维码页面。"""
     from module import role_profiles as profiles
@@ -437,7 +451,7 @@ def start_reauth(pid: str) -> dict:
                 cur = _read_state_unlocked()
                 if cur and cur.get('session_id') == session_id:
                     cur['status'] = 'failed'
-                    cur['error'] = f'启动授权进程失败：{exc}'
+                    cur['error'] = f'启动授权进程失败：{_sanitize_reauth_error(exc, "无法拉起授权子进程")}'
                     cur['stage_text'] = cur['error']
                     _write_state_unlocked(cur)
             raise
@@ -879,7 +893,8 @@ def run_worker(session_id: str, pid: str, lock_fd: int):
         update(status='expired', error='等待扫码超时（3 分钟），请重新发起授权', stage_text='等待扫码超时，请重新发起授权')
     except Exception as exc:
         logger.warning(f"重新授权 | {row.get('label', pid)} | {exc}")
-        update(status='failed', error=str(exc), stage_text=str(exc))
+        clean_err = _sanitize_reauth_error(exc)
+        update(status='failed', error=clean_err, stage_text=clean_err)
     finally:
         try:
             if st.get('status') == 'success':

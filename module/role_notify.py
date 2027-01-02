@@ -72,6 +72,87 @@ EVENT_CATALOG = [
     for key in ALERT_EVENT_KEYS
 ]
 
+_TASK_NAME_FALLBACK = {
+    'NotifyCheck': '测试通知',
+    'KekkaiUtilize': '结界蹭卡',
+    'KekkaiActivation': '结界挂卡',
+    'Dokan': '道馆',
+    'RyouToppa': '寮突破',
+    'AreaBoss': '地域鬼王',
+    'DemonEncounter': '逢魔之时',
+    'Hunt': '狩猎战',
+    'Delegation': '式神委派',
+    'RichMan': '每周商店',
+    'WeeklyTrifles': '每周白嫖与摸鱼',
+    'DailyTrifles': '每日琐事',
+    'Secret': '秘闻副本',
+    'RealmRaid': '个人突破',
+    'TrueOrochi': '真蛇',
+    'GuildBanquet': '寮宴会',
+    'Restart': '重启',
+}
+
+_DOKAN_OUTCOME_FALLBACK = {
+    'returned_map': '已放弃并投再战',
+    'force_closed_final': '末场大退交后台',
+    'won': '已攻破',
+    'finished': '已结束',
+    'timeout': '流程超时',
+    'no_permission': '无放弃权限',
+    'cooldown': '冷却跳过',
+    'no_medals': '勋章不足',
+    'not_found': '未刷到目标',
+    'failed': '挑战失败',
+    'fatal_today': '今日已终止',
+    'master': '停在馆主',
+    'force_close_ready': '大退就绪',
+    'resumed_battle': '续打完成',
+    'in_dokan': '仍在道馆内',
+    'lobby': '停在道馆大厅',
+    'yard': '已返庭院',
+    'started': '已开战',
+}
+
+_HAS_CJK_RE = re.compile(r'[\u4e00-\u9fff]')
+
+
+def task_display_name(task: str | None) -> str:
+    """Translate raw OAS task codes to Chinese via role_board.translations() with safe fallback."""
+    code = str(task or '').strip()
+    if not code:
+        return ''
+    if code == 'NotifyCheck':
+        return _TASK_NAME_FALLBACK['NotifyCheck']
+    try:
+        from module.role_board import translations
+        tr = translations()
+        if isinstance(tr, dict):
+            mapped = str(tr.get(code) or '').strip()
+            if mapped:
+                return mapped
+    except Exception:
+        pass
+    return _TASK_NAME_FALLBACK.get(code, code)
+
+
+def _dokan_round_status_label(round_rec: dict[str, Any]) -> str:
+    fc = str(round_rec.get('force_close_status') or '').strip()
+    if fc == 'hit':
+        return '大退命中'
+    if fc == 'missed':
+        return '大退续打'
+    if fc == 'handoff':
+        return '大退托管'
+    label = str(round_rec.get('outcome_label') or '').strip()
+    if label:
+        return label
+    raw_outcome = str(round_rec.get('outcome') or '').strip()
+    if raw_outcome in _DOKAN_OUTCOME_FALLBACK:
+        return _DOKAN_OUTCOME_FALLBACK[raw_outcome]
+    if _HAS_CJK_RE.search(raw_outcome):
+        return raw_outcome
+    return ''
+
 
 def notify_config_path() -> Path:
     return Path(D) / 'notify.json'
@@ -255,6 +336,11 @@ def _normalize_loaded_config(cfg: dict[str, Any]) -> dict[str, Any]:
     raw_digest_time = str(cfg.get('daily_digest_time') or _DEFAULT_DAILY_DIGEST_TIME).strip()
     digest_time = raw_digest_time if _HHMM_RE.fullmatch(raw_digest_time) else _DEFAULT_DAILY_DIGEST_TIME
 
+    daily_digest_enabled = bool(cfg.get('daily_digest_enabled', False))
+    events = normalize_events(cfg.get('events'))
+    if daily_digest_enabled:
+        events['daily_digest'] = True
+
     return {
         'enabled': bool(cfg.get('enabled', False)),
         'smtp_host': str(cfg.get('smtp_host') or '').strip(),
@@ -266,9 +352,9 @@ def _normalize_loaded_config(cfg: dict[str, Any]) -> dict[str, Any]:
         'body_prefix': body_prefix,
         'recipients': parse_email_list(cfg.get('recipients'), strict=False),
         'cooldown_seconds': cooldown,
-        'daily_digest_enabled': bool(cfg.get('daily_digest_enabled', False)),
+        'daily_digest_enabled': daily_digest_enabled,
         'daily_digest_time': digest_time,
-        'events': normalize_events(cfg.get('events')),
+        'events': events,
         'role_overrides': normalize_role_overrides(cfg.get('role_overrides'), strict=False),
     }
 
@@ -385,6 +471,7 @@ def save_notify_settings(
         role_overrides = normalize_role_overrides(payload.get('role_overrides'), strict=True)
 
         daily_digest_enabled = bool(payload.get('daily_digest_enabled', False))
+        events['daily_digest'] = daily_digest_enabled
         raw_digest_time = payload.get('daily_digest_time')
         daily_digest_time = (
             _DEFAULT_DAILY_DIGEST_TIME
@@ -527,12 +614,13 @@ def build_alert_message(
         sh_now = sh_now.replace(tzinfo=_TZ_SH)
     stamp = sh_now.strftime('%Y-%m-%d %H:%M:%S')
     title = EVENT_TITLES.get(event_kind, event_kind)
+    task_label = task_display_name(task)
 
     subject_parts = [f'[OAS告警] {title}']
     if role_label:
         subject_parts.append(role_label)
-    if task:
-        subject_parts.append(task)
+    if task_label:
+        subject_parts.append(task_label)
 
     lines: list[str] = []
     body_prefix = str(cfg.get('body_prefix') or '').strip()
@@ -540,12 +628,12 @@ def build_alert_message(
         lines.append(body_prefix)
     lines.extend([
         f'告警类型：{title}',
-        f'发生时间：{stamp} (Asia/Shanghai)',
+        f'发生时间：{stamp}（北京时间）',
     ])
     if role_label:
         lines.append(f'涉及角色：{role_label}')
-    if task:
-        lines.append(f'涉及任务：{task}')
+    if task_label:
+        lines.append(f'涉及任务：{task_label}')
     if detail:
         lines.append(f'详细信息：{detail}')
     if next_run:
@@ -716,6 +804,11 @@ def build_daily_digest_message(
     role_count = int(totals.get('role_count') or len(role_rows))
     alert_count = int(totals.get('card_alert_count') or len(alerts))
     dokan_rounds = int(totals.get('dokan_rounds_today') or 0)
+    handoff_today = int(totals.get('dokan_handoff_count_today') or 0)
+    fc_breakdown = (
+        f'{totals.get("dokan_hit_count_today", 0)}命中 / {totals.get("dokan_miss_count_today", 0)}续打'
+        + (f' / {handoff_today}大退托管' if handoff_today else '')
+    )
 
     subject = (
         f'[OAS日报] {target_date} 多号收益总账 · '
@@ -724,8 +817,8 @@ def build_daily_digest_message(
 
     lines = [
         f'标题：{EVENT_TITLES["daily_digest"]}',
-        f'统计日期：{target_date} (Asia/Shanghai)',
-        f'生成时间：{sh_now.strftime("%Y-%m-%d %H:%M:%S")} (Asia/Shanghai)',
+        f'统计日期：{target_date}（北京时间）',
+        f'生成时间：{sh_now.strftime("%Y-%m-%d %H:%M:%S")}（北京时间）',
         '',
         '【今日汇总】',
         (
@@ -734,8 +827,7 @@ def build_daily_digest_message(
         ),
         (
             f'- 道馆战绩：共 {dokan_rounds} 场 | '
-            f'10分钟大退命中率：{hit_rate_str} '
-            f'({totals.get("dokan_hit_count_today", 0)}命中 / {totals.get("dokan_miss_count_today", 0)}续打)'
+            f'10分钟大退命中率：{hit_rate_str} ({fc_breakdown})'
         ),
         (
             f'- 今日道馆总计：赏金 {totals.get("total_bounty_wan_today", 0)} 万'
@@ -747,6 +839,28 @@ def build_daily_digest_message(
         ),
         f'- 结界卡库存预警：{alert_count} 项',
     ]
+
+    task_summary = digest.get('task_summary') if isinstance(digest.get('task_summary'), dict) else {}
+    ts_total = int(task_summary.get('total_runs') or 0)
+    ts_done = int(task_summary.get('done_runs') or 0)
+    ts_warn = int(task_summary.get('warn_runs') or 0)
+    ts_anomalies = task_summary.get('anomalies') if isinstance(task_summary.get('anomalies'), list) else []
+    lines.append('')
+    lines.append('【今日任务完成与异常汇总】')
+    if ts_total > 0 or ts_anomalies:
+        lines.append(f'- 执行统计：共 {ts_total} 次（完成 {ts_done} 次 / 异常或未完成 {ts_warn} 次）')
+        if ts_anomalies:
+            for item in ts_anomalies[:8]:
+                r_lbl = str(item.get('role_name') or item.get('pid') or '').strip()
+                t_lbl = task_display_name(item.get('task'))
+                st_txt = str(item.get('status') or '').strip()
+                lines.append(f'- {r_lbl} · {t_lbl}：{st_txt}')
+            if len(ts_anomalies) > 8:
+                lines.append(f'- 其余 {len(ts_anomalies) - 8} 项异常请查看工作台动态')
+        else:
+            lines.append('- 今日无任务异常')
+    else:
+        lines.append('- 今日暂无任务执行记录')
 
     if alerts:
         lines.append('')
@@ -767,20 +881,49 @@ def build_daily_digest_message(
         u_star = f'{u["star"]}★' if u.get('star') else ''
         u_rate = f'{u["hourly_rate"]}{u_unit}/次' if u.get('hourly_rate') else ''
         u_desc = ' '.join(p for p in (u_star + u_type if u_star and u_type != '未记录' else u_type, u_rate) if p)
+        if u.get('is_today') is False and u_type != '未记录':
+            u_desc += '（非今日）'
 
         act = row.get('activation') or {}
         a_type = act.get('card_type_cn') or ''
         a_unit = '勾' if a_type == '太鼓' else ('体' if a_type == '斗鱼' else '')
         a_star = f'{act["star"]}★' if act.get('star') else ''
         a_rate = f'{act["hourly_rate"]}{a_unit}/h' if act.get('hourly_rate') else ''
-        if a_type and a_type != '未知' and a_rate:
-            stock_desc = f'{a_star}{a_type} {a_rate}'
-        elif act.get('status'):
-            stock_desc = str(act['status'])
-        elif act.get('enabled') is False:
+        rem_sec = act.get('remaining_seconds')
+        rem_hours_txt = (
+            f'剩余 {rem_sec / 3600:.1f} 小时'
+            if isinstance(rem_sec, (int, float)) and not isinstance(rem_sec, bool) and rem_sec > 0
+            else ''
+        )
+        if act.get('enabled') is False:
             stock_desc = '未开启'
         else:
-            stock_desc = '正常'
+            act_parts: list[str] = []
+            if a_type and a_type != '未知' and a_rate:
+                active_seg = f'{a_star}{a_type} {a_rate}'
+                if rem_hours_txt:
+                    active_seg += f'（{rem_hours_txt}）'
+                act_parts.append(active_seg)
+            elif rem_hours_txt:
+                act_parts.append(f'生效中（{rem_hours_txt}）')
+            elif act.get('status'):
+                act_parts.append(str(act['status']))
+
+            ht = act.get('high_star_taiko')
+            hf = act.get('high_star_fish')
+            htot = act.get('high_star_total')
+            scanned = bool(act.get('inventory_scanned')) or (htot is not None)
+            if scanned:
+                if ht is not None and hf is not None:
+                    act_parts.append(f'高星库存 太鼓{ht}张/斗鱼{hf}张')
+                elif htot is not None:
+                    act_parts.append(f'高星库存 {htot}张')
+                else:
+                    act_parts.append('待盘点')
+            else:
+                act_parts.append('待盘点')
+            stock_desc = ' · '.join(act_parts) if act_parts else '待盘点'
+
         if act.get('depleted'):
             stock_desc += ' [已耗尽]'
         elif act.get('low_stock'):
@@ -791,12 +934,16 @@ def build_daily_digest_message(
         if dk_rounds:
             dk_parts = []
             for r in dk_rounds:
-                gname = r.get('guild_name') or f'第{r.get("round", 1)}场'
+                rnum = r.get('round', 1)
+                gname = str(r.get('guild_name') or '').strip()
                 bounty = f'{r["bounty_wan"]}万' if r.get('bounty_wan') is not None else '-'
-                fc = r.get('force_close_status')
-                fc_tag = '大退命中' if fc == 'hit' else ('大退续打' if fc == 'missed' else (r.get('outcome') or ''))
-                dk_parts.append(f'R{r.get("round", 1)} {gname}({bounty}{"," + fc_tag if fc_tag else ""})')
-            dk_desc = ' ; '.join(dk_parts)
+                fc_tag = _dokan_round_status_label(r)
+                detail_seg = f'{bounty}，{fc_tag}' if fc_tag else bounty
+                if gname:
+                    dk_parts.append(f'第{rnum}场 {gname}（{detail_seg}）')
+                else:
+                    dk_parts.append(f'第{rnum}场（{detail_seg}）')
+            dk_desc = '；'.join(dk_parts)
         else:
             dk_desc = '今日暂无记录'
 
@@ -849,7 +996,7 @@ def get_daily_digest_schedule_state(
     now_epoch = float(time.time() if now_ts is None else now_ts)
 
     cfg = load_notify_config(require_enabled=False)
-    if cfg is None or not cfg.get('daily_digest_enabled') or not _event_enabled(cfg, 'daily_digest'):
+    if cfg is None or not cfg.get('daily_digest_enabled'):
         return {'due': False, 'reason': 'disabled', 'date': today_str}
     if not resolve_recipients(cfg, ''):
         return {'due': False, 'reason': 'no_recipients', 'date': today_str}
@@ -917,7 +1064,7 @@ def send_daily_digest(
         return {'ok': False, 'sent': False, 'date': target_date, 'reason': 'unconfigured'}
 
     if not force:
-        if not cfg.get('daily_digest_enabled') or not _event_enabled(cfg, 'daily_digest'):
+        if not cfg.get('daily_digest_enabled'):
             return {'ok': False, 'sent': False, 'date': target_date, 'reason': 'disabled'}
 
     targets = resolve_recipients(cfg, '')

@@ -317,7 +317,7 @@ test("buildDailyYieldView avoids null->0 bug on activation stock and formats per
     totals: { role_count: 2, taiko_roles: 0, fish_roles: 1, card_alert_count: 0, dokan_rounds_today: 0 },
   });
 
-  assert.equal(view.roles[0].stockLabel, "生效中 · 余 17h");
+  assert.equal(view.roles[0].stockLabel, "生效中 · 余 17小时");
   assert.equal(view.roles[0].stockTone, "ok");
   assert.equal(view.roles[0].resources.hasResources, true);
   assert.equal(view.roles[0].resources.metrics[0].formattedValue, "10,251");
@@ -413,10 +413,10 @@ test("buildDailyYieldView shows active card hourly rate, per-session utilize yie
   assert.equal(view.roles[0].utilizeLabel, "6★斗鱼 · 151体/次");
   assert.equal(view.roles[0].stockLabel, "5★太鼓 · 8勾/h");
   assert.equal(view.roles[0].stockTone, "ok");
-  assert.equal(view.roles[0].stockDetail, "5★太鼓 · 8勾/h（余 18h）");
+  assert.equal(view.roles[0].stockDetail, "5★太鼓 · 8勾/h（余 18小时）");
 
   assert.equal(view.roles[1].utilizeLabel, "6★太鼓 · 67勾/次");
-  assert.equal(view.roles[1].stockLabel, "生效中 · 余 2h37m");
+  assert.equal(view.roles[1].stockLabel, "生效中 · 余 2小时37分");
   assert.equal(view.roles[1].stockTone, "ok");
 
   assert.equal(view.roles[2].stockLabel, "未开启");
@@ -424,4 +424,69 @@ test("buildDailyYieldView shows active card hourly rate, per-session utilize yie
 
   assert.equal(view.roles[3].stockLabel, "高星鼓 1 张 (偏低)");
   assert.equal(view.roles[3].stockTone, "warn");
+});
+
+test("dokan-report-model handles handoff status cleanly and formats Chinese remaining time", () => {
+  const handoffBadge = formatForceCloseBadge("handoff");
+  assert.equal(handoffBadge.text, "大退托管");
+  assert.equal(handoffBadge.tone, "ok");
+  assert.ok(handoffBadge.detail.includes("后台"));
+
+  const reportView = buildDokanReportView({
+    dates: ["2027-01-02"],
+    roles: [{ id: PID_A, name: "role_A", zone: "一区" }],
+    by_day: [
+      {
+        date: "2027-01-02",
+        roles: [
+          {
+            pid: PID_A,
+            role_name: "role_A",
+            zone: "一区",
+            rounds: [
+              { round: 1, guild_name: "甲寮", bounty_wan: 310, force_close_status: "hit", timeline: [] },
+              { round: 2, guild_name: "乙寮", bounty_wan: 340, force_close_status: "handoff", timeline: [] },
+            ],
+            day_totals: { round_count: 2, bounty_wan: 650, hit_rate: 100 },
+          },
+        ],
+      },
+    ],
+  });
+
+  assert.equal(reportView.summary.hitCount, 1);
+  assert.equal(reportView.summary.missCount, 0);
+  assert.equal(reportView.summary.handoffCount, 1);
+  assert.equal(reportView.summary.hitRateText, "100%");
+  assert.equal(reportView.days[0].roles[0].rounds[1].fcBadge.text, "大退托管");
+  assert.equal(reportView.days[0].roles[0].rounds[1].fcBadge.tone, "ok");
+
+  const yieldView = buildDailyYieldView({
+    date: "2027-01-02",
+    roles: [
+      {
+        pid: PID_A,
+        role_name: "role_A",
+        utilize: {},
+        activation: { enabled: true, remaining_seconds: 11700, status: "active" },
+        dokan_today: {
+          rounds: [{ round: 2, guild_name: "乙寮", bounty_wan: 340, force_close_status: "handoff" }],
+        },
+      },
+      {
+        pid: PID_B,
+        role_name: "role_B",
+        utilize: {},
+        activation: { enabled: true, remaining_seconds: 30, status: "active" },
+        dokan_today: { rounds: [] },
+      },
+    ],
+    alerts: [],
+    totals: { role_count: 2 },
+  });
+
+  assert.equal(yieldView.roles[0].stockLabel, "生效中 · 余 3小时15分");
+  assert.equal(yieldView.roles[0].roundChips[0].fcText, "大退托管");
+  assert.equal(yieldView.roles[0].roundChips[0].fcTone, "ok");
+  assert.equal(yieldView.roles[1].stockLabel, "生效中 · 余 <1分钟");
 });

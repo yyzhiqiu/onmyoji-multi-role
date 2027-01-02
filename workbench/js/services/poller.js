@@ -47,6 +47,40 @@ export function stopBoardPolling() {
   }
 }
 
+function extractBoardLiveStep(live) {
+  if (!live || !live.pid || !live.step) return null;
+  const raw = live.step;
+  if (typeof raw === "string") {
+    const txt = raw.trim();
+    if (!txt) return null;
+    return {
+      pid: live.pid,
+      task: live.task,
+      start: live.start || 0,
+      time: "",
+      text: txt,
+      tone: "info",
+      battleRound: null,
+      fetchedAt: Date.now(),
+    };
+  }
+  if (typeof raw === "object") {
+    const txt = String(raw.text || "").trim();
+    if (!txt) return null;
+    return {
+      pid: live.pid,
+      task: live.task,
+      start: live.start || 0,
+      time: String(raw.time || ""),
+      text: txt,
+      tone: String(raw.tone || "info"),
+      battleRound: raw.battle_round ?? raw.battleRound ?? null,
+      fetchedAt: Date.now(),
+    };
+  }
+  return null;
+}
+
 async function syncLiveStep(live) {
   if (!live || !live.pid) {
     if (liveStepController) {
@@ -55,6 +89,30 @@ async function syncLiveStep(live) {
     }
     if (data.liveStep !== null) {
       data.liveStep = null;
+      hooks.renderCtrlCard();
+      if (state.tab === "queue") hooks.renderQueue();
+      else dirtyPanes.queue = true;
+      if (state.tab === "roles") hooks.renderRoles();
+      else dirtyPanes.roles = true;
+    }
+    return;
+  }
+
+  const direct = extractBoardLiveStep(live);
+  if (direct) {
+    if (liveStepController) {
+      liveStepController.abort();
+      liveStepController = null;
+    }
+    const changed =
+      !data.liveStep ||
+      data.liveStep.pid !== direct.pid ||
+      data.liveStep.task !== direct.task ||
+      data.liveStep.text !== direct.text ||
+      data.liveStep.time !== direct.time ||
+      data.liveStep.tone !== direct.tone;
+    data.liveStep = direct;
+    if (changed) {
       hooks.renderCtrlCard();
       if (state.tab === "queue") hooks.renderQueue();
       else dirtyPanes.queue = true;
@@ -233,10 +291,26 @@ export async function loadBoard() {
     data.actFiltering = false;
     state.lastSyncAt = Math.floor(Date.now() / 1000);
     if (state.actRole === "all" && !state.actAbn) saveCache();
+    const directStep = d && d.live ? extractBoardLiveStep(d.live) : null;
+    if (directStep) {
+      if (liveStepController) {
+        liveStepController.abort();
+        liveStepController = null;
+      }
+      data.liveStep = directStep;
+    } else if (!d || !d.live) {
+      if (liveStepController) {
+        liveStepController.abort();
+        liveStepController = null;
+      }
+      data.liveStep = null;
+    }
     hooks.renderCtrlCard();
     renderActivePane();
     markInactivePanesDirty(state.tab);
-    syncLiveStep(d && d.live ? d.live : null);
+    if (!directStep && d && d.live) {
+      syncLiveStep(d.live);
+    }
   } catch (err) {
     if (boardController === active) {
       data.actFiltering = false;

@@ -2144,7 +2144,8 @@ class TestDailyMailMatrixDiagnosticsAndTailSlimming(unittest.TestCase):
                     next_run="12-27 13:05",
                 )
                 self.assertIn("结界卡耗尽", msg["Subject"])
-                self.assertIn("KekkaiActivation", msg["Subject"])
+                self.assertIn("结界挂卡", msg["Subject"])
+                self.assertNotIn("KekkaiActivation", msg["Subject"])
 
         ka_src = (REPO_ROOT / "tasks" / "KekkaiActivation" / "script_task.py").read_text(encoding="utf-8")
         self.assertIn("self.card_depleted_alert = True", ka_src)

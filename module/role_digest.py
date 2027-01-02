@@ -219,7 +219,7 @@ def _classify_force_close(fc: Any) -> tuple[str, str]:
     if finished is True:
         return "hit", f"等{wait_min}分大退命中（重进已打完）"
     if mode == "final_round_no_wait":
-        return "hit", "末场大退交后台收尾"
+        return "handoff", "末场大退交后台收尾"
     if finished is False:
         if extra_sec > 0:
             return "missed", f"大退未打完（续打补清 {extra_sec}s）"
@@ -431,11 +431,15 @@ def build_dokan_report(
     total_rounds = len(records)
     hit_count = sum(1 for r in records if r["force_close_status"] == "hit")
     miss_count = sum(1 for r in records if r["force_close_status"] == "missed")
+    handoff_count = sum(1 for r in records if r["force_close_status"] == "handoff")
     fc_samples = hit_count + miss_count
     hit_rate = round(hit_count * 100.0 / fc_samples, 1) if fc_samples > 0 else None
 
     bounties = [r["bounty_wan"] for r in records if r.get("bounty_wan") is not None]
-    avg_bounty = round(sum(bounties) / len(bounties), 1) if bounties else 0.0
+    total_bounty_wan = sum(bounties)
+    avg_bounty = round(total_bounty_wan / len(bounties), 1) if bounties else 0.0
+    def_people = [r["defense_people"] for r in records if r.get("defense_people") is not None]
+    avg_defense_people = round(sum(def_people) / len(def_people), 1) if def_people else 0.0
     total_medals = sum(int(r.get("medals") or 0) for r in records)
     total_gold = sum(int(r.get("gold") or 0) for r in records)
 
@@ -453,6 +457,7 @@ def build_dokan_report(
             r_meta = role_map.get(rpid, {"id": rpid, "name": rpid[:6], "zone": ""})
             r_hit = sum(1 for r in rounds if r["force_close_status"] == "hit")
             r_miss = sum(1 for r in rounds if r["force_close_status"] == "missed")
+            r_handoff = sum(1 for r in rounds if r["force_close_status"] == "handoff")
             r_fc_total = r_hit + r_miss
             r_bounty = sum(int(r.get("bounty_wan") or 0) for r in rounds)
             r_medals = sum(int(r.get("medals") or 0) for r in rounds)
@@ -470,6 +475,7 @@ def build_dokan_report(
                     "gold": r_gold,
                     "hit_count": r_hit,
                     "miss_count": r_miss,
+                    "handoff_count": r_handoff,
                     "hit_rate": round(r_hit * 100.0 / r_fc_total, 1) if r_fc_total > 0 else None,
                 },
                 "round_diff": round_diff,
@@ -484,9 +490,12 @@ def build_dokan_report(
             "total_days": len(by_day),
             "hit_count": hit_count,
             "miss_count": miss_count,
+            "handoff_count": handoff_count,
             "force_close_samples": fc_samples,
             "force_close_hit_rate": hit_rate,
             "avg_bounty_wan": avg_bounty,
+            "total_bounty_wan": total_bounty_wan,
+            "avg_defense_people": avg_defense_people,
             "total_medals": total_medals,
             "total_gold": total_gold,
         },
@@ -511,11 +520,16 @@ def _normalize_card_type(raw_type: str) -> tuple[str, str]:
     return "", ""
 
 
-def _read_kekkai_jsonl(rotation_dir: Path | None = None) -> tuple[dict[str, dict], dict[str, dict]]:
+def _read_kekkai_jsonl(
+    rotation_dir: Path | None = None,
+    *,
+    target_date: str = "",
+) -> tuple[dict[str, dict], dict[str, dict]]:
     """Return ``(latest_inventory_by_pid, latest_utilize_by_pid)`` from ``kekkai_records.jsonl``."""
     path = _rotation_root(rotation_dir) / "kekkai_records.jsonl"
     inv_by_pid: dict[str, dict[str, Any]] = {}
     util_by_pid: dict[str, dict[str, Any]] = {}
+    util_date_match: dict[str, dict[str, Any]] = {}
     if not path.is_file():
         return inv_by_pid, util_by_pid
     try:
@@ -538,24 +552,64 @@ def _read_kekkai_jsonl(rotation_dir: Path | None = None) -> tuple[dict[str, dict
                     inv_by_pid[rpid] = rec
                 elif kind == "utilize":
                     util_by_pid[rpid] = rec
+                    if target_date:
+                        rdate = str(rec.get("date") or "").strip()[:10]
+                        rat = str(rec.get("at") or "").strip()[:10]
+                        if rdate == target_date or rat == target_date:
+                            util_date_match[rpid] = rec
     except OSError:
         pass
+    for rpid, rec in util_date_match.items():
+        util_by_pid[rpid] = rec
     return inv_by_pid, util_by_pid
+
+
+def _classify_history_task_status(task: str, status: str) -> str:
+    try:
+        from module.role_board import _classify_digest_status
+        return _classify_digest_status(task, status)
+    except Exception:
+        text = str(status or "").strip()
+        if not text or text in ("待核对", "允许重试"):
+            return "pending"
+        for marker in (
+            "已跳过", "失败", "已延后", "中断", "进度不可确认",
+            "未完成", "未识别", "异常", "未到", "已过", "未胜利",
+            "暂缓", "未核实", "未能核实", "未开启",
+        ):
+            if marker in text:
+                return "warn"
+        if task == "DemonEncounter" and "未开始首领" in text:
+            return "pending"
+        return "done"
 
 
 def _read_sqlite_digest_context(
     pids: list[str],
     role_rows: list[dict[str, Any]],
     target_date: str,
-) -> tuple[dict[str, dict], dict[str, dict], dict[str, list[dict]], dict[tuple[str, str], str]]:
-    """Safely read ``meta`` (kekkai_*), ``role_notices`` (card_depleted), and ``history``."""
+) -> tuple[
+    dict[str, dict],
+    dict[str, dict],
+    dict[str, list[dict]],
+    dict[tuple[str, str], tuple[str, str]],
+    dict[str, Any],
+]:
+    """Safely read ``meta`` (kekkai_*), ``role_notices`` (card_depleted), ``history``, and today's task summary."""
     meta_inv: dict[str, dict[str, Any]] = {}
     meta_yield: dict[str, dict[str, Any]] = {}
     depleted_notices: dict[str, list[dict[str, Any]]] = {}
-    history_status: dict[tuple[str, str], str] = {}
+    history_status: dict[tuple[str, str], tuple[str, str]] = {}
+    task_summary: dict[str, Any] = {
+        "total_runs": 0,
+        "done_runs": 0,
+        "warn_runs": 0,
+        "pending_runs": 0,
+        "anomalies": [],
+    }
 
     if not pids:
-        return meta_inv, meta_yield, depleted_notices, history_status
+        return meta_inv, meta_yield, depleted_notices, history_status, task_summary
 
     try:
         with database() as db:
@@ -603,13 +657,16 @@ def _read_sqlite_digest_context(
             except Exception:
                 pass
 
-            # 3. history fallback for KekkaiUtilize / KekkaiActivation
+            # 3. history fallback for KekkaiUtilize / KekkaiActivation + daily task completion/anomaly summary
             try:
                 acct_zone_to_pid: dict[tuple[str, str], str] = {}
+                role_name_by_pid: dict[str, str] = {}
                 for r in role_rows:
                     rpid = str(r.get("id") or r.get("pid") or "").strip()
                     acct = str(r.get("account") or r.get("a") or "").strip()
                     zone = str(r.get("zone") or "").strip()
+                    if rpid:
+                        role_name_by_pid[rpid] = str(r.get("manual_name") or r.get("name") or rpid[:6]).strip()
                     if rpid and acct and zone:
                         acct_zone_to_pid[(acct, zone)] = rpid
                 if acct_zone_to_pid:
@@ -622,13 +679,51 @@ def _read_sqlite_digest_context(
                         htask = str(h[0] or "")
                         if not rpid or (rpid, htask) in history_status:
                             continue
-                        history_status[(rpid, htask)] = str(h[3] or "").strip()
+                        history_status[(rpid, htask)] = (
+                            str(h[3] or "").strip(),
+                            str(h[4] or "").strip(),
+                        )
+
+                    if _DATE_RE.fullmatch(target_date):
+                        day_start_sh = datetime.strptime(target_date, "%Y-%m-%d")
+                        day_start_utc = (day_start_sh - timedelta(hours=8)).strftime("%Y-%m-%d %H:%M:%S")
+                        day_end_utc = (day_start_sh + timedelta(days=1) - timedelta(hours=8)).strftime("%Y-%m-%d %H:%M:%S")
+                        today_rows = db.execute(
+                            "SELECT task, a, zone, status, due, stamp FROM history "
+                            "WHERE stamp >= ? AND stamp < ? ORDER BY rowid DESC LIMIT 200",
+                            (day_start_utc, day_end_utc),
+                        ).fetchall()
+                        seen_anomalies: set[tuple[str, str, str]] = set()
+                        for tr in today_rows:
+                            rpid = acct_zone_to_pid.get((str(tr[1] or ""), str(tr[2] or "")))
+                            if not rpid:
+                                continue
+                            htask = str(tr[0] or "").strip()
+                            hstatus = str(tr[3] or "").strip()
+                            st_cls = _classify_history_task_status(htask, hstatus)
+                            if st_cls == "pending":
+                                task_summary["pending_runs"] += 1
+                                continue
+                            task_summary["total_runs"] += 1
+                            if st_cls == "warn":
+                                task_summary["warn_runs"] += 1
+                                key = (rpid, htask, hstatus[:80])
+                                if key not in seen_anomalies and len(task_summary["anomalies"]) < 12:
+                                    seen_anomalies.add(key)
+                                    task_summary["anomalies"].append({
+                                        "pid": rpid,
+                                        "role_name": role_name_by_pid.get(rpid, rpid[:6]),
+                                        "task": htask,
+                                        "status": hstatus[:120],
+                                    })
+                            else:
+                                task_summary["done_runs"] += 1
             except Exception:
                 pass
     except Exception:
         pass
 
-    return meta_inv, meta_yield, depleted_notices, history_status
+    return meta_inv, meta_yield, depleted_notices, history_status, task_summary
 
 
 def _read_kekkai_activation_enabled(
@@ -762,8 +857,8 @@ def build_daily_yield_digest(
             known_pids.add(rpid)
 
     pids = [str(r.get("id") or r.get("pid")) for r in role_rows]
-    inv_jsonl, util_jsonl = _read_kekkai_jsonl(rotation_dir=rotation_dir)
-    meta_inv, meta_yield, depleted_notices, history_status = _read_sqlite_digest_context(
+    inv_jsonl, util_jsonl = _read_kekkai_jsonl(rotation_dir=rotation_dir, target_date=target_date)
+    meta_inv, meta_yield, depleted_notices, history_status, task_summary = _read_sqlite_digest_context(
         pids, role_rows, target_date
     )
     ka_enabled_by_pid = _read_kekkai_activation_enabled(pids, rotation_dir=rotation_dir)
@@ -782,6 +877,7 @@ def build_daily_yield_digest(
     dokan_rounds_today = 0
     dokan_hit_today = 0
     dokan_miss_today = 0
+    dokan_handoff_today = 0
     total_medals_today = 0
     total_gold_today = 0
     total_bounty_wan_today = 0
@@ -798,6 +894,14 @@ def build_daily_yield_digest(
             ctype, ctype_cn = _normalize_card_type(
                 u_src.get("card_type") or u_src.get("card_type_cn") or ""
             )
+            u_at_str = str(u_src.get("at") or "").strip()
+            u_date_str = str(u_src.get("date") or "").strip()
+            u_at_day = u_at_str[:10] if len(u_at_str) >= 10 and _DATE_RE.fullmatch(u_at_str[:10]) else ""
+            u_rec_day = u_date_str[:10] if len(u_date_str) >= 10 and _DATE_RE.fullmatch(u_date_str[:10]) else ""
+            if u_at_day or u_rec_day:
+                u_is_today = (u_at_day == target_date) or (u_rec_day == target_date)
+            else:
+                u_is_today = bool(ctype)
             utilize_info = {
                 "card_type": ctype,
                 "card_type_cn": ctype_cn,
@@ -806,11 +910,18 @@ def build_daily_yield_digest(
                 "duration_hours": _safe_float(u_src.get("duration_hours")),
                 "estimated_total": _safe_int(u_src.get("estimated_total")),
                 "status": str(u_src.get("status") or ""),
-                "at": str(u_src.get("at") or ""),
+                "at": u_at_str,
+                "is_today": u_is_today,
                 "source": "kekkai_yield" if rpid in meta_yield else "kekkai_records",
             }
         else:
-            fb = _parse_utilize_fallback(history_status.get((rpid, "KekkaiUtilize"), ""))
+            hist_u_status, hist_u_due = history_status.get((rpid, "KekkaiUtilize"), ("", ""))
+            fb = _parse_utilize_fallback(hist_u_status)
+            h_due_day = hist_u_due[:10] if len(hist_u_due) >= 10 and _DATE_RE.fullmatch(hist_u_due[:10]) else ""
+            if fb.get("card_type"):
+                u_is_today = (h_due_day == target_date) if h_due_day else True
+            else:
+                u_is_today = False
             utilize_info = {
                 "card_type": fb.get("card_type", ""),
                 "card_type_cn": fb.get("card_type_cn", ""),
@@ -819,14 +930,16 @@ def build_daily_yield_digest(
                 "duration_hours": None,
                 "estimated_total": None,
                 "status": fb.get("status", ""),
-                "at": "",
+                "at": hist_u_due if h_due_day else "",
+                "is_today": u_is_today,
                 "source": fb.get("source", "none"),
             }
 
-        if utilize_info["card_type"] == "taiko":
-            taiko_roles += 1
-        elif utilize_info["card_type"] == "fish":
-            fish_roles += 1
+        if utilize_info["is_today"]:
+            if utilize_info["card_type"] == "taiko":
+                taiko_roles += 1
+            elif utilize_info["card_type"] == "fish":
+                fish_roles += 1
 
         # --- Kekkai Activation & Inventory Alerts ---
         i_src = meta_inv.get(rpid) or inv_jsonl.get(rpid) or {}
@@ -873,10 +986,11 @@ def build_daily_yield_digest(
                 "message": alert_msg,
             })
 
+        hist_ka_status = history_status.get((rpid, "KekkaiActivation"), ("", ""))[0]
         act_status_text, live_rem_sec = _format_live_activation_status(
             i_src,
             active_card,
-            history_status.get((rpid, "KekkaiActivation"), ""),
+            hist_ka_status,
             sh_now,
         )
         activation_info = {
@@ -902,6 +1016,7 @@ def build_daily_yield_digest(
         r_dokan = sorted(dokan_by_pid.get(rpid, []), key=lambda x: (x["round"], x["at"]))
         r_hit = sum(1 for r in r_dokan if r["force_close_status"] == "hit")
         r_miss = sum(1 for r in r_dokan if r["force_close_status"] == "missed")
+        r_handoff = sum(1 for r in r_dokan if r["force_close_status"] == "handoff")
         r_fc = r_hit + r_miss
         r_bounty = sum(int(r.get("bounty_wan") or 0) for r in r_dokan)
         r_medals = sum(int(r.get("medals") or 0) for r in r_dokan)
@@ -910,6 +1025,7 @@ def build_daily_yield_digest(
         dokan_rounds_today += len(r_dokan)
         dokan_hit_today += r_hit
         dokan_miss_today += r_miss
+        dokan_handoff_today += r_handoff
         total_bounty_wan_today += r_bounty
         total_medals_today += r_medals
         total_gold_today += r_gold
@@ -927,6 +1043,7 @@ def build_daily_yield_digest(
                 "round_count": len(r_dokan),
                 "hit_count": r_hit,
                 "miss_count": r_miss,
+                "handoff_count": r_handoff,
                 "hit_rate": round(r_hit * 100.0 / r_fc, 1) if r_fc > 0 else None,
                 "total_bounty_wan": r_bounty,
                 "total_medals": r_medals,
@@ -940,6 +1057,7 @@ def build_daily_yield_digest(
         "generated_at": sh_now.strftime("%Y-%m-%d %H:%M:%S"),
         "roles": role_entries,
         "alerts": alerts,
+        "task_summary": task_summary,
         "totals": {
             "role_count": len(role_entries),
             "taiko_roles": taiko_roles,
@@ -948,6 +1066,7 @@ def build_daily_yield_digest(
             "dokan_rounds_today": dokan_rounds_today,
             "dokan_hit_count_today": dokan_hit_today,
             "dokan_miss_count_today": dokan_miss_today,
+            "dokan_handoff_count_today": dokan_handoff_today,
             "force_close_hit_rate_today": (
                 round(dokan_hit_today * 100.0 / fc_today, 1) if fc_today > 0 else None
             ),

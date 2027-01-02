@@ -8,6 +8,7 @@ const openSet = new Set();
 const openStack = [];
 const openers = new Map();
 const handlers = new Map();
+const closingGuard = new Set();
 
 const FOCUSABLE_SEL =
   'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
@@ -181,18 +182,50 @@ export function closeOverlay(id, opts = {}) {
   }
 }
 
+export function requestCloseOverlay(id) {
+  if (!id) return false;
+  const el = $(id);
+  const isOpen = openSet.has(id) || (el && el.classList.contains("show"));
+  if (!isOpen) return false;
+  if (closingGuard.has(id)) return true;
+  const h = handlers.get(id);
+  if (h && typeof h.beforeClose === "function") {
+    let res;
+    try {
+      res = h.beforeClose();
+    } catch (_) {
+      res = true;
+    }
+    if (res && typeof res.then === "function") {
+      closingGuard.add(id);
+      Promise.resolve(res)
+        .then((allow) => {
+          closingGuard.delete(id);
+          if (allow && (openSet.has(id) || (el && el.classList.contains("show")))) {
+            closeOverlay(id);
+          }
+        })
+        .catch(() => {
+          closingGuard.delete(id);
+        });
+      return true;
+    }
+    if (res === false) return true;
+  }
+  closeOverlay(id);
+  return true;
+}
+
 export function closeTopOverlay() {
   if (openStack.length > 0) {
     const topId = openStack[openStack.length - 1];
-    closeOverlay(topId);
-    return true;
+    return requestCloseOverlay(topId);
   }
   const all = Array.from(registeredIds);
   for (let i = all.length - 1; i >= 0; i--) {
     const el = $(all[i]);
     if (el && el.classList.contains("show")) {
-      closeOverlay(all[i]);
-      return true;
+      return requestCloseOverlay(all[i]);
     }
   }
   return false;
@@ -278,7 +311,8 @@ function initSheetGrabDismiss() {
     const elapsed = Math.max(1, Date.now() - d.startTime);
     const velocity = d.dy / elapsed;
     if (d.dy > 72 || (d.dy > 32 && velocity > 0.35)) {
-      closeOverlay(d.id);
+      d.sheet.style.transform = "";
+      requestCloseOverlay(d.id);
     } else {
       d.sheet.style.transform = "";
     }
@@ -292,9 +326,19 @@ export function initOverlaySystem() {
   const backdrop = $("overlay");
   if (backdrop) {
     backdrop.addEventListener("click", () => {
-      closeAllOverlays();
+      closeTopOverlay();
     });
   }
+  document.addEventListener("click", (e) => {
+    const closeBtn = e.target.closest("[data-sheet-close]");
+    if (!closeBtn) return;
+    const sheet = closeBtn.closest(".sheet");
+    if (sheet && sheet.id) {
+      requestCloseOverlay(sheet.id);
+    } else {
+      closeTopOverlay();
+    }
+  });
   initFocusTrap();
   initSheetGrabDismiss();
 }

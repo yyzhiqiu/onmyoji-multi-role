@@ -29,6 +29,7 @@ import {
   rvTr,
 } from "../state/store.js";
 import { $, $all } from "../ui/dom.js";
+import { confirmDialog } from "../ui/confirm-modal.js";
 import { chevDownSvg, chevUpSvg } from "../ui/icons.js";
 import { toast } from "../ui/toast.js";
 import { renderRvCatalog, renderRvHeader } from "./role-catalog.js";
@@ -57,9 +58,15 @@ export function hasDirtyTaskFields() {
   return false;
 }
 
-export function confirmLeaveDirtyTask() {
+export async function confirmLeaveDirtyTask() {
   if (!hasDirtyTaskFields()) return true;
-  return window.confirm("当前页面有尚未保存的参数修改，离开后将丢失这些修改。确定离开吗？");
+  return confirmDialog({
+    title: "放弃未保存的修改？",
+    message: "当前页面有尚未保存的参数修改，离开后将丢失这些修改。",
+    confirmText: "放弃并离开",
+    cancelText: "继续编辑",
+    tone: "danger",
+  });
 }
 
 function refreshToggleableGroupBadge(group) {
@@ -155,6 +162,22 @@ function rvFieldHtml(group, f) {
   }
 
   const sVal = val == null ? "" : String(val);
+  if (name === "synthesis_preference") {
+    const curStr = sVal === "fish" ? "fish" : "taiko";
+    const opts = ["taiko", "fish"];
+    const optsHtml = opts
+      .map(
+        (o) =>
+          `<option value="${o}"${o === curStr ? " selected" : ""}>${esc(rvEnumLabel(name, o))}</option>`,
+      )
+      .join("");
+    return (
+      `<div class="rv-field" data-rv-group="${esc(group)}" data-rv-arg="${esc(name)}" data-rv-type="string" data-prev="${esc(curStr)}">` +
+      `<div class="rv-field-row">${meta}` +
+      `<div class="rv-ctrl-inline"><select class="rv-select" aria-label="${esc(label)}">${optsHtml}</select></div>` +
+      "</div></div>"
+    );
+  }
   if (group === "welfare_dokan_config" && name === "patrol_weekdays") {
     const selectedDays = parseWeekdaysCsv(sVal);
     const canonical = formatWeekdaysCsv(selectedDays);
@@ -332,7 +355,7 @@ export function renderRvTask(anim) {
           `<button type="button" class="rv-nx-edit num" id="rvSchedNextVal" title="点击编辑下次运行时间">${esc(nxVal || "-")}</button>` +
           `<span class="nx-rel${due.cls === "due" ? " due" : ""}" id="rvSchedNextRel"${relAttr}>${relLabel}</span>` +
           '<span class="sp"></span>' +
-          '<button type="button" class="rv-run-now" id="rvRunNow">立刻运行</button>' +
+          '<button type="button" class="rv-run-now" id="rvRunNow">立即运行</button>' +
           "</div>" +
           '<div class="rv-quick-defer" role="group" aria-label="快捷调整下次运行时间">' +
           '<span class="rv-quick-lbl">快捷延后</span>' +
@@ -529,8 +552,8 @@ export async function openTaskDetail(task, opts = {}) {
   }
 }
 
-export function closeTaskDetail(opts = {}) {
-  if (!opts.force && !confirmLeaveDirtyTask()) return false;
+export async function closeTaskDetail(opts = {}) {
+  if (!opts.force && !(await confirmLeaveDirtyTask())) return false;
   if (!opts.skipPush && rvState.pid) {
     const step = planHistoryStep({
       inPortal: isInPortal(),
@@ -680,9 +703,9 @@ export function commitRvInput(fieldEl, ctrl) {
 }
 
 export function initTaskEditor() {
-  $("rvTaskRefresh").addEventListener("click", () => {
+  $("rvTaskRefresh").addEventListener("click", async () => {
     if (!rvState.pid || !rvState.task) return;
-    if (!confirmLeaveDirtyTask()) return;
+    if (!(await confirmLeaveDirtyTask())) return;
     const b = $("rvTaskRefresh");
     b.classList.add("spinning");
     b.disabled = true;
@@ -700,7 +723,7 @@ export function initTaskEditor() {
 
   const body = $("rvTaskBody");
 
-  body.addEventListener("click", (e) => {
+  body.addEventListener("click", async (e) => {
     const qBtn = e.target.closest("#rvTaskQuietBtn");
     if (qBtn) {
       callbacks.openQuietSheet(rvState.task);
@@ -749,22 +772,56 @@ export function initTaskEditor() {
       const mode = deferBtn.getAttribute("data-rv-defer");
       const lbl = deferBtn.textContent.trim();
       const targetStr = shanghaiDeferTarget(mode);
+      const pid = rvState.pid;
+      const task = rvState.task;
+      const info = rvState.summary && rvState.summary.tasks && rvState.summary.tasks[task];
+      const sched = rvState.taskArgs && rvState.taskArgs.scheduler;
+      const nxF = Array.isArray(sched) ? sched.find((f) => f && f.name === "next_run") : null;
+      const prevNext =
+        (nxF && nxF.value != null ? String(nxF.value) : "") ||
+        (info && info.next_run ? String(info.next_run) : "");
+      const prevEff = info ? info.effective_next_run : null;
+      const prevQLbl = info ? info.quiet_label : "";
       const allDefer = $all("#rvTaskBody [data-rv-defer]");
       allDefer.forEach((b) => {
         b.disabled = true;
       });
-      const task = rvState.task;
       api
-        .saveTaskArg(rvState.pid, task, "scheduler", "next_run", "date_time", targetStr)
+        .saveTaskArg(pid, task, "scheduler", "next_run", "date_time", targetStr)
         .then(() => {
-          const info = rvState.summary && rvState.summary.tasks && rvState.summary.tasks[task];
-          if (info) {
-            info.effective_next_run = null;
-            info.quiet_label = "";
+          const curInfo = rvState.summary && rvState.summary.tasks && rvState.summary.tasks[task];
+          if (curInfo) {
+            curInfo.effective_next_run = null;
+            curInfo.quiet_label = "";
           }
           rvFieldCache(task, "scheduler", "next_run", targetStr);
-          renderRvTask();
-          toast(`已将下次运行设为 ${targetStr.slice(11, 16)}（${lbl}）`);
+          if (rvState.pid === pid && rvState.task === task) renderRvTask();
+          toast(
+            `已将下次运行设为 ${targetStr.slice(11, 16)}（${lbl}）`,
+            prevNext ? "撤销" : undefined,
+            prevNext
+              ? () => {
+                  bumpTaskDirtySeq();
+                  api
+                    .saveTaskArg(pid, task, "scheduler", "next_run", "date_time", prevNext)
+                    .then(() => {
+                      const latestInfo =
+                        rvState.summary && rvState.summary.tasks && rvState.summary.tasks[task];
+                      if (latestInfo) {
+                        latestInfo.next_run = prevNext;
+                        latestInfo.effective_next_run = prevEff;
+                        latestInfo.quiet_label = prevQLbl;
+                      }
+                      rvFieldCache(task, "scheduler", "next_run", prevNext);
+                      if (rvState.pid === pid && rvState.task === task) renderRvTask();
+                      toast("已恢复原计划时间");
+                    })
+                    .catch((err) => {
+                      toast("撤销失败：" + ((err && err.message) || "请重试"));
+                    });
+                }
+              : undefined,
+          );
         })
         .catch((err) => {
           toast("调整失败：" + ((err && err.message) || "请重试"));
@@ -778,12 +835,28 @@ export function initTaskEditor() {
     }
     const runNow = e.target.closest("#rvRunNow");
     if (runNow && rvState.pid && rvState.task) {
-      bumpTaskDirtySeq();
-      runNow.disabled = true;
-      const nowStr = shanghaiNow();
+      const pid = rvState.pid;
       const task = rvState.task;
+      const taskName = rvTr(task, task);
+      const preInfo = rvState.summary && rvState.summary.tasks && rvState.summary.tasks[task];
+      const confirmed = await confirmDialog({
+        title: `立即运行「${taskName}」？`,
+        message:
+          preInfo && !preInfo.enable
+            ? "将把下次运行时间设为现在（注意：该任务当前尚未启用）。"
+            : "确认后将把该任务排入当前就绪队列。",
+        detail: "将把该任务下次运行时间设为现在并排入就绪队列",
+        confirmText: "立即运行",
+        cancelText: "取消",
+        tone: "primary",
+      });
+      if (!confirmed || rvState.pid !== pid || rvState.task !== task) return;
+      bumpTaskDirtySeq();
+      const curBtn = $("rvRunNow");
+      if (curBtn) curBtn.disabled = true;
+      const nowStr = shanghaiNow();
       api
-        .saveTaskArg(rvState.pid, task, "scheduler", "next_run", "date_time", nowStr)
+        .saveTaskArg(pid, task, "scheduler", "next_run", "date_time", nowStr)
         .then(() => {
           const info = rvState.summary && rvState.summary.tasks && rvState.summary.tasks[task];
           if (info) {
@@ -800,7 +873,7 @@ export function initTaskEditor() {
               if (sw) sw.click();
             });
           } else {
-            toast(`已安排「${rvTr(task, task)}」立刻加入就绪队列`);
+            toast(`已安排「${taskName}」立即加入就绪队列`);
           }
         })
         .catch((err) => {
@@ -997,6 +1070,22 @@ export function initTaskEditor() {
       const inp = fEl && fEl.querySelector("input.rv-input");
       if (inp) {
         const mode = dtPreset.getAttribute("data-rv-dt-preset");
+        if (mode === "now") {
+          const taskName = rvTr(rvState.task, rvState.task);
+          const confirmed = await confirmDialog({
+            title: `将「${taskName}」时间设为立即？`,
+            message: "将把该时间设为当前时刻并立即保存。",
+            detail:
+              fEl.getAttribute("data-rv-group") === "scheduler" &&
+              fEl.getAttribute("data-rv-arg") === "next_run"
+                ? "保存后该任务将进入当前就绪队列。"
+                : "",
+            confirmText: "设为现在",
+            cancelText: "取消",
+            tone: "primary",
+          });
+          if (!confirmed) return;
+        }
         const nextVal = mode === "now" ? shanghaiNow() : shanghaiDeferTarget(mode);
         bumpTaskDirtySeq();
         inp.value = nextVal;
@@ -1011,6 +1100,15 @@ export function initTaskEditor() {
       const fEl = dtNow.closest(".rv-field");
       const inp = fEl && fEl.querySelector("input");
       if (inp) {
+        const taskName = rvTr(rvState.task, rvState.task);
+        const confirmed = await confirmDialog({
+          title: `将「${taskName}」时间设为立即？`,
+          message: "将把该时间设为当前时刻并立即保存。",
+          confirmText: "设为现在",
+          cancelText: "取消",
+          tone: "primary",
+        });
+        if (!confirmed) return;
         bumpTaskDirtySeq();
         inp.value = shanghaiNow();
         commitRvInput(fEl, inp);

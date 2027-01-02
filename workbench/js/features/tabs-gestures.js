@@ -412,8 +412,15 @@ function initPullToRefresh() {
       try {
         // Deliberately do NOT reload the embedded scrcpy iframe on pull-to-refresh
         await refreshAll(state.binOpen || state.managing);
-        toast("已同步最新状态 · 刚刚");
-      } catch (_) {
+        if (data.boardErrText) {
+          toast("部分状态同步失败，请稍后重试");
+        } else {
+          toast("已同步最新状态 · 刚刚");
+        }
+      } catch (err) {
+        if (!err || !err.isAuthExpired) {
+          toast("同步失败：" + ((err && err.message) || "请稍后重试"));
+        }
       } finally {
         clearTimeout(safety);
         refreshing = false;

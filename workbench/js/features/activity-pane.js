@@ -109,7 +109,7 @@ export function renderActivity() {
     if (logs.length > state.actShown) {
       more = `<button type="button" class="more-btn actMore">加载更多（其余 ${logs.length - state.actShown} 条）</button>`;
     } else if (logs.length > 8) {
-      more = `<div class="more-btn">已显示全部 ${logs.length} 条</div>`;
+      more = `<p class="more-btn">已显示全部 ${logs.length} 条</p>`;
     }
     aHtml = rows + more;
   }

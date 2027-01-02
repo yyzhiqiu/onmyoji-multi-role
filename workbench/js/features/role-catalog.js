@@ -8,6 +8,7 @@ import {
   roleMetaText,
   shanghaiNow,
 } from "../core/format.js";
+import { extractLiveProgressSummary, parseRecentLogPayload } from "../core/log-parser.js";
 import {
   quietFormatOne,
   quietTaskOwnText,
@@ -28,8 +29,10 @@ import {
   rvServerNowSec,
   rvState,
   rvTr,
+  state,
 } from "../state/store.js";
 import { $, $all, showErr } from "../ui/dom.js";
+import { confirmDialog } from "../ui/confirm-modal.js";
 import { chevDownSvg, chevRightSvg, chevUpSvg } from "../ui/icons.js";
 import { toast } from "../ui/toast.js";
 import { syncPaneHeight, syncTabInk } from "./tabs-gestures.js";
@@ -38,6 +41,130 @@ let searchDebounceTimer = null;
 let heroAlertHandler = null;
 let heroQuietHandler = null;
 let heroReauthHandler = null;
+let rvPollTimer = null;
+let rvPollController = null;
+let rvLastSummarySig = "";
+
+export function stopRvPolling() {
+  clearTimeout(rvPollTimer);
+  rvPollTimer = null;
+  if (rvPollController) {
+    rvPollController.abort();
+    rvPollController = null;
+  }
+}
+
+function scheduleRvPolling(delayMs = 8000) {
+  clearTimeout(rvPollTimer);
+  rvPollTimer = null;
+  const rvEl = $("roleview");
+  if (document.hidden || state.authExpired || !rvState.pid || (rvEl && rvEl.hidden)) {
+    return;
+  }
+  rvPollTimer = setTimeout(pollRoleViewLive, delayMs);
+}
+
+async function pollRoleViewLive() {
+  clearTimeout(rvPollTimer);
+  rvPollTimer = null;
+  const rvEl = $("roleview");
+  if (document.hidden || state.authExpired || !rvState.pid || (rvEl && rvEl.hidden)) {
+    return;
+  }
+  if (rvState.loadingCatalog) {
+    scheduleRvPolling(8000);
+    return;
+  }
+  const pid = rvState.pid;
+  const seq = rvState.openSeq;
+  if (rvPollController) rvPollController.abort();
+  const ac = new AbortController();
+  rvPollController = ac;
+  const deadline = setTimeout(() => ac.abort(), 8000);
+
+  try {
+    const [info, summary] = await Promise.all([
+      api.fetchJSON(`/rp/${encodeURIComponent(pid)}/info`, false, undefined, ac.signal),
+      api.fetchJSON(`/rp/${encodeURIComponent(pid)}/tasks_summary`, false, undefined, ac.signal),
+    ]);
+    if (rvPollController !== ac || ac.signal.aborted || rvState.pid !== pid || rvState.openSeq !== seq) {
+      return;
+    }
+    rvState.role = info;
+    rvState.summary = summary;
+    rvState.summaryPid = pid;
+    rvState.summaryFetchedAt = Date.now();
+
+    if (Array.isArray(data.lastRoles)) {
+      const idx = data.lastRoles.findIndex((item) => item && item.id === pid);
+      if (idx >= 0) {
+        data.lastRoles[idx] = { ...data.lastRoles[idx], ...info };
+      }
+    }
+
+    if (info && info.running) {
+      try {
+        const txt = await api.fetchText(
+          `/rp/${encodeURIComponent(pid)}/oas1/recent-log`,
+          ac.signal,
+        );
+        if (rvPollController === ac && !ac.signal.aborted && rvState.pid === pid) {
+          const parsed = parseRecentLogPayload(txt, rvTr);
+          const liveBoard =
+            data.lastBoard && data.lastBoard.live && data.lastBoard.live.pid === pid
+              ? data.lastBoard.live
+              : null;
+          const sinceSec =
+            liveBoard && (liveBoard.task === info.running || liveBoard.task_name === info.running)
+              ? liveBoard.start || 0
+              : 0;
+          const stepSummary = extractLiveProgressSummary(parsed.raw || txt, { sinceSec });
+          if (stepSummary && stepSummary.text) {
+            data.liveStep = {
+              pid,
+              task: info.running,
+              start: sinceSec,
+              time: stepSummary.time,
+              text: stepSummary.text,
+              tone: stepSummary.tone,
+              battleRound: stepSummary.battleRound,
+              fetchedAt: Date.now(),
+            };
+          }
+        }
+      } catch (_) {
+        // Non-critical live step refresh
+      }
+    } else if (data.liveStep && data.liveStep.pid === pid) {
+      data.liveStep = null;
+    }
+
+    if (rvState.pid !== pid || rvState.openSeq !== seq) return;
+    renderRvHeader();
+    renderRvHero();
+    if (!rvState.task) {
+      const sig = JSON.stringify((summary && summary.tasks) || {});
+      if (sig !== rvLastSummarySig) {
+        rvLastSummarySig = sig;
+        renderRvCatalog();
+      }
+    }
+  } catch (err) {
+    if (err && err.isAuthExpired) {
+      stopRvPolling();
+      return;
+    }
+  } finally {
+    clearTimeout(deadline);
+    if (rvPollController === ac) {
+      rvPollController = null;
+      const curRvEl = $("roleview");
+      if (!document.hidden && !state.authExpired && rvState.pid === pid && curRvEl && !curRvEl.hidden) {
+        scheduleRvPolling(8000);
+      }
+    }
+  }
+}
 
 const callbacks = {
   openTaskDetail: async () => {},
@@ -132,16 +259,28 @@ export function renderRvRoleMenu() {
 
 export function renderRvHeader() {
   const r = rvState.role;
+  const roles = rvRoleMenuRoles();
+  const multiRole = roles.length >= 2;
+  const roleBtn = $("rvRoleMenuBtn");
   renderRvRoleMenu();
   if (rvState.task) {
+    if (roleBtn) {
+      roleBtn.classList.add("is-task");
+      roleBtn.title = multiRole ? "点击切换角色（保留当前任务）" : "";
+    }
     $("rvBackText").textContent = "任务列表";
     $("rvTitle").textContent = rvTr(rvState.task, rvState.task);
     const subEl = $("rvSub");
-    subEl.textContent = r ? `${r.zone} · ${r.name}` : rvTr(rvState.task, rvState.task);
+    const roleLabel = r ? `${r.zone} · ${r.name}` : rvTr(rvState.task, rvState.task);
+    subEl.textContent = r && multiRole ? `${roleLabel} · 切号` : roleLabel;
     $("rvRoleSwWrap").hidden = true;
     $("rvTaskRefresh").hidden = false;
     if (r) document.title = `${rvTr(rvState.task, rvState.task)} · ${r.name}`;
   } else {
+    if (roleBtn) {
+      roleBtn.classList.remove("is-task");
+      roleBtn.title = multiRole ? "点击切换其他角色" : "";
+    }
     $("rvBackText").textContent = "返回";
     $("rvTitle").textContent = r ? r.name : "角色配置";
     $("rvSub").textContent = roleMetaText(r);
@@ -161,10 +300,13 @@ export function renderRvHero() {
   const pid = rvState.pid;
   const hero = $("rvHero");
   const al = $("rvAlert");
-  const isLive = !!(
-    (data.lastBoard && data.lastBoard.live && data.lastBoard.live.pid === pid) ||
-    (r && r.running)
-  );
+  const hasFreshRole = Boolean(r && r.id === pid);
+  const boardLive =
+    data.lastBoard && data.lastBoard.live && data.lastBoard.live.pid === pid
+      ? data.lastBoard.live
+      : null;
+  // Prefer fresh rvState.role.running — when r is loaded and not running, NEVER display stale data.lastBoard.live!
+  const isLive = hasFreshRole ? Boolean(r.running) : Boolean(boardLive);
   hero.classList.toggle("is-live", isLive);
 
   const ncnt = r ? r.notice_count || (r.notices ? r.notices.length : 0) : 0;
@@ -205,7 +347,7 @@ export function renderRvHero() {
     al.classList.remove("warn");
     $("rvAlertText").textContent = "账号登录授权已过期，请扫码重新授权";
     $("rvAlertGo").innerHTML = "重新授权" + chevRightSvg(13);
-    heroAlertHandler = () => callbacks.openReauthSheet(r, true);
+    heroAlertHandler = () => callbacks.openReauthSheet(r, false);
   } else if (r && (r.problem || ncnt > 0)) {
     al.hidden = false;
     al.classList.toggle("warn", !r.problem);
@@ -223,20 +365,29 @@ export function renderRvHero() {
   const stTxt = $("rvHeroStText");
   const zoneEl = $("rvHeroZone");
   const liveObj =
-    data.lastBoard && data.lastBoard.live && data.lastBoard.live.pid === pid
-      ? data.lastBoard.live
+    isLive &&
+    boardLive &&
+    (!hasFreshRole ||
+      boardLive.task === r.running ||
+      boardLive.task_name === r.running)
+      ? boardLive
       : null;
-  const liveTask = liveObj
-    ? liveObj.task_name
-    : r && r.running
-      ? r.running
-      : "";
+  const liveTask = !isLive
+    ? ""
+    : liveObj
+      ? liveObj.task_name
+      : r && r.running
+        ? rvTr(r.running, r.running)
+        : "";
   const liveStep =
-    liveObj &&
+    isLive &&
     data.liveStep &&
-    data.liveStep.pid === liveObj.pid &&
-    data.liveStep.task === liveObj.task &&
-    data.liveStep.text
+    data.liveStep.pid === pid &&
+    data.liveStep.text &&
+    (!hasFreshRole ||
+      !data.liveStep.task ||
+      data.liveStep.task === r.running ||
+      (liveObj && data.liveStep.task === liveObj.task))
       ? data.liveStep
       : null;
   if (zoneEl) {
@@ -533,6 +684,7 @@ export async function openRoleView(pid, opts = {}) {
   const seq = ++rvState.openSeq;
   closeRvRoleMenu();
   stopBoardPolling();
+  stopRvPolling();
   $("picker").hidden = true;
   $("roleview").hidden = false;
   showErr("");
@@ -586,12 +738,13 @@ export async function openRoleView(pid, opts = {}) {
       api.fetchJSON(`/rp/${encodeURIComponent(pid)}/tasks_summary`),
       loadI18n(pid),
     ]);
-    if (seq !== rvState.openSeq || rvState.pid !== pid) return;
+    if (seq !== rvState.openSeq || rvState.pid !== pid) return false;
     rvState.role = info;
     rvState.summary = summary;
     rvState.summaryPid = pid;
     rvState.summaryFetchedAt = Date.now();
     rvState.loadingCatalog = false;
+    rvLastSummarySig = JSON.stringify((summary && summary.tasks) || {});
     $("rvSearch").value = rvState.search;
     if (rvState.task) {
       await callbacks.openTaskDetail(rvState.task, {
@@ -604,8 +757,10 @@ export async function openRoleView(pid, opts = {}) {
         requestAnimationFrame(() => window.scrollTo(0, savedScrollY));
       }
     }
+    scheduleRvPolling(8000);
+    return true;
   } catch (e) {
-    if (seq !== rvState.openSeq) return;
+    if (seq !== rvState.openSeq) return false;
     rvState.loadingCatalog = false;
     rvState.loadingTask = false;
     if (!e || !e.isAuthExpired) {
@@ -614,11 +769,14 @@ export async function openRoleView(pid, opts = {}) {
     if (!rvState.summary) {
       $("rvList").innerHTML = `<div class="card rv-empty">${esc((e && e.message) || "加载失败，请点击刷新重试")}</div>`;
     }
+    scheduleRvPolling(8000);
+    return false;
   }
 }
 
 export async function closeRoleView(opts = {}) {
-  if (!opts.force && rvState.task && !callbacks.confirmLeaveDirtyTask()) return false;
+  if (!opts.force && rvState.task && !(await callbacks.confirmLeaveDirtyTask())) return false;
+  stopRvPolling();
   if (!opts.skipPush) {
     const step = planHistoryStep({
       inPortal: isInPortal(),
@@ -756,14 +914,23 @@ export function initRoleCatalog() {
     }
   });
 
-  roleMenu.addEventListener("click", (e) => {
+  roleMenu.addEventListener("click", async (e) => {
     const item = e.target.closest("[data-rv-switch-role]");
     if (!item) return;
     const newPid = item.getAttribute("data-rv-switch-role");
     closeRvRoleMenu();
     if (newPid && newPid !== rvState.pid) {
-      if (rvState.task && !callbacks.confirmLeaveDirtyTask()) return;
+      if (rvState.task && !(await callbacks.confirmLeaveDirtyTask())) return;
       openRoleView(newPid, { push: true, task: rvState.task });
+    }
+  });
+
+  document.addEventListener("visibilitychange", () => {
+    const rvEl = $("roleview");
+    if (document.hidden) {
+      stopRvPolling();
+    } else if (!state.authExpired && rvState.pid && rvEl && !rvEl.hidden) {
+      pollRoleViewLive();
     }
   });
 
@@ -785,12 +952,15 @@ export function initRoleCatalog() {
     const b = $("rvRefreshBtn");
     b.classList.add("spinning");
     b.disabled = true;
-    // Bug #13 fix: preserve scroll position on manual refresh!
-    openRoleView(rvState.pid, { push: false, preserveScroll: true }).finally(() => {
-      b.classList.remove("spinning");
-      b.disabled = false;
-      toast("已同步任务状态");
-    });
+    // Bug #13 fix: preserve scroll position on manual refresh, only toast on actual success
+    openRoleView(rvState.pid, { push: false, preserveScroll: true })
+      .then((ok) => {
+        if (ok) toast("已同步任务状态");
+      })
+      .finally(() => {
+        b.classList.remove("spinning");
+        b.disabled = false;
+      });
   });
 
   // Bug #13 fix: debounce #rvSearch by 120ms
@@ -864,7 +1034,7 @@ export function initRoleCatalog() {
     }
   });
 
-  $("rvList").addEventListener("click", (e) => {
+  $("rvList").addEventListener("click", async (e) => {
     const moreBtn = e.target.closest("#rvMoreCatsTog");
     if (moreBtn) {
       rvState.moreCatsOpen = !rvState.moreCatsOpen;
@@ -887,6 +1057,16 @@ export function initRoleCatalog() {
       e.stopPropagation();
       if (nowBtn.disabled || !rvState.pid) return;
       const nowTask = nowBtn.getAttribute("data-rv-run-now");
+      const taskName = rvTr(nowTask, nowTask);
+      const ok = await confirmDialog({
+        title: `立即运行「${taskName}」？`,
+        message: "确认后将把该任务排入当前就绪队列。",
+        detail: "将把该任务下次运行时间设为现在并排入就绪队列",
+        confirmText: "立即运行",
+        cancelText: "取消",
+        tone: "primary",
+      });
+      if (!ok || !rvState.pid) return;
       const nowInfo =
         rvState.summary && rvState.summary.tasks && rvState.summary.tasks[nowTask];
       if (!nowInfo) return;
@@ -904,7 +1084,7 @@ export function initRoleCatalog() {
         .saveTaskArg(rvState.pid, nowTask, "scheduler", "next_run", "date_time", nowStr)
         .then(() => {
           renderRvCatalog();
-          toast(`已将「${rvTr(nowTask, nowTask)}」排入当前就绪队列`);
+          toast(`已将「${taskName}」排入当前就绪队列`);
         })
         .catch((err) => {
           nowInfo.next_run = prevNext;

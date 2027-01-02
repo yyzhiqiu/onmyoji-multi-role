@@ -97,11 +97,11 @@ def manage_role(pid: str, edit: RoleEdit):
 
 
 @router.get('/role-catalog/board')
-def global_board(pid: str = '', errors: bool = False):
+def global_board(pid: str = '', errors: bool = False, lite: bool = False):
     from module.role_board import overview
     if pid and not profiles.PATTERN.fullmatch(pid):
         raise HTTPException(400, '无效角色')
-    return overview(pid, errors)
+    return overview(pid, errors, lite=lite)
 
 
 @router.post('/role-catalog/scan')
@@ -709,8 +709,8 @@ async def recent(pid: str):
     header = await asyncio.to_thread(_recent_header, pid)
     native_log = await native.recent_log(pid)
     body_text = native_log.body.decode('utf-8', errors='replace')
-    rendered = await asyncio.to_thread(readable, header + body_text)
-    return PlainTextResponse(rendered, headers={'Cache-Control': 'private, no-store'})
+    rendered_body = await asyncio.to_thread(readable, body_text)
+    return PlainTextResponse(header + rendered_body, headers={'Cache-Control': 'private, no-store'})
 
 
 def schedule(pid, row):

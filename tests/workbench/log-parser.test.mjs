@@ -8,6 +8,7 @@ import {
   formatDisplayLogLine,
   humanizeLogMessage,
   parseRecentLogPayload,
+  resolveTaskCode,
 } from "../../workbench/js/core/log-parser.js";
 
 describe("core/log-parser", () => {
@@ -170,5 +171,53 @@ describe("core/log-parser", () => {
     assert.equal(win.text, "第 18 场 · 战斗胜利");
     assert.equal(win.tone, "ok");
     assert.equal(win.battleRound, 18);
+  });
+
+  it("parses Chinese task names in history header and maps them back to canonical task codes", () => {
+    const payload = [
+      "春之樱 · 晴明",
+      "2027-01-02 22:57:50  寮突破  待核对：识别失败",
+      "2027-01-02 22:10:05  结界蹭卡  完成",
+      "2027-01-02 21:00:00  真·八岐大蛇  已跳过",
+      "2027-01-02 20:30:00  道馆突破  完成",
+      "",
+      "2027-01-02 22:58:00.000 | 信息 | False battle",
+    ].join("\n");
+
+    const res = parseRecentLogPayload(payload);
+    assert.equal(res.items.length, 4);
+    assert.equal(res.items[0].task, "RyouToppa");
+    assert.equal(res.items[0].taskZh, "寮突破");
+    assert.equal(res.items[0].tone, "err");
+    assert.equal(res.items[1].task, "KekkaiUtilize");
+    assert.equal(res.items[1].taskZh, "结界蹭卡");
+    assert.equal(res.items[2].task, "TrueOrochi");
+    assert.equal(res.items[2].taskZh, "真·八岐大蛇");
+    assert.equal(res.items[2].tone, "warn");
+    assert.equal(res.items[3].task, "Dokan");
+    assert.equal(res.items[3].taskZh, "道馆突破");
+
+    assert.equal(resolveTaskCode("结界蹭卡"), "KekkaiUtilize");
+    assert.equal(resolveTaskCode("道馆"), "Dokan");
+    assert.equal(resolveTaskCode("KekkaiUtilize"), "KekkaiUtilize");
+  });
+
+  it("translates False battle into Chinese across humanizer, readable entries, and live progress", () => {
+    assert.equal(humanizeLogMessage("False battle"), "战斗失败");
+    const raw = [
+      "2027-01-02 22:57:58.200 | 信息 | Current count: 7",
+      "2027-01-02 22:58:15.000 | 信息 | False battle",
+    ].join("\n");
+    const entries = buildReadableLogEntries(raw);
+    assert.equal(entries[1].message, "战斗失败");
+    assert.equal(entries[1].tone, "warn");
+
+    const live = extractLiveProgressSummary(raw);
+    assert.deepEqual(live, {
+      time: "22:58:15",
+      text: "第 7 场 · 战斗失败",
+      tone: "warn",
+      battleRound: 7,
+    });
   });
 });

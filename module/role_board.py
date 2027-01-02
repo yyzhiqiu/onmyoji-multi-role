@@ -13,11 +13,14 @@ from module.role_store import database
 LIMIT = 2000
 _CONFIG_CACHE_MAX = 256
 _HEALTH_CACHE_MAX = 16
+_LIVE_TAIL_BYTES = 6144
+_LOG_DIR = Path("log")
 _ROLE_CONFIG_SNAPSHOT_CACHE: dict[str, tuple[tuple[int, int], dict]] = {}
 _NEXT_RUN_CACHE: dict[str, tuple[tuple[int, int], list[tuple[str, str]]]] = {}
 _TASK_FLAGS_CACHE: dict[str, tuple[tuple[int, int], dict[str, bool]]] = {}
 _MATRIX_ROLE_CACHE: dict[str, tuple[tuple[int, int], dict[str, dict]]] = {}
 _HEALTH_7D_CACHE: dict[str, tuple[int, dict]] = {}
+_LIVE_STEP_CACHE: dict[str, tuple[tuple[str, int, int, int], dict | None]] = {}
 
 
 def _stat_stamp(path: Path) -> tuple[int, int]:
@@ -73,7 +76,51 @@ _DIGEST_WARN_MARKERS = (
     "未完成",
     "未识别",
     "异常",
+    "未到",
+    "已过",
+    "未胜利",
+    "暂缓",
+    "未核实",
+    "未能核实",
+    "未开启",
 )
+
+_PAGE_NAMES_ZH = {
+    "page_main": "庭院",
+    "page_delegation": "式神委派",
+    "page_guild": "阴阳寮",
+    "page_kekkai_toppa": "寮突破",
+    "page_dokan": "道馆",
+    "page_area_boss": "地域鬼王",
+    "page_hunt": "狩猎战",
+    "page_demon_encounter": "逢魔之时",
+    "page_realm_raid": "结界突破",
+    "page_secret": "秘闻副本",
+    "page_secret_zones": "秘闻副本",
+    "page_kekkai": "结界",
+    "page_own_realm": "我的结界",
+    "page_own_growth": "式神育成",
+    "page_mall": "商店",
+    "page_shikigami_records": "式神录",
+    "page_exploration": "探索",
+    "page_town": "町中",
+    "page_summon": "召唤屋",
+    "page_friends": "好友",
+    "page_daily": "花合战",
+}
+
+_ADB_ERR_RE = re.compile(
+    r"\b(?:adb|adberror|adbtimeout|devicenotfound|connection refused|broken pipe|connection reset|device offline|no devices)\b",
+    re.IGNORECASE,
+)
+_TIMEOUT_ERR_RE = re.compile(r"\b(?:timeouterror|timed?\s*out|timeout)\b", re.IGNORECASE)
+
+
+def _row_val(row, key, default=None):
+    try:
+        return row[key]
+    except (KeyError, IndexError, TypeError):
+        return default
 
 
 def reason(raw):
@@ -99,14 +146,35 @@ def reason(raw):
         if "GB_REWARD" in buttons:
             return "战斗结算反复点击领奖未退出，已触发连点保护"
         return "两个按钮交替反复点击仍未完成，已触发连点保护，详见角色日志"
-    if "Cannot goto page[page_main]" in raw:
-        return "无法从当前游戏画面返回庭院"
-    if "Cannot goto page[page_delegation]" in raw:
-        return "无法进入式神委派列表"
-    if "Cannot goto page[page_guild]" in raw:
-        return "未能进入阴阳寮页面"
-    if "RequestHumanTakeover" in raw and not re.search(r"[\u4e00-\u9fff]", raw):
-        return "游戏页面未能恢复，需要人工核对"
+    goto_m = re.search(r"Cannot goto page\[([A-Za-z0-9_]+)\]", raw)
+    if goto_m:
+        slug = goto_m.group(1).lower()
+        if slug == "page_main":
+            return "无法从当前游戏画面返回庭院"
+        if slug == "page_delegation":
+            return "无法进入式神委派列表"
+        if slug == "page_guild":
+            return "未能进入阴阳寮页面"
+        label = _PAGE_NAMES_ZH.get(slug)
+        if label:
+            return f"无法进入{label}页面"
+        return "无法跳转到目标游戏页面，详见角色日志"
+    has_cjk = bool(re.search(r"[\u4e00-\u9fff]", raw))
+    if not has_cjk:
+        if "RequestHumanTakeover" in raw:
+            return "游戏页面未能恢复，需要人工核对"
+        if "GameStuckError" in raw or "Wait too long" in raw:
+            return "游戏画面长时间无响应（等待超时）"
+        if "GamePageUnknownError" in raw or "Unknown ui page" in raw:
+            return "无法识别当前游戏画面（未知页面）"
+        if "GameNotRunningError" in raw:
+            return "游戏进程未运行或已闪退"
+        if "EmulatorNotRunningError" in raw:
+            return "模拟器未运行或连接已中断"
+        if _ADB_ERR_RE.search(raw):
+            return "模拟器 ADB 连接异常或超时，请检查模拟器状态"
+        if _TIMEOUT_ERR_RE.search(raw):
+            return "操作等待超时，游戏画面未按预期响应"
     raw = re.sub(r"^[A-Za-z_.]+(?:Error|Exception|Takeover):\s*", "", raw)
     if not re.search(r"[\u4e00-\u9fff]", raw):
         return "步骤未完成，详见角色日志"
@@ -132,9 +200,28 @@ def initialize():
 
 
 def add(db, pid, task, phase, level, detail, at=None):
+    ts = int(time.time()) if at is None else int(at)
+    if phase in ("收尾", "结束"):
+        prev = db.execute(
+            "SELECT id, at, task, phase, detail FROM schedule_events WHERE pid=? ORDER BY id DESC LIMIT 1",
+            (pid,),
+        ).fetchone()
+        if (
+            prev is not None
+            and prev[2] == task
+            and prev[4] == detail
+            and prev[3] in ("收尾", "结束", "等待复查")
+            and abs(ts - int(prev[1])) <= 600
+        ):
+            if phase == "结束" and prev[3] != "结束":
+                db.execute(
+                    "UPDATE schedule_events SET at=?, phase='结束', level=? WHERE id=?",
+                    (ts, level, prev[0]),
+                )
+            return
     db.execute(
         "INSERT INTO schedule_events(at,pid,task,phase,level,detail) VALUES(?,?,?,?,?,?)",
-        (int(time.time()) if at is None else at, pid, task, phase, level, detail),
+        (ts, pid, task, phase, level, detail),
     )
     db.execute("DELETE FROM schedule_events WHERE id <= (SELECT MAX(id)-? FROM schedule_events)", (LIMIT,))
 
@@ -550,14 +637,30 @@ def compute_health_7d(db, rows, *, now_ts: int | None = None, diagnostics=None, 
     """聚合近 7 天运行体检指标（成功率、切号均耗时、任务耗时分布、异常热点与诊断图体积）。"""
     cur_ts = int(time.time() if now_ts is None else now_ts)
     bucket = cur_ts // 60
-    cache_key = f"{_health_db_cache_id(db)}:{len(rows)}"
+    visible_pids = {_row_val(r, 'id') for r in (rows or []) if _row_val(r, 'id')}
+    active_acct_zones = {
+        (str(_row_val(r, 'account') or ''), str(_row_val(r, 'zone') or ''))
+        for r in (rows or [])
+        if _row_val(r, 'account') and _row_val(r, 'zone')
+    }
+    if visible_pids and not active_acct_zones:
+        try:
+            marks = ','.join('?' for _ in visible_pids)
+            for wr in db.execute(
+                f"SELECT account, zone FROM workspace WHERE id IN ({marks})",
+                tuple(visible_pids),
+            ).fetchall():
+                if wr[0] and wr[1]:
+                    active_acct_zones.add((str(wr[0]), str(wr[1])))
+        except Exception:
+            pass
+    cache_key = f"{_health_db_cache_id(db)}:{','.join(sorted(visible_pids))}"
     if now_ts is None:
         cached = _HEALTH_7D_CACHE.get(cache_key)
         if cached is not None and cached[0] == bucket:
             return cached[1]
 
     tr = dictionary if isinstance(dictionary, dict) else translations()
-    visible_pids = {r['id'] for r in rows}
     cutoff_epoch = cur_ts - 7 * 86400
     cutoff_utc = datetime.fromtimestamp(cutoff_epoch, timezone.utc).strftime('%Y-%m-%d %H:%M:%S')
 
@@ -567,58 +670,62 @@ def compute_health_7d(db, rows, *, now_ts: int | None = None, diagnostics=None, 
     task_counts: dict[str, dict] = {}
     hotspot_counts: dict[tuple[str, str], int] = {}
 
-    try:
-        hist_rows = db.execute(
-            "SELECT task, status FROM history WHERE stamp >= ?",
-            (cutoff_utc,),
-        ).fetchall()
-        for h_task, h_status in hist_rows:
-            st = _classify_digest_status(h_task, h_status)
-            if st == 'pending':
-                continue
-            total_runs += 1
-            entry = task_counts.setdefault(h_task, {'runs': 0, 'ok': 0, 'warn': 0, 'durs': []})
-            entry['runs'] += 1
-            if st == 'warn':
-                warn_runs += 1
-                entry['warn'] += 1
-                short_reason = str(h_status or '').strip()[:80]
-                if short_reason:
-                    hotspot_counts[(h_task, short_reason)] = hotspot_counts.get((h_task, short_reason), 0) + 1
-            else:
-                ok_runs += 1
-                entry['ok'] += 1
-    except Exception:
-        pass
+    if visible_pids:
+        try:
+            hist_rows = db.execute(
+                "SELECT task, status, a, zone FROM history WHERE stamp >= ?",
+                (cutoff_utc,),
+            ).fetchall()
+            for h_task, h_status, h_acct, h_zone in hist_rows:
+                if active_acct_zones and (str(h_acct or ''), str(h_zone or '')) not in active_acct_zones:
+                    continue
+                st = _classify_digest_status(h_task, h_status)
+                if st == 'pending':
+                    continue
+                total_runs += 1
+                entry = task_counts.setdefault(h_task, {'runs': 0, 'ok': 0, 'warn': 0, 'durs': []})
+                entry['runs'] += 1
+                if st == 'warn':
+                    warn_runs += 1
+                    entry['warn'] += 1
+                    short_reason = str(h_status or '').strip()[:80]
+                    if short_reason:
+                        hotspot_counts[(h_task, short_reason)] = hotspot_counts.get((h_task, short_reason), 0) + 1
+                else:
+                    ok_runs += 1
+                    entry['ok'] += 1
+        except Exception:
+            pass
 
     switch_durs: list[int] = []
-    try:
-        ev_rows = db.execute(
-            """SELECT at, pid, task, phase FROM schedule_events
-            WHERE at >= ? AND phase IN ('准备', '执行任务', '结束')
-            ORDER BY id ASC""",
-            (cutoff_epoch,),
-        ).fetchall()
-        starts: dict[tuple[str, str], int] = {}
-        for ev_at, ev_pid, ev_task, ev_phase in ev_rows:
-            if visible_pids and ev_pid not in visible_pids:
-                continue
-            if ev_task == '空闲退出':
-                continue
-            key = (ev_pid, ev_task)
-            if ev_phase == '准备':
-                starts[key] = int(ev_at)
-            elif ev_phase == '执行任务' and key in starts:
-                sw = int(ev_at) - starts[key]
-                if 0 <= sw <= 600:
-                    switch_durs.append(sw)
-            elif ev_phase == '结束' and key in starts:
-                dur = int(ev_at) - starts.pop(key)
-                if 0 <= dur <= 3600:
-                    entry = task_counts.setdefault(ev_task, {'runs': 0, 'ok': 0, 'warn': 0, 'durs': []})
-                    entry['durs'].append(dur)
-    except Exception:
-        pass
+    if visible_pids:
+        try:
+            ev_rows = db.execute(
+                """SELECT at, pid, task, phase FROM schedule_events
+                WHERE at >= ? AND phase IN ('准备', '执行任务', '结束')
+                ORDER BY id ASC""",
+                (cutoff_epoch,),
+            ).fetchall()
+            starts: dict[tuple[str, str], int] = {}
+            for ev_at, ev_pid, ev_task, ev_phase in ev_rows:
+                if ev_pid not in visible_pids:
+                    continue
+                if ev_task == '空闲退出':
+                    continue
+                key = (ev_pid, ev_task)
+                if ev_phase == '准备':
+                    starts[key] = int(ev_at)
+                elif ev_phase == '执行任务' and key in starts:
+                    sw = int(ev_at) - starts[key]
+                    if 0 <= sw <= 600:
+                        switch_durs.append(sw)
+                elif ev_phase == '结束' and key in starts:
+                    dur = int(ev_at) - starts.pop(key)
+                    if 0 <= dur <= 3600:
+                        entry = task_counts.setdefault(ev_task, {'runs': 0, 'ok': 0, 'warn': 0, 'durs': []})
+                        entry['durs'].append(dur)
+        except Exception:
+            pass
 
     task_stats = []
     for t_cmd, info in task_counts.items():
@@ -670,7 +777,256 @@ def compute_health_7d(db, rows, *, now_ts: int | None = None, diagnostics=None, 
     return result
 
 
-def overview(pid="", errors=False):
+_LIVE_LOG_LINE_RE = re.compile(
+    r"^(?:(\d{4}-\d{2}-\d{2})\s+)?(\d{2}:\d{2}:\d{2})(?:\.\d+)?"
+    r"(?:\s*\|\s*[^|]+\|\s*|\s*\|\s*|\s{2,})"
+    r"(信息|警告|提醒|错误|异常|严重错误|严重|调试|INFO|WARNING|WARN|ERROR|CRITICAL|DEBUG)"
+    r"(?:\s*\|\s*|\s+)(.*)$",
+    re.IGNORECASE,
+)
+_LIVE_ERR_RE = re.compile(r"待核对|异常|失败|停止|熔断|授权已过期|ERROR|CRITICAL|Traceback|Exception", re.IGNORECASE)
+_LIVE_WARN_RE = re.compile(r"已跳过|延后|待复查|未完成|冷却|中断|超时|无进攻|WARNING|\bWARN\b|提醒", re.IGNORECASE)
+_LIVE_OK_RE = re.compile(
+    r"战斗胜利|已领取战斗奖励|100%\s*攻破|身份核对通过|上卡成功|寄养成功|已激活|已攻破|Win battle|Get all reward",
+    re.IGNORECASE,
+)
+_LIVE_NOISE_RES = (
+    re.compile(r"^[═─=\-*•]{4,}$"),
+    re.compile(r"^─+\s*[\w\s\u4e00-\u9fff]+\s*─+$"),
+    re.compile(r"^(?:START|DEVICE|GENERAL BATTLE START|Start battle process|Battle completion process|Preset is disable|开始战斗|进入战斗流程|战斗结算完成)$", re.IGNORECASE),
+    re.compile(r"^<<<\s*(?:DETECT DEVICE|UI GOTO\s+[A-Z0-9_]+)\s*>>>$", re.IGNORECASE),
+    re.compile(r"^\[(?:AdbBinary|AdbClient|AdbDevice|安卓设备|Screen_size|画面大小|Package_name|PackageName|游戏包名|Device Orientation|屏幕方向|UI)\]", re.IGNORECASE),
+    re.compile(r"^(?:Here are the available devices|Alas\.Emulator\.Serial|already connected to|已发现可用安卓设备|已连接模拟器|Screenshot interval set to|截图间隔为)", re.IGNORECASE),
+    re.compile(r"^(?:Current page:|当前页面：|Page switch:|切换页面：|page_[a-z_]+\s*->\s*page_|前往\s*page_)", re.IGNORECASE),
+    re.compile(r"^(?:Page arrived\s+page_|已到达\s*page_|已到达(?:庭院|探索|阴阳寮|结界突破|寮突破|式神录|我的结界|式神育成|式神委派))", re.IGNORECASE),
+    re.compile(r"^(?:ryou_toppa_start_flag|ryou_toppa_success_penetration)\b", re.IGNORECASE),
+    re.compile(r"^(?:libpng warning:|.*onnxruntime:|.*pthread_setaffinity_np)", re.IGNORECASE),
+)
+_LIVE_NOISE_CLICKS = frozenset({
+    "reward_exclude_click_1",
+    "reward_exclude_click_2",
+    "GB_REWARD",
+    "UI_UI_REWARD",
+    "C_UI_REWARD",
+    "safe_area",
+})
+_LIVE_CLICK_TARGETS = {
+    "GB_WIN": "战斗胜利，点击结算",
+    "GB_FALSE": "战斗失败，确认退出",
+    "GB_LOSE": "战斗失败，确认退出",
+    "GB_PREPARE_HIGHLIGHT": "点击准备开战",
+    "GB_PREPARE": "点击准备开战",
+    "RES_FIRE": "点击进攻",
+    "GI_FIRE": "点击进攻",
+    "RES_RYOU_TOPPA": "切换到阴阳寮突破",
+    "DEV_TOPPA_UNLOCK_TEAM": "锁定突破阵容",
+    "DEV_TOPPA_LOCK_TEAM": "解锁突破阵容",
+    "PAGE_MAIN_GOTO_EXPLORATION": "从庭院进入探索",
+    "PAGE_EXPLORATION_GOTO_REALM_RAID": "从探索进入结界突破",
+    "PAGE_MAIN_GOTO_GUILD": "进入阴阳寮",
+    "KU_GUILD_REALM": "进入寮结界",
+    "REALM_SHI_GROWN": "进入式神育成",
+    "UI_UI_BACK_RED": "点击返回",
+    "UI_UI_BACK_YELLOW": "点击返回",
+    "UI_UI_BACK_BLUE": "点击返回",
+    "UI_UI_CONFIRM": "点击确定",
+    "UI_UI_CANCEL": "点击取消",
+    "UTILIZE_UTILIZE_ZONES_GROUP": "切换跨区好友",
+    "UTILIZE_UTILIZE_FRIEND_GROUP": "切换同区好友",
+    "UTILIZE_UTILIZE_ADD": "打开好友寄养列表",
+    "UTILIZE_U_ENTER_REALM": "进入好友结界",
+    "select_card": "查看好友结界卡",
+    "shikigami_switch_1": "切换式神筛选",
+    "A_A_ACTIVATE_YELLOW": "激活结界卡",
+    "A_A_CARD_KAIKO": "筛选太鼓卡",
+    "A_A_CARD_FISH": "筛选斗鱼卡",
+    "tmpclick": "选中目标卡片",
+}
+_LIVE_CLICK_LINE_RE = re.compile(r"^(?:Click\s*\(\s*\d+\s*,\s*\d+\s*\)\s*@\s*|点击\s*\(\s*\d+\s*,\s*\d+\s*\)\s*·\s*)(.+)$", re.IGNORECASE)
+_LIVE_SWIPE_RE = re.compile(r"^(?:Swipe\s+\(|滑动\s*\()", re.IGNORECASE)
+_LIVE_ROUND_RE = re.compile(r"^(?:Current count:\s*(\d+)|开始第\s*(\d+)\s*场战斗|当前第\s*(\d+)\s*场战斗)$", re.IGNORECASE)
+_LIVE_AREA_RE = re.compile(r"^Start atta(?:ch|ck) area \[(\d+)\]$", re.IGNORECASE)
+_LIVE_ARRIVED_RE = re.compile(r"^\[([\d.]+)s\]\s*(?:Page arrived|已到达)\s*([A-Za-z0-9_\u4e00-\u9fff]+)$", re.IGNORECASE)
+_LIVE_FIRE_RE = re.compile(r"^Try click fire,\s*remain times\[(\d+)\]$", re.IGNORECASE)
+_LIVE_BATTLE_SUBSTEP_RE = re.compile(
+    r"^(?:已进入战斗|战斗胜利|战斗胜利，点击结算|已领取战斗奖励|点击准备开战|战斗失败|战斗失败，确认退出|点击进攻|尝试点击进攻.*)$"
+)
+_LIVE_PAGE_SLUG_RE = re.compile(r"\bpage_[a-z_]+\b", re.IGNORECASE)
+
+
+def _humanize_live_step(raw_body: str, *, keep_for_problem: bool = False) -> str:
+    msg = " ".join(str(raw_body or "").split()).strip()
+    if not msg:
+        return ""
+    if not keep_for_problem and any(p.search(msg) for p in _LIVE_NOISE_RES):
+        return ""
+
+    m = _LIVE_CLICK_LINE_RE.match(msg)
+    if m:
+        target = m.group(1).strip()
+        if target in _LIVE_NOISE_CLICKS:
+            return ""
+        if target in _LIVE_CLICK_TARGETS:
+            return _LIVE_CLICK_TARGETS[target]
+        am = re.fullmatch(r"area_(\d+)", target, re.IGNORECASE)
+        if am:
+            return f"选择第 {am.group(1)} 号结界"
+        if re.search(r"[\u4e00-\u9fff]", target):
+            return f"点击「{target}」"
+        if re.fullmatch(r"[A-Z0-9_]+", target):
+            return ""
+        return f"点击 {target}"
+
+    if _LIVE_SWIPE_RE.match(msg):
+        return "滑动列表翻页"
+
+    m = _LIVE_ROUND_RE.match(msg)
+    if m:
+        num = m.group(1) or m.group(2) or m.group(3)
+        return f"开始第 {num} 场战斗"
+
+    m = _LIVE_AREA_RE.match(msg)
+    if m:
+        return f"进攻第 {m.group(1)} 号结界"
+
+    m = _LIVE_FIRE_RE.match(msg)
+    if m:
+        return f"尝试点击进攻（剩余 {m.group(1)} 次）"
+
+    m = _LIVE_ARRIVED_RE.match(msg)
+    if m:
+        pg = _PAGE_NAMES_ZH.get(m.group(2).lower(), m.group(2))
+        return f"进入「{pg}」（耗时 {m.group(1)} 秒）"
+
+    low = msg.lower()
+    if low == "prepare stage finish":
+        return "已进入战斗"
+    if low in ("win battle", "battle win", "battle result is win"):
+        return "战斗胜利"
+    if low in ("false battle", "lose battle", "battle failed", "battle result is false"):
+        return "战斗失败"
+    if low == "get all reward":
+        return "已领取战斗奖励"
+    if low.startswith("ryoutoppa is 100%") or low.startswith("ryoutoppa reached 100%"):
+        return "今日寮突破已 100% 攻破"
+    if low.startswith("all areas are not available"):
+        return "本屏无可用结界，下滑刷新列表"
+    if low.startswith("we have no chance to attack"):
+        return "当前无进攻次数，1 小时后重试"
+    if low.startswith("battle success reward dismiss timeout"):
+        return "战斗胜利奖励关闭超时"
+
+    try:
+        from module.server.role_logs import readable
+        msg = readable(msg)
+    except Exception:
+        pass
+    msg = _LIVE_PAGE_SLUG_RE.sub(lambda mm: _PAGE_NAMES_ZH.get(mm.group(0).lower(), mm.group(0)), msg)
+    return msg
+
+
+def _parse_live_tail_lines(text: str, *, since_ts: int = 0) -> dict | None:
+    entries: list[tuple[str, int, str, str]] = []
+    cutoff = int(since_ts) - 15 if since_ts and int(since_ts) > 0 else 0
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        m = _LIVE_LOG_LINE_RE.match(line)
+        if not m:
+            continue
+        date_str, time_str, lvl_raw, body = m.group(1), m.group(2), m.group(3).upper(), m.group(4).strip()
+        ts_sec = 0
+        if date_str:
+            try:
+                ts_sec = int(to_shanghai(datetime.fromisoformat(f"{date_str} {time_str}")).timestamp())
+            except ValueError:
+                ts_sec = 0
+        if cutoff and ts_sec and ts_sec < cutoff:
+            continue
+        if lvl_raw in ("ERROR", "CRITICAL", "错误", "异常", "严重", "严重错误"):
+            base_tone = "err"
+        elif lvl_raw in ("WARNING", "WARN", "警告", "提醒"):
+            base_tone = "warn"
+        elif _LIVE_ERR_RE.search(body):
+            base_tone = "err"
+        elif _LIVE_WARN_RE.search(body):
+            base_tone = "warn"
+        else:
+            base_tone = "info"
+
+        keep_problem = base_tone in ("err", "warn")
+        human = _humanize_live_step(body, keep_for_problem=keep_problem)
+        if not human:
+            continue
+        tone = base_tone
+        if tone == "info" and _LIVE_OK_RE.search(human):
+            tone = "ok"
+        if entries and entries[-1][2] == human and entries[-1][3] == tone:
+            entries[-1] = (time_str, ts_sec, human, tone)
+            continue
+        entries.append((time_str, ts_sec, human, tone))
+
+    if not entries:
+        return None
+    last_time, _, text_out, tone_out = entries[-1]
+    battle_round = None
+    m_self = re.search(r"开始第\s*(\d+)\s*场战斗", text_out)
+    if m_self:
+        battle_round = int(m_self.group(1))
+    else:
+        for i in range(len(entries) - 2, max(-1, len(entries) - 9), -1):
+            cm = re.search(r"开始第\s*(\d+)\s*场战斗", entries[i][2])
+            if cm:
+                battle_round = int(cm.group(1))
+                if _LIVE_BATTLE_SUBSTEP_RE.match(text_out):
+                    text_out = f"第 {battle_round} 场 · {text_out}"
+                break
+
+    return {
+        "time": last_time,
+        "text": text_out[:160],
+        "tone": tone_out,
+        "battle_round": battle_round,
+    }
+
+
+def read_live_step(pid: str, *, since_ts: int = 0, now_dt=None, log_dir: Path | None = None) -> dict | None:
+    """按 (mtime_ns, size) 轻量缓存读取运行中角色当日日志最后 ~6KB，提取当前实时进度步骤。"""
+    if not pid:
+        return None
+    base_dir = Path(log_dir) if log_dir is not None else _LOG_DIR
+    sh_now = to_shanghai(now_dt) if now_dt is not None else datetime.now(TZ)
+    log_path = base_dir / f"{sh_now.strftime('%Y-%m-%d')}_{pid}.txt"
+    try:
+        st = log_path.stat()
+    except OSError:
+        _LIVE_STEP_CACHE.pop(pid, None)
+        return None
+
+    cache_stamp = (str(log_path), st.st_mtime_ns, st.st_size, int(since_ts or 0))
+    cached = _LIVE_STEP_CACHE.get(pid)
+    if cached is not None and cached[0] == cache_stamp:
+        return dict(cached[1]) if cached[1] is not None else None
+
+    try:
+        with log_path.open("rb") as fh:
+            start_off = max(0, st.st_size - _LIVE_TAIL_BYTES)
+            fh.seek(start_off)
+            raw = fh.read()
+        if start_off > 0:
+            nl = raw.find(b"\n")
+            if nl != -1:
+                raw = raw[nl + 1:]
+        step = _parse_live_tail_lines(raw.decode("utf-8", errors="replace"), since_ts=int(since_ts or 0))
+    except OSError:
+        step = None
+
+    _cache_put(_LIVE_STEP_CACHE, pid, (cache_stamp, step))
+    return dict(step) if step is not None else None
+
+
+def overview(pid="", errors=False, lite: bool = False):
     from module import role_quiet
     dictionary = translations()
     now_dt = datetime.now(TZ)
@@ -696,12 +1052,14 @@ def overview(pid="", errors=False):
                 "SELECT phase,detail FROM schedule_events WHERE pid=? AND id>=? ORDER BY id DESC LIMIT 1",
                 (r["id"], start["id"] if start else 0),
             ).fetchone()
+            start_at = start["at"] if start else None
             live = {
                 "pid": r["id"],
                 "task": r["running"],
-                "start": start["at"] if start else None,
+                "start": start_at,
                 "phase": last["phase"] if last else "准备",
                 "detail": last["detail"] if last else "",
+                "step": read_live_step(r["id"], since_ts=start_at or 0, now_dt=now_dt),
             }
             if r["due"]:
                 # 领取任务与下一次发布队列之间，先去掉刚开始执行的那一项。
@@ -713,17 +1071,31 @@ def overview(pid="", errors=False):
                 ]
             break
         visible = list(names)
-        where = ['pid IN (' + ','.join('?' for _ in visible) + ')'] if visible else ['0']
-        args = visible.copy()
-        if pid:
-            where.append("pid=?")
-            args.append(pid)
-        if errors:
-            where.append("level IN ('异常','提醒')")
-        sql = "SELECT at,pid,task,phase,level,detail FROM schedule_events"
-        if where:
-            sql += " WHERE " + " AND ".join(where)
-        logs = [dict(x) for x in db.execute(sql + " ORDER BY id DESC LIMIT 60", args)]
+        logs = []
+        if not lite:
+            where = ['pid IN (' + ','.join('?' for _ in visible) + ')'] if visible else ['0']
+            args = visible.copy()
+            if pid:
+                where.append("pid=?")
+                args.append(pid)
+            if errors:
+                where.append("level IN ('异常','提醒')")
+            sql = "SELECT at,pid,task,phase,level,detail FROM schedule_events"
+            if where:
+                sql += " WHERE " + " AND ".join(where)
+            raw_logs = [dict(x) for x in db.execute(sql + " ORDER BY id DESC LIMIT 120", args)]
+            for entry in raw_logs:
+                if logs:
+                    prev_log = logs[-1]
+                    if (
+                        prev_log.get("pid") == entry.get("pid")
+                        and prev_log.get("task") == entry.get("task")
+                        and prev_log.get("detail") == entry.get("detail")
+                    ):
+                        continue
+                logs.append(entry)
+                if len(logs) >= 60:
+                    break
         stored_quiet = role_quiet.load_windows_map(db=db)
         cooled = {}
         try:
@@ -744,13 +1116,17 @@ def overview(pid="", errors=False):
         except Exception:
             expired = {}
         digest = compute_harvest_digest(db, rows, now_dt=now_dt)
-        diagnostics = (
-            profiles.list_role_diagnostics(visible)
-            if hasattr(profiles, 'list_role_diagnostics')
-            else {}
-        )
-        health_7d = compute_health_7d(db, rows, diagnostics=diagnostics, dictionary=dictionary)
-        matrix = compute_task_matrix(rows, dictionary=dictionary)
+        diagnostics = {}
+        health_7d = None
+        matrix = None
+        if not lite:
+            diagnostics = (
+                profiles.list_role_diagnostics(visible)
+                if hasattr(profiles, 'list_role_diagnostics')
+                else {}
+            )
+            health_7d = compute_health_7d(db, rows, diagnostics=diagnostics, dictionary=dictionary)
+            matrix = compute_task_matrix(rows, dictionary=dictionary)
 
     enabled_pids = {r["id"] for r in rows if r["enabled"] and not r["problem"]}
     excluded_pids = {
@@ -825,12 +1201,25 @@ def overview(pid="", errors=False):
     nxt = next_upcoming(names, enabled_pids, eff_windows, excluded_pids=excluded_pids)
     for item in [*plan["ready"], *plan["waiting"], *logs] + ([live] if live else []) + ([nxt] if nxt else []):
         item["task_name"] = dictionary.get(item["task"], item["task"])
+    now_epoch = int(time.time())
+    if lite:
+        return {
+            "at": plan.get("at", 0),
+            "now": now_epoch,
+            "roles": names,
+            "live": live,
+            "service": plan.get("service"),
+            "ready": plan["ready"],
+            "next": nxt,
+            "blocked": plan.get("blocked", []),
+            "digest": digest,
+        }
     return {
         **plan,
         "roles": names,
         "live": live,
         "logs": logs,
-        "now": int(time.time()),
+        "now": now_epoch,
         "next": nxt,
         "digest": digest,
         "matrix": matrix,

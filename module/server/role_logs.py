@@ -138,15 +138,104 @@ PHRASES = {
     "page_own_realm": "我的结界",
     "page_own_growth": "式神育成",
     "page_shikigami_records": "式神录",
+    "page_dokan": "道馆",
+    "page_area_boss": "地域鬼王",
+    "page_hunt": "狩猎战",
+    "page_demon_encounter": "逢魔之时",
+    "page_secret_zones": "秘闻副本",
+    "page_secret": "秘闻副本",
+    "page_kekkai": "结界",
+    "page_mall": "商店",
+    "page_town": "町中",
     "GENERAL BATTLE START": "开始战斗",
     "Start battle process": "进入战斗流程",
+    "Start battle": "开始战斗",
     "Prepare stage finish": "已进入战斗",
     "Battle completion process": "战斗结算完成",
+    "Battle success reward dismiss timeout": "战斗胜利奖励关闭超时",
+    "Battle soul reward dismiss timeout": "御魂奖励关闭超时",
+    "Battle activity reward dismiss timeout": "活动奖励关闭超时",
+    "Battle result is win": "战斗结果：胜利",
+    "Battle result is false": "战斗结果：失败",
+    "Reconfirm the results of the battle": "再次确认战斗结果",
+    "There is no reward, Exit battle": "无结算奖励，退出战斗",
     "Win battle": "战斗胜利",
+    "Battle win": "战斗胜利",
     "Lose battle": "战斗失败",
+    "False battle": "战斗失败",
+    "Battle done": "战斗结束",
     "Get all reward": "已领取战斗奖励",
     "Lock team.": "已锁定阵容",
     "Unlock team.": "已解锁阵容",
+    "Preset is disable": "未启用预设阵容",
+    "Preset is enable": "已启用预设阵容",
+    "Green is enable": "已启用绿标",
+    "Fallback timer expired": "兜底等待超时",
+    "Boss marked": "已标记首领",
+    "Boss mark skipped due to maybe no boss": "未发现首领，跳过标记",
+    "RyouToppa reached 100% during battle loop": "战斗过程中寮突破已达 100% 攻破",
+    "RyouToppa is 100%": "今日寮突破已 100% 攻破",
+    "We have no chance to attack. Try again after 1 hour.": "当前无进攻机会，1 小时后重试",
+    "We have no chance to attack": "当前无进攻机会",
+    "All areas are not available, it will flush the area cache": "当前屏结界均不可进攻，下滑刷新列表",
+    "All areas are not available": "当前屏结界均不可进攻",
+    "We have attacked the limit count.": "已达到本轮进攻次数上限",
+    "We have attacked the limit time.": "已达到本轮进攻时长上限",
+    "Execute round failed, no ticket": "进攻次数不足，本轮结束",
+    "As the manager of the ryou, try to start ryou toppa.": "作为寮管理尝试开启今日寮突破",
+    "The ryou toppa is not open and you are a ryou member.": "今日寮突破尚未开启",
+    "RyouToppa enter state check timeout (60s)": "进入寮突破界面检测超时（60秒）",
+    "There is no boss could be challenged": "当前没有可挑战的地域鬼王",
+    "Open area boss detail timeout": "打开地域鬼王详情超时",
+    "Cannot switch difficulty": "无法切换地鬼难度",
+    "Cannot switch to normal difficulty": "无法切换到普通难度",
+    "Switch to level 60": "切换地鬼等级至 60 级",
+    "Switch to floor 1": "切换地鬼难度至 1 级",
+    "Switch to floor 10": "切换地鬼难度至 10 级",
+    "The number of challenges is enough": "今日地域鬼王挑战次数已满",
+    "Swipe to top": "滑动返回列表顶部",
+    "Today is the Kirin day": "今日狩猎为麒麟",
+    "Today is the Netherworld day": "今日狩猎为阴界之门",
+    "Tomorrow is the Kirin day": "明日狩猎为麒麟",
+    "Tomorrow is the Netherworld day": "明日狩猎为阴界之门",
+    "Today have already challenged the Kirin": "今日已完成麒麟挑战",
+    "Today have already challenged the Netherworld": "今日已完成阴界之门挑战",
+    "Kirin enter battle timeout (90s)": "麒麟进入战斗超时（90秒）",
+    "Netherworld enter battle timeout (90s)": "阴界之门进入战斗超时（90秒）",
+    "Hunt battle_wait reached 20min hard deadline": "狩猎战等待已达 20 分钟上限",
+    "Netherworld click prepare after maybe failed": "阴界之门点击准备可能未生效",
+    "Touch fish start": "开始每周摸鱼",
+    "Touch fish save all success": "摸鱼奖励已全部领取",
+    "Touch fish save all timeout, exit!": "摸鱼一键领取超时，退出",
+    "Touch fish fold window timeout": "摸鱼折叠窗口展开超时",
+    "Touch fish finished": "每周摸鱼完成",
+    "Share collect": "开始每周图鉴分享",
+    "Share area boss": "开始地域鬼王每周分享",
+    "Share secret": "开始秘闻每周分享",
+    "This week area boss share has been obtained": "本周地域鬼王分享奖励已领取",
+    "This week secret share has been obtained": "本周秘闻分享奖励已领取",
+    "Secret zone not cleared this week, skip share": "本周秘闻尚未通关，跳过分享",
+    "Share weekly badge cleared after click": "点击分享后每周徽标已清除",
+    "Share weekly badge cleared": "每周分享徽标已清除",
+    "Get reward directly on share click": "点击分享后直接领取奖励",
+    "Wait share reward/QR timeout": "等待分享奖励弹窗超时",
+    "No broken amulet": "没有可用的破碎符咒",
+    "Enter broken amulet": "进入破碎符咒召唤",
+    "Exit broken amulet": "退出破碎符咒召唤",
+    "Switch to 50 amulet": "切换为 50 连抽",
+    "Switch to 10 amulet": "切换为 10 连抽",
+    "Time is not right": "当前不在逢魔开放时段",
+    "Open jade box timeout": "打开逢魔勾玉宝箱超时",
+    "Jade box buy timeout, closing": "逢魔宝箱购买超时，关闭窗口",
+    "Buy a mystery amulet for 50 jade": "花费 50 勾玉购买神秘的符咒",
+    "Buy one hundred sushi for 50 jade": "花费 50 勾玉购买 100 体力",
+    "Boss already killed": "逢魔首领已被击杀",
+    "Lantern boss open timeout": "打开逢魔首领弹窗超时",
+    "Before 17:00, wait to 17:00": "未到 17:00，排至今日 17:00",
+    "After 23:00, wait to 17:00": "已过 23:00，排至明日 17:00",
+    "DemonEncounter battle win settled": "逢魔战斗胜利已结算",
+    "Appear [demon encounter] win button": "出现逢魔胜利结算界面",
+    "Appear win button": "出现胜利结算界面",
     "GB_WIN": "战斗胜利结算",
     "GB_PREPARE_HIGHLIGHT": "准备开战",
     "RES_FIRE": "进攻",
@@ -159,6 +248,26 @@ _DELAY_RE = re.compile(r'Delay task `([^\x60]+)` to ([\d: -]+)')
 _UI_GOTO_RE = re.compile(r'(?i)UI GOTO PAGE_([A-Z_]+)')
 _SWITCH_FRIEND_RE = re.compile(r'Switch friend list to ([^\s,\n]+)')
 _SWIPE_RE = re.compile(r'Swipe ([^\n]+?) -> ([^\n]+?), ([\d.]+)S\b')
+_TRY_CLICK_FIRE_RE = re.compile(r'Try click fire,\s*remain times\[(\d+)\]')
+_START_ATTACK_AREA_RE = re.compile(r'Start atta(?:ch|ck) area \[(\d+)\]')
+_CURRENT_COUNT_RE = re.compile(r'\bCurrent count:\s*(\d+)')
+_AREA_FINISHED_RE = re.compile(r'Area \[(\d+)\] is already finished, skip\.?')
+_AREA_FUTILE_RE = re.compile(r'Area \[(\d+)\] is futile attack, skip\.?')
+_AREA_CLICK_FAIL_RE = re.compile(r'Click failure, dismiss popup and skip area \[(\d+)\]')
+_AREA_TIMEOUT_RE = re.compile(r'Attack area \[(\d+)\] timed out \((\d+s)\), dismiss popup and skip')
+_DE_BOSS_REENTER_RE = re.compile(r'Boss not found, re-enter demon encounter map \(round (\d+)/(\d+)\)')
+_BROKEN_AMULET_COUNT_RE = re.compile(r'Broken amulet:\s*Count\[(\d+)\],\s*Remain\[(\d+)\]')
+_CHECK_LANTERN_RE = re.compile(r'\bCheck lantern (\d+)\b')
+_LANTERN_TYPE_MAP = {
+    'box': '宝箱',
+    'letter': '密信',
+    'mystery task': '神秘任务',
+    'realm': '结界',
+    'empty': '空',
+    'boss': '首领',
+    'battle': '战斗',
+}
+_LANTERN_STATUS_RE = re.compile(r'\bLantern (\d+) is (mystery task|box|letter|realm|empty|boss|battle)\b')
 _LEVEL_MAP = {
     'INFO': '信息',
     'WARNING': '提醒',
@@ -183,6 +292,20 @@ def readable(text: str | None) -> str:
     text = _UI_GOTO_RE.sub(lambda m: '前往 page_' + m.group(1).lower(), text)
     text = _SWITCH_FRIEND_RE.sub(r'切换好友列表：\1', text)
     text = _SWIPE_RE.sub(r'滑动 \1 → \2，耗时 \3 秒', text)
+    text = _TRY_CLICK_FIRE_RE.sub(r'尝试点击进攻，剩余次数：\1', text)
+    text = _START_ATTACK_AREA_RE.sub(r'开始进攻第 \1 号结界', text)
+    text = _CURRENT_COUNT_RE.sub(r'当前第 \1 场战斗', text)
+    text = _AREA_FINISHED_RE.sub(r'第 \1 号结界已攻破，跳过', text)
+    text = _AREA_FUTILE_RE.sub(r'第 \1 号结界挑战失败过，跳过', text)
+    text = _AREA_CLICK_FAIL_RE.sub(r'点击第 \1 号结界失败，关闭弹窗并跳过', text)
+    text = _AREA_TIMEOUT_RE.sub(r'进攻第 \1 号结界超时（\2），关闭弹窗并跳过', text)
+    text = _DE_BOSS_REENTER_RE.sub(r'未找到首领，重新进入逢魔地图（第 \1/\2 轮）', text)
+    text = _BROKEN_AMULET_COUNT_RE.sub(r'破碎符咒召唤：已抽 \1 次，剩余 \2 张', text)
+    text = _CHECK_LANTERN_RE.sub(r'检查第 \1 盏灯笼', text)
+    text = _LANTERN_STATUS_RE.sub(
+        lambda m: f'第 {m.group(1)} 盏灯笼为{_LANTERN_TYPE_MAP.get(m.group(2), m.group(2))}',
+        text,
+    )
     text = WORDS.sub(lambda m: PHRASES[m.group()], text)
     text = _LEVEL_RE.sub(lambda m: _LEVEL_MAP[m.group(1)], text)
     return text

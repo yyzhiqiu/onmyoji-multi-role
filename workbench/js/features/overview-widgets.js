@@ -157,10 +157,10 @@ export function renderDailyYieldCard() {
 
       return (
         `<div class="ys-role-card" data-ys-pid="${esc(r.pid)}">` +
-        `<div class="ys-role-top">` +
+        `<button type="button" class="ys-role-top" data-ys-focus-pid="${esc(r.pid)}" title="点击查看 ${esc(r.roleName)} 的资源走势">` +
         `<span class="ys-role-id"><span class="ys-role-dot ${colorCls}" aria-hidden="true"></span><span class="ys-role-name">${esc(r.roleName)}</span></span>` +
         (r.zone ? `<span class="ys-role-zone">${esc(r.zone)}</span>` : "") +
-        `</div>` +
+        `</button>` +
         `<div class="ys-kekkai-strip">` +
         `<div class="ys-kk-item"><span class="ys-kk-k">蹭卡</span><span class="ys-kk-v ${esc(r.utilizeTone)}" title="${esc(r.utilizeLabel)}">${esc(r.utilizeLabel)}</span></div>` +
         `<span class="ys-kk-sep" aria-hidden="true"></span>` +

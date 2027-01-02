@@ -1439,6 +1439,7 @@ body.managing .role-body { padding-left: 2px; }
 .more-btn {
   width: 100%;
   min-height: 40px;
+  margin: 0;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1670,10 +1671,35 @@ body.managing .role-body { padding-left: 2px; }
   }
 }
 
+.mx-wrap-outer {
+  position: relative;
+  margin: 8px 0 4px;
+  border-radius: 12px;
+  overflow: hidden;
+}
+
+.mx-wrap-outer::after {
+  content: "";
+  position: absolute;
+  top: 1px;
+  right: 1px;
+  bottom: 1px;
+  width: 28px;
+  pointer-events: none;
+  opacity: 0;
+  background: linear-gradient(90deg, transparent, var(--card) 92%);
+  transition: opacity .18s ease;
+  z-index: 3;
+}
+
+.mx-wrap-outer.has-more-right::after {
+  opacity: 1;
+}
+
 .mx-wrap {
   overflow-x: auto;
   -webkit-overflow-scrolling: touch;
-  margin: 8px 0 4px;
+  margin: 0;
   border: 1px solid var(--line);
   border-radius: 12px;
   background: var(--card);
@@ -4074,8 +4100,8 @@ body.managing .role .row {
     padding: 0 4px 0 0;
   }
   body.managing .manage-actions {
-    gap: 0;
-    padding: 0;
+    gap: 5px;
+    padding: 0 2px 0 0;
   }
   body.managing .manage-actions button {
     padding: 0;
@@ -4083,6 +4109,7 @@ body.managing .role .row {
     background: none;
     min-width: 40px;
     min-height: 44px;
+    border-radius: 8px;
   }
   body.managing .manage-actions svg {
     width: 15px;
@@ -4313,14 +4340,19 @@ body.managing .role .row {
     font-weight: 500;
     color: var(--ink2);
   }
-  .role-filter.open,
-  .abn-toggle.on {
+  .role-filter.open {
     color: var(--accent-ink);
   }
   .abn-toggle {
     display: inline-flex;
     align-items: center;
     gap: 6px;
+  }
+  .abn-toggle.on {
+    color: var(--red);
+    background: var(--red-bg);
+    padding: 0 9px;
+    border-radius: 8px;
   }
   .abn-toggle::before {
     content: "";
@@ -4336,8 +4368,33 @@ body.managing .role .row {
   }
   .abn-toggle.on::before {
     content: "✓";
-    border-color: var(--accent);
-    background: var(--accent);
+    border-color: var(--red);
+    background: var(--red);
+    color: #ffffff;
+  }
+  html[data-theme="dark"]:not(.in-portal) .abn-toggle.on::before {
+    color: #111113;
+  }
+  .act-row.is-err,
+  .act-row.is-warn {
+    padding: 0 10px 0 12px;
+    border-radius: 10px;
+    margin: 3px 0;
+  }
+  .act-row.is-err::before,
+  .act-row.is-warn::before {
+    left: 2px;
+  }
+  .ld-chip {
+    min-height: 40px;
+    padding: 6px 12px;
+  }
+  .mx-run-btn {
+    min-width: 40px;
+    min-height: 40px;
+  }
+  .mx-tog {
+    min-height: 40px;
   }
   .act {
     display: grid;

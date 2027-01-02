@@ -16,6 +16,7 @@ import {
   state,
 } from "../state/store.js";
 import { $, $all, setHtml } from "../ui/dom.js";
+import { confirmDialog } from "../ui/confirm-modal.js";
 import {
   archiveSvg,
   arrowDownSvg,
@@ -35,6 +36,7 @@ import {
 } from "./overview-widgets.js";
 
 const switchSeq = Object.create(null);
+const archivingPids = new Set();
 
 const callbacks = {
   setTab: () => {},
@@ -357,7 +359,7 @@ export function renderRoles() {
               `<button type="button" class="move-btn" data-move-up="${esc(r.id)}" aria-label="上移 ${esc(r.name)}" title="上移"${idx === 0 ? " disabled" : ""}>${arrowUpSvg(14)}</button>` +
               `<button type="button" class="move-btn" data-move-down="${esc(r.id)}" aria-label="下移 ${esc(r.name)}" title="下移"${idx === totalVisible - 1 ? " disabled" : ""}>${arrowDownSvg(14)}</button>` +
               `<button type="button" data-rename="${esc(r.id)}" title="改名" aria-label="改名 ${esc(r.name)}">${pencilSvg()}<span>改名</span></button>` +
-              `<button type="button" class="arc" data-archive="${esc(r.id)}" aria-label="归档 ${esc(r.name)}"${r.running ? ' disabled title="请等本轮任务结束后再移入回收站"' : ' title="归档"'}>${archiveSvg()}<span>归档</span></button>` +
+              `<button type="button" class="arc" data-archive="${esc(r.id)}" aria-label="归档 ${esc(r.name)}"${r.running ? ' disabled title="请等本轮任务结束后再移入回收站"' : archivingPids.has(r.id) ? ' disabled title="正在归档…"' : ' title="归档"'}>${archiveSvg()}<span>归档</span></button>` +
               "</span>" +
               `<span class="switch-zone"><button type="button" class="switch${swPending ? " pending" : ""}" role="switch" aria-checked="${r.enabled ? "true" : "false"}" aria-label="${esc(r.name)}调度开关" data-switch="${esc(r.id)}"${swPending ? " disabled" : ""}><span class="pill"></span></button></span>` +
               "</div></article>"
@@ -461,11 +463,25 @@ export async function toggleSchedule(pid) {
 
 export async function archiveRole(pid) {
   const r = roleById(pid);
-  if (!r) return;
+  if (!r || archivingPids.has(pid)) return;
   if (r.running) {
     toast("该角色正在执行任务，请等待本轮结束后再归档");
     return;
   }
+  const confirmed = await confirmDialog({
+    title: `将「${r.name}」移入回收站？`,
+    message: "移入回收站后该角色将停止参与调度，并从角色列表隐藏。",
+    detail: "可随时在页面底部的「回收站」一键恢复。",
+    confirmText: "移入回收站",
+    cancelText: "取消",
+    tone: "danger",
+  });
+  if (!confirmed) return;
+
+  archivingPids.add(pid);
+  const btnSel = `[data-archive="${cssEscape(pid)}"]`;
+  const btn = document.querySelector(btnSel);
+  if (btn) btn.disabled = true;
   try {
     await api.fetchJSON(`/role-catalog/${encodeURIComponent(pid)}/manage`, true, {
       action: "archive",
@@ -475,6 +491,13 @@ export async function archiveRole(pid) {
     toast(`「${r.name}」已移入回收站`, "撤销", () => restoreRole(pid));
   } catch (e) {
     toast((e && e.message) || "移入回收站失败");
+  } finally {
+    archivingPids.delete(pid);
+    const curBtn = document.querySelector(btnSel);
+    if (curBtn) {
+      const latest = roleById(pid);
+      curBtn.disabled = !!(latest && latest.running);
+    }
   }
 }
 

@@ -38,19 +38,25 @@ def is_sensitive_arg(group: str, argument: str) -> bool:
 def parse_typed_value(types: str, value: Any) -> Any:
     """Strictly parse and validate a typed task argument value."""
     if not isinstance(types, str) or not types:
-        raise ValueError('Missing argument type')
+        raise ValueError('缺少参数类型')
 
     match types:
         case 'integer':
             if isinstance(value, bool):
-                raise ValueError('Boolean is not a valid integer')
-            return int(value)
+                raise ValueError('整数项不能填写开关值')
+            try:
+                return int(value)
+            except (TypeError, ValueError) as exc:
+                raise ValueError('请填写有效整数') from exc
         case 'number':
             if isinstance(value, bool):
-                raise ValueError('Boolean is not a valid number')
-            parsed = float(value)
+                raise ValueError('数值项不能填写开关值')
+            try:
+                parsed = float(value)
+            except (TypeError, ValueError) as exc:
+                raise ValueError('请填写有效数字') from exc
             if not math.isfinite(parsed):
-                raise ValueError('Number must be finite')
+                raise ValueError('数值必须为有限数字')
             return parsed
         case 'boolean':
             if isinstance(value, bool):
@@ -63,37 +69,43 @@ def parse_typed_value(types: str, value: Any) -> Any:
                     return True
                 if low in ('false', '0'):
                     return False
-            raise ValueError(f'Invalid boolean value: {value!r}')
+            raise ValueError('开关项仅支持 true/false 或 1/0')
         case 'string' | 'enum' | 'multi_line':
             if value is None:
-                raise ValueError('String value cannot be null')
+                raise ValueError('文本值不能为空')
             text = str(value)
             if len(text) > 16384:
-                raise ValueError('String value exceeds maximum length')
+                raise ValueError('文本内容超出长度限制')
             return text
         case 'date_time':
             if not isinstance(value, str):
-                raise ValueError('date_time must be a string')
-            return datetime.strptime(value.strip(), '%Y-%m-%d %H:%M:%S')
+                raise ValueError('日期时间必须为 YYYY-MM-DD HH:MM:SS 格式')
+            try:
+                return datetime.strptime(value.strip(), '%Y-%m-%d %H:%M:%S')
+            except ValueError as exc:
+                raise ValueError('日期时间格式无效，应为 YYYY-MM-DD HH:MM:SS') from exc
         case 'time_delta':
             if not isinstance(value, str):
-                raise ValueError('time_delta must be a string')
+                raise ValueError('时间间隔必须为 "DD HH:MM:SS" 格式')
             m = _TIME_DELTA_RE.fullmatch(value.strip())
             if not m:
-                raise ValueError('Invalid time_delta format, expected "DD HH:MM:SS"')
+                raise ValueError('时间间隔格式无效，应为 "DD HH:MM:SS"（如 00 01:00:00）')
             days = int(m.group(1))
             hours = int(m.group(2))
             minutes = int(m.group(3))
             seconds = int(m.group(4))
             if not (0 <= hours <= 23 and 0 <= minutes <= 59 and 0 <= seconds <= 59):
-                raise ValueError('Invalid time_delta clock components')
+                raise ValueError('时间间隔的时分秒数值超出有效范围')
             return TimeDelta(days=days, hours=hours, minutes=minutes, seconds=seconds)
         case 'time':
             if not isinstance(value, str):
-                raise ValueError('time must be a string')
-            return datetime.strptime(value.strip(), '%H:%M:%S').time()
+                raise ValueError('时间必须为 HH:MM:SS 格式')
+            try:
+                return datetime.strptime(value.strip(), '%H:%M:%S').time()
+            except ValueError as exc:
+                raise ValueError('时间格式无效，应为 HH:MM:SS') from exc
         case _:
-            raise ValueError(f'Unsupported argument type: {types!r}')
+            raise ValueError(f'不支持的参数类型：{types}')
 
 
 # 仅由 Caddy 的已登录面板转发；账号操作仅接受同源 JSON。
@@ -160,7 +172,7 @@ def _validate_name_or_400(name: str) -> str:
     try:
         return ConfigManager.validate_config_name(name)
     except ValueError:
-        raise HTTPException(status_code=400, detail='Invalid config name')
+        raise HTTPException(status_code=400, detail='配置名称格式无效')
 
 
 @script_app.get('/test')
@@ -216,7 +228,7 @@ async def config_rename(old_name: str = '', new_name: str = ''):
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     if not ok:
-        raise HTTPException(status_code=400, detail='Rename failed')
+        raise HTTPException(status_code=400, detail='配置重命名失败')
     return True
 
 
@@ -226,7 +238,7 @@ async def config_delete(name: str = ''):
     delete config file
     """
     if name == '' or name == 'template':
-        raise HTTPException(status_code=400, detail='Delete failed')
+        raise HTTPException(status_code=400, detail='配置删除失败')
     _validate_name_or_400(name)
     if name in mm.script_process:
         if mm.script_process[name].state != ScriptState.INACTIVE:
@@ -237,7 +249,7 @@ async def config_delete(name: str = ''):
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     if not ok:
-        raise HTTPException(status_code=400, detail='Delete failed')
+        raise HTTPException(status_code=400, detail='配置删除失败')
     return True
 
 
@@ -282,7 +294,7 @@ async def script_start(script_name: str):
     try:
         await mm.start_process(script_name)
     except FileNotFoundError:
-        raise HTTPException(status_code=404, detail='Unknown instance')
+        raise HTTPException(status_code=404, detail='未找到对应的脚本实例')
     return {'ok': True}
 
 
@@ -316,8 +328,8 @@ async def set_script_task_value(
         parsed_value = parse_typed_value(types, value)
     except ValueError as exc:
         if is_sensitive_arg(group, argument):
-            raise HTTPException(status_code=400, detail='Argument type error for sensitive field')
-        raise HTTPException(status_code=400, detail=f'Argument type error: {exc}')
+            raise HTTPException(status_code=400, detail='敏感参数格式错误，请检查后重试')
+        raise HTTPException(status_code=400, detail=f'参数格式错误：{exc}')
 
     def _save() -> bool:
         config = mm.config_cache(script_name)
@@ -339,11 +351,11 @@ async def sync_next_run(script_name: str, task: str, target_dt: str = ''):
     _validate_name_or_400(script_name)
     available = await asyncio.to_thread(mm.all_script_files)
     if script_name not in available:
-        raise HTTPException(status_code=404, detail='Unknown instance')
+        raise HTTPException(status_code=404, detail='未找到对应的脚本实例')
     try:
         target = datetime.strptime(target_dt.strip(), '%Y-%m-%d %H:%M:%S') if target_dt and target_dt.strip() else None
     except ValueError:
-        raise HTTPException(status_code=400, detail='Invalid target_dt format, expected YYYY-MM-DD HH:MM:SS')
+        raise HTTPException(status_code=400, detail='时间格式无效，应为 YYYY-MM-DD HH:MM:SS')
 
     def _apply():
         config = mm.config_cache(script_name)
@@ -395,10 +407,10 @@ async def recent_log(script_name: str):
     try:
         ConfigManager.validate_config_name(script_name)
     except ValueError:
-        raise HTTPException(status_code=404, detail="Unknown instance")
+        raise HTTPException(status_code=404, detail="未找到对应的脚本实例")
     text = await asyncio.to_thread(_read_recent_log_sync, script_name)
     if text is None:
-        raise HTTPException(status_code=404, detail="Unknown instance")
+        raise HTTPException(status_code=404, detail="未找到对应的脚本实例")
     return PlainTextResponse(text, headers={"Cache-Control": "private, no-store"})
 
 

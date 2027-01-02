@@ -160,11 +160,25 @@
 }
 
 .ys-role-top {
+  width: 100%;
+  min-height: 36px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
   min-width: 0;
+  padding: 2px 4px;
+  margin: -2px -4px;
+  border-radius: 8px;
+  text-align: left;
+}
+
+.ys-role-top:hover {
+  background: var(--subrail);
+}
+
+.ys-role-top:active {
+  transform: scale(.99);
 }
 
 .ys-role-id {
@@ -1341,22 +1355,70 @@
     grid-template-columns: 1fr;
     gap: 8px;
   }
+  .ys-kekkai-strip {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 4px;
+    padding: 7px 9px;
+  }
+  .ys-kk-sep {
+    display: none;
+  }
+  .ys-kk-item {
+    flex: none;
+    gap: 8px;
+  }
+  .ys-kk-v {
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+  }
   .dk-rounds-grid {
     grid-template-columns: 1fr;
+  }
+  .rt-chart-top {
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+  .rt-readout {
+    flex-wrap: wrap;
+  }
+  .rt-chart-hint {
+    white-space: normal;
+  }
+  .rt-axis-y,
+  .rt-axis-x {
+    font-size: 12.5px;
+  }
+  .rt-end-lbl {
+    font-size: 11px;
   }
   .rt-leg-strip {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 2px 6px;
+    gap: 4px 6px;
   }
   .rt-leg-chip {
+    min-height: 40px;
     justify-content: flex-start;
-    padding: 2px 3px;
+    padding: 4px 6px;
   }
   .rt-leg-name {
     margin-right: auto;
   }
   .rt-select {
-    max-width: 112px;
+    min-height: 40px;
+    max-width: 124px;
+  }
+  .rt-day-btn {
+    min-height: 38px;
+    min-width: 44px;
+  }
+  .rt-mtab {
+    min-height: 40px;
+  }
+  .rt-back-all-btn {
+    min-height: 38px;
+    padding: 0 12px;
   }
 }

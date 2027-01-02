@@ -200,7 +200,7 @@ export function renderCtrlCard() {
           ? `${first.name} 的授权已过期`
           : `${bad.length} 个角色待处理 · ${first.name} 授权过期`;
       $("ctrlAlertGo").innerHTML = "去授权" + chevRightSvg(13);
-      alertActionHandler = () => callbacks.openReauthSheet(first, true);
+      alertActionHandler = () => callbacks.openReauthSheet(first, false);
     } else {
       $("ctrlAlertText").textContent = hard
         ? `${bad.length} 个角色待核对 · ${first.name}${firstTask ? " · " + firstTask : " · 已熔断"}`

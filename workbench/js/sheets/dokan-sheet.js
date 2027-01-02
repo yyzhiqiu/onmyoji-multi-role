@@ -134,7 +134,7 @@ function renderDokanSheet() {
   const kpiHtml =
     `<div class="dk-kpis">` +
     `<div class="dk-kpi"><span>战报场次</span><strong class="num">${sm.totalRounds} 场 / ${sm.totalDays} 天</strong></div>` +
-    `<div class="dk-kpi"><span>10分大退命中率</span><strong class="num dk-tone-${sm.hitRateText === "—" ? "muted" : "ok"}">${esc(sm.hitRateText)}</strong><small class="num">${sm.hitCount}命中 · ${sm.missCount}续打</small></div>` +
+    `<div class="dk-kpi"><span>10分大退命中率</span><strong class="num dk-tone-${sm.hitRateText === "—" ? "muted" : "ok"}">${esc(sm.hitRateText)}</strong><small class="num">${sm.hitCount}命中 · ${sm.missCount}续打${sm.handoffCount ? ` · ${sm.handoffCount}托管` : ""}</small></div>` +
     `<div class="dk-kpi"><span>场均赏金</span><strong class="num">${esc(String(sm.avgBountyWan))} 万</strong></div>` +
     `<div class="dk-kpi"><span>场均防守</span><strong class="num">${sm.avgDefensePeople > 0 ? `${sm.avgDefensePeople} 人` : "—"}</strong></div>` +
     `</div>`;
@@ -250,6 +250,11 @@ async function fetchDokanReport() {
   const seq = ++dokanOpenSeq;
   ctx.loading = true;
   ctx.error = "";
+  const refBtn = $("dokanRefresh");
+  if (refBtn) {
+    refBtn.disabled = true;
+    refBtn.textContent = "刷新中…";
+  }
   renderDokanSheet();
   try {
     const res = await api.fetchJSON("/role-catalog/dokan-report?days=14", "GET");
@@ -261,6 +266,10 @@ async function fetchDokanReport() {
   } finally {
     if (seq !== dokanOpenSeq) return;
     ctx.loading = false;
+    if (refBtn) {
+      refBtn.disabled = false;
+      refBtn.textContent = "刷新战报";
+    }
     renderDokanSheet();
   }
 }

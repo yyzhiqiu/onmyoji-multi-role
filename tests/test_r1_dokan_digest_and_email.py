@@ -229,9 +229,13 @@ class TestDokanDigestAndReport(unittest.TestCase):
             sm = report["summary"]
             self.assertEqual(sm["total_rounds"], 3)
             self.assertEqual(sm["total_days"], 2)
-            self.assertEqual(sm["hit_count"], 2)
+            self.assertEqual(sm["hit_count"], 1)
             self.assertEqual(sm["miss_count"], 1)
-            self.assertEqual(sm["force_close_hit_rate"], 66.7)
+            self.assertEqual(sm["handoff_count"], 1)
+            self.assertEqual(sm["force_close_samples"], 2)
+            self.assertEqual(sm["force_close_hit_rate"], 50.0)
+            self.assertEqual(sm["total_bounty_wan"], 960)
+            self.assertEqual(sm["avg_defense_people"], 142.7)
             self.assertEqual(sm["total_medals"], 250)
             self.assertEqual(sm["total_gold"], 270000)
 

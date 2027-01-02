@@ -2,6 +2,7 @@ import { fmtElapsed } from "../core/format.js";
 import { loadCatalog } from "../services/poller.js";
 import { api, state } from "../state/store.js";
 import { $ } from "../ui/dom.js";
+import { confirmDialog } from "../ui/confirm-modal.js";
 import { toast } from "../ui/toast.js";
 
 let scanTimer = null;
@@ -82,9 +83,14 @@ async function pollScanLoop() {
 
 async function startScan() {
   if (scanPolling) return;
-  const confirmed = window.confirm(
-    "扫描识别角色将依次切换并识别游戏内角色，最长可能需要约 6 分钟。确定开始扫描吗？",
-  );
+  const confirmed = await confirmDialog({
+    title: "开始扫描识别游戏角色？",
+    message: "系统将依次切换并识别游戏内角色，最长可能需要约 6 分钟。",
+    detail: "扫描期间可正常浏览工作台，或点击「后台运行」收起进度条。",
+    confirmText: "开始扫描",
+    cancelText: "取消",
+    tone: "primary",
+  });
   if (!confirmed) return;
 
   scanDismissed = false;

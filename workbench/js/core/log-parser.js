@@ -1,11 +1,44 @@
 import { LOG_TASK_ZH } from "./i18n.js";
 
-const HISTORY_LINE_RE = /^(\d{2,4}-\d{2}(?:-\d{2})?\s+\d{2}:\d{2}(?::\d{2})?)\s{2,}([A-Za-z0-9_]+)\s{2,}(.+)$/;
+const HISTORY_LINE_RE = /^(\d{2,4}-\d{2}(?:-\d{2})?\s+\d{2}:\d{2}(?::\d{2})?)\s{2,}(\S+(?:\s\S+)*)\s{2,}(.+)$/;
 const STRUCTURED_LOG_RE =
   /^(?:(\d{4}-\d{2}-\d{2})\s+)?(\d{2}:\d{2}:\d{2})(?:\.\d+)?(?:\s*\|\s*[^|]+\|\s*|\s*\|\s*|\s{2,})(信息|警告|提醒|错误|异常|严重错误|严重|调试|INFO|WARNING|WARN|ERROR|CRITICAL|DEBUG)(?:\s*\|\s*|\s+)(.*)$/i;
 const ERR_TONE_RE = /待核对|异常|失败|停止|熔断|授权已过期|ERROR|CRITICAL|Traceback|Exception/i;
-const WARN_TONE_RE = /已跳过|延后|待复查|未完成|冷却|中断|超时|无进攻次数|WARNING|WARN\b|提醒/i;
+const WARN_TONE_RE = /已跳过|延后|待复查|未完成|冷却|中断|超时|无进攻次数|WARNING|WARN\b|提醒|False battle|Lose battle|Battle failed/i;
 const OK_TONE_RE = /战斗胜利|已领取战斗奖励|100%\s*攻破|身份核对通过|上卡成功|寄养成功|已激活|已攻破|Win battle|Get all reward/i;
+
+const ZH_TO_TASK_CODE = (() => {
+  const map = Object.create(null);
+  const aliases = {
+    结界寄养: "KekkaiUtilize",
+    结界养卡: "KekkaiActivation",
+    道馆: "Dokan",
+    逢魔: "DemonEncounter",
+    个突: "RealmRaid",
+    寮突: "RyouToppa",
+    结界突破: "RealmRaid",
+    阴阳寮突破: "RyouToppa",
+    每周白嫖: "WeeklyTrifles",
+    大富翁: "RichMan",
+  };
+  Object.keys(aliases).forEach((zh) => {
+    map[zh] = aliases[zh];
+  });
+  Object.entries(LOG_TASK_ZH).forEach(([code, zh]) => {
+    // Only map PascalCase task codes (skip lowercase config groups and category titles with spaces)
+    if (/^[A-Z][A-Za-z0-9_]*$/.test(code) && !/^Dokan_R\d+_/.test(code) && typeof zh === "string" && zh) {
+      if (!map[zh]) map[zh] = code;
+    }
+  });
+  return map;
+})();
+
+export function resolveTaskCode(nameOrCode) {
+  const raw = String(nameOrCode || "").trim();
+  if (!raw) return "";
+  if (LOG_TASK_ZH[raw] && /^[A-Z][A-Za-z0-9_]*$/.test(raw)) return raw;
+  return ZH_TO_TASK_CODE[raw] || raw;
+}
 
 function parseShanghaiLogSec(dateStr, timeStr) {
   if (!dateStr || !timeStr) return 0;
@@ -172,7 +205,7 @@ export function humanizeLogMessage(rawMsg, { concise = true } = {}) {
 
   if (/^Prepare stage finish$/i.test(msg)) return "已进入战斗";
   if (/^Win battle$/i.test(msg)) return "战斗胜利";
-  if (/^(?:Lose battle|Battle failed)$/i.test(msg)) return "战斗失败";
+  if (/^(?:Lose battle|Battle failed|False battle)$/i.test(msg)) return "战斗失败";
   if (/^Get all reward$/i.test(msg)) return "已领取战斗奖励";
   if (/^Lock team\.?$/i.test(msg)) return "已锁定阵容";
   if (/^Unlock team\.?$/i.test(msg)) return "已解锁阵容";
@@ -291,16 +324,22 @@ export function parseRecentLogPayload(txt, translateFn) {
       strayLines.push(line);
       continue;
     }
+    const rawTask = m[2].trim();
+    const taskCode = resolveTaskCode(rawTask);
     const st = m[3].trim();
     const tone = /待核对|异常|失败|停止/.test(st)
       ? "err"
       : /已跳过|延后|待复查|未完成|冷却|中断/.test(st)
         ? "warn"
         : "";
+    const taskZh =
+      taskCode !== rawTask
+        ? trFn(taskCode, rawTask)
+        : trFn(rawTask, LOG_TASK_ZH[rawTask] || rawTask);
     items.push({
       stamp: m[1],
-      task: m[2],
-      taskZh: trFn(m[2], LOG_TASK_ZH[m[2]] || m[2]),
+      task: taskCode,
+      taskZh,
       status: st,
       tone,
     });

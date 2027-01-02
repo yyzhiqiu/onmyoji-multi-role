@@ -1,8 +1,9 @@
 import { esc, shanghaiNow } from "../core/format.js";
 import { buildMatrixView } from "../core/ops-model.js";
 import { loadBoard, loadCatalog, refreshAll } from "../services/poller.js";
-import { api, data, rvState, rvTr } from "../state/store.js";
+import { api, data, roleById, rvState, rvTr } from "../state/store.js";
 import { $ } from "../ui/dom.js";
+import { confirmDialog } from "../ui/confirm-modal.js";
 import { closeOverlay, isOverlayOpen, openOverlay, registerOverlay } from "../ui/overlay.js";
 import { toast } from "../ui/toast.js";
 
@@ -58,7 +59,7 @@ export function renderMatrixSheet() {
             `<button type="button" class="mx-tog${c.enable ? " on" : ""}" role="switch" aria-checked="${c.enable ? "true" : "false"}" aria-label="${esc(`${row.name} ${c.label}`)}" data-mx-toggle-pid="${esc(c.pid)}" data-mx-toggle-task="${esc(c.task)}" data-mx-toggle-next="${c.enable ? "0" : "1"}"${busy ? " disabled" : ""}>${c.running ? "运行中" : c.enable ? "已开" : "关闭"}</button>` +
             `<div class="mx-cell-meta">` +
             `<button type="button" class="mx-open-link num" data-mx-open-pid="${esc(c.pid)}" data-mx-open-task="${esc(c.task)}" title="打开参数配置">${esc(c.enable && c.nextShort ? c.nextShort : "配置")}</button>` +
-            `<button type="button" class="mx-run-btn" data-mx-run-pid="${esc(c.pid)}" data-mx-run-task="${esc(c.task)}" title="立即执行一次（设为当前时间）"${runBusy ? " disabled" : ""}>⚡</button>` +
+            `<button type="button" class="mx-run-btn" data-mx-run-pid="${esc(c.pid)}" data-mx-run-task="${esc(c.task)}" data-mx-run-enabled="${c.enable ? "1" : "0"}" title="立即执行一次（设为当前时间）"${runBusy ? " disabled" : ""}>⚡</button>` +
             `</div></div></td>`
           );
         })
@@ -73,10 +74,22 @@ export function renderMatrixSheet() {
     .join("");
 
   body.innerHTML =
-    `<div class="mx-wrap"><table class="mx-table">` +
+    `<div class="mx-wrap-outer" id="mxWrapOuter"><div class="mx-wrap" id="mxWrap"><table class="mx-table">` +
     `<thead><tr><th class="mx-corner">角色</th>${headCols}</tr></thead>` +
     `<tbody>${bodyRows}</tbody>` +
-    `</table></div>`;
+    `</table></div></div>`;
+
+  const wrapOuter = $("mxWrapOuter");
+  const wrap = $("mxWrap");
+  if (wrapOuter && wrap) {
+    const syncFade = () => {
+      const canScroll = wrap.scrollWidth - wrap.clientWidth > 4;
+      const atEnd = wrap.scrollLeft + wrap.clientWidth >= wrap.scrollWidth - 4;
+      wrapOuter.classList.toggle("has-more-right", canScroll && !atEnd);
+    };
+    wrap.addEventListener("scroll", syncFade, { passive: true });
+    requestAnimationFrame(syncFade);
+  }
 }
 
 export function refreshMatrixSheetIfOpen() {
@@ -141,6 +154,20 @@ async function handleColToggle(task, nextEnable) {
   const view = buildMatrixView(board && board.matrix, data.lastRoles, board && board.live);
   if (!view || !view.rows.length) return;
   const pids = view.rows.map((r) => r.pid);
+  const taskName = rvTr(task, task);
+  const confirmed = await confirmDialog({
+    title: nextEnable
+      ? `对全部 ${pids.length} 个角色开启「${taskName}」？`
+      : `对全部 ${pids.length} 个角色停用「${taskName}」？`,
+    message: nextEnable
+      ? "所有角色都将开启该任务并按各自计划参与调度。"
+      : "所有角色都将停用该任务，不再自动执行。",
+    confirmText: nextEnable ? "全部开启" : "全部停用",
+    cancelText: "取消",
+    tone: nextEnable ? "primary" : "danger",
+  });
+  if (!confirmed) return;
+
   busyKeys.add(key);
   showMatrixErr("");
   renderMatrixSheet();
@@ -156,7 +183,7 @@ async function handleColToggle(task, nextEnable) {
     if (failed) {
       showMatrixErr(`部分角色更新失败（${failed}/${pids.length}），请刷新重试`);
     } else {
-      toast(`已对全部 ${pids.length} 个角色${nextEnable ? "开启" : "暂停"}「${rvTr(task, task)}」`);
+      toast(`已对全部 ${pids.length} 个角色${nextEnable ? "开启" : "暂停"}「${taskName}」`);
     }
   } catch (e) {
     showMatrixErr((e && e.message) || "批量操作失败");
@@ -166,9 +193,26 @@ async function handleColToggle(task, nextEnable) {
   }
 }
 
-async function handleRunNow(pid, task) {
+async function handleRunNow(pid, task, isEnabled = true) {
   const key = `run:${pid}:${task}`;
   if (busyKeys.has(key)) return;
+  const role = roleById(pid);
+  const roleName = (role && role.name) || pid;
+  const taskName = rvTr(task, task);
+  const confirmed = await confirmDialog({
+    title: `立即运行「${roleName} · ${taskName}」？`,
+    message: isEnabled
+      ? "将把该任务下次运行时间设为现在并排入就绪队列。"
+      : "该任务当前处于关闭状态！确认后将同时自动启用该任务，并把下次运行时间设为现在。",
+    detail: isEnabled
+      ? ""
+      : `注意：此操作会开启「${roleName}」的「${taskName}」开关并立即排入调度队列。`,
+    confirmText: isEnabled ? "立即运行" : "启用并立即运行",
+    cancelText: "取消",
+    tone: isEnabled ? "primary" : "danger",
+  });
+  if (!confirmed) return;
+
   busyKeys.add(key);
   showMatrixErr("");
   renderMatrixSheet();
@@ -178,7 +222,7 @@ async function handleRunNow(pid, task) {
     await api.saveTaskArg(pid, task, "scheduler", "next_run", "date_time", nowStr);
     invalidateRoleTaskCache(pid, task);
     await refreshAll();
-    toast(`已将「${rvTr(task, task)}」设为立即执行`);
+    toast(`已将「${roleName} · ${taskName}」设为立即执行`);
   } catch (e) {
     showMatrixErr((e && e.message) || "设置立即执行失败");
   } finally {
@@ -194,8 +238,20 @@ export function initMatrixSheet() {
   const refreshBtn = $("matrixRefresh");
   if (refreshBtn) {
     refreshBtn.addEventListener("click", async () => {
-      await Promise.all([loadBoard(), loadCatalog(false)]);
-      renderMatrixSheet();
+      if (refreshBtn.disabled) return;
+      refreshBtn.disabled = true;
+      refreshBtn.textContent = "刷新中…";
+      showMatrixErr("");
+      try {
+        await Promise.all([loadBoard(), loadCatalog(false)]);
+        renderMatrixSheet();
+        toast("矩阵状态已同步");
+      } catch (e) {
+        showMatrixErr((e && e.message) || "刷新失败，请稍后重试");
+      } finally {
+        refreshBtn.disabled = false;
+        refreshBtn.textContent = "刷新状态";
+      }
     });
   }
 
@@ -221,7 +277,8 @@ export function initMatrixSheet() {
       if (runBtn && !runBtn.disabled) {
         const pid = runBtn.getAttribute("data-mx-run-pid");
         const task = runBtn.getAttribute("data-mx-run-task");
-        if (pid && task) handleRunNow(pid, task);
+        const isEnabled = runBtn.getAttribute("data-mx-run-enabled") !== "0";
+        if (pid && task) handleRunNow(pid, task, isEnabled);
         return;
       }
       const openBtn = e.target.closest("[data-mx-open-pid]");

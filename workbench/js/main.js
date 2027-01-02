@@ -28,6 +28,7 @@ import {
   renderRvCatalog,
   renderRvHeader,
   renderRvHero,
+  stopRvPolling,
   tickRvCountdowns,
 } from "./features/role-catalog.js";
 import {
@@ -111,6 +112,7 @@ import {
   state,
 } from "./state/store.js";
 import { $, showAuthExpiredBanner, showErr } from "./ui/dom.js";
+import { initConfirmModal } from "./ui/confirm-modal.js";
 import { moonSvg, sunSvg } from "./ui/icons.js";
 import { closeAllOverlays, closeTopOverlay, hasOpenSheet, initOverlaySystem } from "./ui/overlay.js";
 import { toast } from "./ui/toast.js";
@@ -199,6 +201,7 @@ function wireModuleCallbacks() {
 
   onAuthExpired((err) => {
     stopBoardPolling();
+    stopRvPolling();
     stopScanUi();
     pauseClock();
     showAuthExpiredBanner(
@@ -281,7 +284,7 @@ function bindGlobalClicks() {
     const ra = e.target.closest("[data-reauth]");
     if (ra) {
       e.stopPropagation();
-      openReauthSheet(roleById(ra.getAttribute("data-reauth")), true);
+      openReauthSheet(roleById(ra.getAttribute("data-reauth")), false);
       return;
     }
 
@@ -424,7 +427,7 @@ function bindGlobalClicks() {
     if (ysFocus) {
       focusResourceTrend({
         pid: ysFocus.getAttribute("data-ys-focus-pid") || "all",
-        metric: ysFocus.getAttribute("data-ys-focus-metric") || "jade",
+        metric: ysFocus.getAttribute("data-ys-focus-metric") || "",
       });
       return;
     }
@@ -711,8 +714,15 @@ function bindGlobalKeyboardAndToolbar() {
           refreshDailyYieldCard(true),
           refreshResourceTrends(true),
         ]);
-        toast("已同步最新状态");
-      } catch (_) {
+        if (data.boardErrText) {
+          toast("部分状态同步失败，请稍后重试");
+        } else {
+          toast("已同步最新状态");
+        }
+      } catch (err) {
+        if (!err || !err.isAuthExpired) {
+          toast("刷新失败：" + ((err && err.message) || "请稍后重试"));
+        }
       } finally {
         btnRefresh.classList.remove("spinning");
         btnRefresh.disabled = false;
@@ -798,6 +808,7 @@ async function initPicker() {
 async function boot() {
   wireModuleCallbacks();
   initOverlaySystem();
+  initConfirmModal();
   initPreview();
   initScan();
   initCtrlCard();

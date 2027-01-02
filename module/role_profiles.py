@@ -113,42 +113,61 @@ def diagnostic_frame_path(pid, task):
 
 
 _DIAG_FILE_RE = re.compile(r'^(r[0-9a-f]{24})-([A-Za-z0-9_]+)\.(jpg|png)$')
+_DIAG_DIR_CACHE: tuple[str, int, dict[str, list[dict]]] | None = None
 
 
 def list_role_diagnostics(visible_pids=None) -> dict[str, list[dict]]:
-    """列出各角色现有排障现场截图（按时间倒序），供工作台日志与动态面板直接预览。"""
+    """列出各角色现有排障现场截图（按目录 mtime_ns 缓存，按时间倒序），供工作台日志与动态面板直接预览。"""
+    global _DIAG_DIR_CACHE
     folder = D / 'diagnostics'
-    if not folder.is_dir():
-        return {}
-    allowed = set(visible_pids) if visible_pids is not None else None
-    by_pid_task: dict[tuple[str, str], dict] = {}
     try:
-        entries = list(folder.iterdir())
+        folder_st = folder.stat()
     except OSError:
+        _DIAG_DIR_CACHE = None
         return {}
-    for entry in entries:
-        m = _DIAG_FILE_RE.fullmatch(entry.name)
-        if not m:
-            continue
-        pid, task, _ = m.groups()
-        if allowed is not None and pid not in allowed:
-            continue
+    if not folder.is_dir():
+        _DIAG_DIR_CACHE = None
+        return {}
+
+    folder_key = str(folder)
+    dir_mtime_ns = folder_st.st_mtime_ns
+    cached = _DIAG_DIR_CACHE
+    if cached is not None and cached[0] == folder_key and cached[1] == dir_mtime_ns:
+        grouped = cached[2]
+    else:
+        by_pid_task: dict[tuple[str, str], dict] = {}
         try:
-            if not entry.is_file() or entry.is_symlink():
-                continue
-            st = entry.stat()
+            entries = list(folder.iterdir())
         except OSError:
-            continue
-        item = {'task': task, 'at': int(st.st_mtime), 'size': int(st.st_size)}
-        prev = by_pid_task.get((pid, task))
-        if prev is None or item['at'] >= prev['at']:
-            by_pid_task[(pid, task)] = item
-    grouped: dict[str, list[dict]] = {}
-    for (pid, _), item in by_pid_task.items():
-        grouped.setdefault(pid, []).append(item)
-    for items in grouped.values():
-        items.sort(key=lambda x: (-x['at'], x['task']))
-    return grouped
+            return {}
+        for entry in entries:
+            m = _DIAG_FILE_RE.fullmatch(entry.name)
+            if not m:
+                continue
+            pid, task, _ = m.groups()
+            try:
+                if not entry.is_file() or entry.is_symlink():
+                    continue
+                st = entry.stat()
+            except OSError:
+                continue
+            item = {'task': task, 'at': int(st.st_mtime), 'size': int(st.st_size)}
+            prev = by_pid_task.get((pid, task))
+            if prev is None or item['at'] >= prev['at']:
+                by_pid_task[(pid, task)] = item
+        grouped = {}
+        for (pid, _), item in by_pid_task.items():
+            grouped.setdefault(pid, []).append(item)
+        for items in grouped.values():
+            items.sort(key=lambda x: (-x['at'], x['task']))
+        _DIAG_DIR_CACHE = (folder_key, dir_mtime_ns, grouped)
+
+    allowed = set(visible_pids) if visible_pids is not None else None
+    return {
+        pid: [dict(x) for x in items]
+        for pid, items in grouped.items()
+        if allowed is None or pid in allowed
+    }
 
 
 def _task_translations():
@@ -443,6 +462,44 @@ _DELEGATION_ITEMS = (
     ('miyoshino', '接送弥助'),
     ('strange_trace', '奇怪的痕迹'),
 )
+_WEEKDAY_SHORT_CN = {1: '一', 2: '二', 3: '三', 4: '四', 5: '五', 6: '六', 7: '日'}
+_RICHMAN_ROOMS = (
+    ('guild_store', '寮商店'),
+    ('medal_room', '勋章'),
+    ('honor_room', '荣誉'),
+    ('friendship_points', '友情'),
+    ('charisma', '魅力'),
+    ('special_room', '特殊'),
+    ('thousand_things', '千物'),
+    ('scales', '蛇皮'),
+    ('bondlings', '契灵'),
+    ('shrine', '神龛'),
+    ('consignment', '寄售'),
+)
+
+
+def _format_dokan_weekdays(raw) -> str:
+    tokens = re.findall(r'[1-7]', str(raw or ''))
+    days = sorted({int(t) for t in tokens})
+    if not days or len(days) == 7:
+        return '每日'
+    return '周' + '/'.join(_WEEKDAY_SHORT_CN[d] for d in days)
+
+
+def _format_limit_time_short(raw) -> str:
+    text = str(raw or '').strip()
+    m = re.match(r'^(\d{1,2}):(\d{2})(?::(\d{2}))?$', text)
+    if not m:
+        return ''
+    hh, mm = int(m.group(1)), int(m.group(2))
+    total_min = hh * 60 + mm
+    if total_min <= 0:
+        return ''
+    if hh > 0 and mm == 0:
+        return f'限时{hh}小时'
+    if hh > 0:
+        return f'限时{hh}小时{mm}分'
+    return f'限时{mm}分'
 
 
 def task_rule_summaries(cfg_dict):
@@ -555,6 +612,91 @@ def task_rule_summaries(cfg_dict):
             parts.append('阴界大退')
         if parts:
             out['Hunt'] = (ht_en, ' · '.join(parts))
+
+    dk = cfg_dict.get('dokan')
+    if isinstance(dk, dict):
+        dk_en = bool((dk.get('scheduler') or {}).get('enable', False))
+        wcfg = dk.get('welfare_dokan_config') or {}
+        dcfg = dk.get('dokan_config') or {}
+        acfg = dk.get('attack_count_config') or {}
+        if isinstance(wcfg, dict) and wcfg.get('enable'):
+            parts = ['福利寮', _format_dokan_weekdays(wcfg.get('patrol_weekdays'))]
+            st_t = str(wcfg.get('patrol_start_time') or '20:25').strip()[:5]
+            en_t = str(wcfg.get('patrol_end_time') or '21:20').strip()[:5]
+            if st_t and en_t:
+                parts.append(f'{st_t}-{en_t}')
+            max_r = wcfg.get('daily_max_rounds', 2)
+            if isinstance(max_r, int) and not isinstance(max_r, bool) and max_r > 0:
+                parts.append(f'{max_r}场')
+            if wcfg.get('force_close_battle_enable', True):
+                wmin = wcfg.get('force_close_wait_minutes', 10)
+                parts.append(f'大退{wmin}分' if isinstance(wmin, int) and wmin > 0 else '大退托管')
+            out['Dokan'] = (dk_en, ' · '.join(parts))
+        else:
+            parts = ['常规道馆']
+            if isinstance(dcfg, dict) and dcfg.get('monday_to_thursday'):
+                parts.append('周一至四')
+            if isinstance(acfg, dict):
+                dc = acfg.get('daily_attack_count')
+                if isinstance(dc, int) and not isinstance(dc, bool) and dc > 0:
+                    parts.append(f'{dc}场')
+            if isinstance(dcfg, dict) and dcfg.get('try_start_dokan'):
+                parts.append('自动开馆')
+            out['Dokan'] = (dk_en, ' · '.join(parts))
+
+    rt = cfg_dict.get('ryou_toppa')
+    if isinstance(rt, dict):
+        rt_en = bool((rt.get('scheduler') or {}).get('enable', False))
+        rc = rt.get('raid_config') or {}
+        if isinstance(rc, dict):
+            parts = []
+            nxt_t = str(rc.get('next_ryoutoppa_time') or '').strip()[:5]
+            if nxt_t and ':' in nxt_t:
+                try:
+                    hr = int(nxt_t.split(':', 1)[0])
+                    parts.append(f'晚间 {nxt_t}' if hr >= 21 else f'{nxt_t} 起')
+                except ValueError:
+                    parts.append(nxt_t)
+            lcnt = rc.get('limit_count')
+            if isinstance(lcnt, int) and not isinstance(lcnt, bool) and lcnt > 0:
+                parts.append(f'上限{lcnt}次')
+            ltime = _format_limit_time_short(rc.get('limit_time'))
+            if ltime:
+                parts.append(ltime)
+            if rc.get('ryou_access'):
+                parts.append('可开寮')
+            if parts:
+                out['RyouToppa'] = (rt_en, ' · '.join(parts))
+
+    rm = cfg_dict.get('rich_man')
+    if isinstance(rm, dict):
+        rm_en = bool((rm.get('scheduler') or {}).get('enable', False))
+        picked = [
+            label for key, label in _RICHMAN_ROOMS
+            if isinstance(rm.get(key), dict) and rm[key].get('enable')
+        ]
+        if not picked:
+            rm_txt = '未启用子商店'
+        elif len(picked) <= 4:
+            rm_txt = ' / '.join(picked)
+        else:
+            rm_txt = ' / '.join(picked[:3]) + f' 等{len(picked)}项'
+        out['RichMan'] = (rm_en, rm_txt)
+
+    wt = cfg_dict.get('weekly_trifles')
+    if isinstance(wt, dict):
+        wt_en = bool((wt.get('scheduler') or {}).get('enable', False))
+        tr = wt.get('trifles') or {}
+        if isinstance(tr, dict):
+            parts = []
+            if tr.get('share_collect'):
+                parts.append('图鉴分享')
+            if tr.get('save_touch_fish'):
+                parts.append('每周摸鱼')
+            ba = tr.get('broken_amulet')
+            if isinstance(ba, int) and not isinstance(ba, bool) and ba > 0:
+                parts.append(f'厕纸{ba}张')
+            out['WeeklyTrifles'] = (wt_en, ' · '.join(parts) if parts else '未勾选子项')
 
     return out
 

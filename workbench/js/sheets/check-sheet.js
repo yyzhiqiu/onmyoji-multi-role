@@ -2,6 +2,7 @@ import { esc, hm, mdHm } from "../core/format.js";
 import { refreshAll } from "../services/poller.js";
 import { api, rvState } from "../state/store.js";
 import { $, $all } from "../ui/dom.js";
+import { confirmDialog } from "../ui/confirm-modal.js";
 import { chevRightSvg, extLinkSvg, imagePlaceholderSvg } from "../ui/icons.js";
 import { closeOverlay, openOverlay, registerOverlay } from "../ui/overlay.js";
 import { toast } from "../ui/toast.js";
@@ -213,7 +214,7 @@ function renderSheetContent() {
     reauthMain.textContent = "扫码重新授权";
     reauthMain.addEventListener("click", () => {
       closeCheckSheet();
-      if (callbacks.openReauth) callbacks.openReauth(r, true);
+      if (callbacks.openReauth) callbacks.openReauth(r, false);
     });
     const manualSub = document.createElement("button");
     manualSub.type = "button";
@@ -237,7 +238,7 @@ function renderSheetContent() {
     mainBtn.className = "btn-main";
     mainBtn.textContent = "确认并恢复调度";
     mainBtn.addEventListener("click", () =>
-      submitSheetAck({ action: "ack", resume: true }, `${r.name} 已确认并恢复调度`),
+      submitSheetAck({ action: "ack", resume: true }, `${r.name} 已确认并恢复调度`, mainBtn),
     );
     const subBtn = document.createElement("button");
     subBtn.type = "button";
@@ -254,6 +255,7 @@ function renderSheetContent() {
         submitSheetAck(
           { action: "retry", task: cur.task, resume: true, notice_id: cur.id || null },
           "已安排补跑并恢复调度",
+          rerunLink,
         ),
       );
       links.appendChild(rerunLink);
@@ -261,9 +263,17 @@ function renderSheetContent() {
     const clearLink = document.createElement("button");
     clearLink.type = "button";
     clearLink.textContent = "仅清除标记";
-    clearLink.addEventListener("click", () =>
-      submitSheetAck({ action: "ack", resume: false }, `${r.name} 已清除异常标记`),
-    );
+    clearLink.addEventListener("click", async () => {
+      const ok = await confirmDialog({
+        title: `仅清除「${r.name}」的异常标记？`,
+        message: "将清除异常熔断标记，但该角色调度仍保持暂停状态，需手动开启后才会恢复运行。",
+        confirmText: "仅清除标记",
+        cancelText: "取消",
+        tone: "danger",
+      });
+      if (!ok) return;
+      submitSheetAck({ action: "ack", resume: false }, `${r.name} 已清除异常标记`, clearLink);
+    });
     const sp = document.createElement("span");
     sp.className = "sp";
     links.append(sp, clearLink);
@@ -276,6 +286,7 @@ function renderSheetContent() {
       submitSheetAck(
         { action: "retry", task: cur.task, notice_id: cur.id || null },
         `已安排补跑：${r.name} · ${cur.task_name || cur.task}`,
+        rerunMain,
       ),
     );
     const ackSub = document.createElement("button");
@@ -286,6 +297,7 @@ function renderSheetContent() {
       submitSheetAck(
         { action: "ack", resume: false, notice_id: cur.id || null },
         `${r.name} 已核对`,
+        ackSub,
       ),
     );
     acts.append(rerunMain, ackSub);
@@ -294,9 +306,17 @@ function renderSheetContent() {
       const allAck = document.createElement("button");
       allAck.type = "button";
       allAck.textContent = "全部已读";
-      allAck.addEventListener("click", () =>
-        submitSheetAck({ action: "ack", resume: false }, `${r.name} 已全部核对`),
-      );
+      allAck.addEventListener("click", async () => {
+        const ok = await confirmDialog({
+          title: `将「${r.name}」的 ${items.length} 条提醒全部标记已读？`,
+          message: "将一次性清除该角色全部未读提醒，不会自动补跑已跳过的任务。",
+          confirmText: "全部已读",
+          cancelText: "取消",
+          tone: "danger",
+        });
+        if (!ok) return;
+        submitSheetAck({ action: "ack", resume: false }, `${r.name} 已全部核对`, allAck);
+      });
       links.appendChild(allAck);
     }
     const sp2 = document.createElement("span");
@@ -312,7 +332,7 @@ function renderSheetContent() {
     okBtn.className = "btn-main";
     okBtn.textContent = "我知道了";
     okBtn.addEventListener("click", () =>
-      submitSheetAck({ action: "ack", resume: false }, `${r.name} 已核对`),
+      submitSheetAck({ action: "ack", resume: false }, `${r.name} 已核对`, okBtn),
     );
     const laterBtn = document.createElement("button");
     laterBtn.type = "button";
@@ -353,11 +373,13 @@ export function closeCheckSheet() {
   closeOverlay("checkSheet");
 }
 
-async function submitSheetAck(payload, okMsg) {
+async function submitSheetAck(payload, okMsg, triggerBtn = null) {
   if (!sheetCtx.role || sheetCtx.busy) return;
   sheetCtx.busy = true;
   $("sheetError").hidden = true;
   $("sheetError").textContent = "";
+  const origLabel = triggerBtn ? triggerBtn.textContent : "";
+  if (triggerBtn) triggerBtn.textContent = "处理中…";
   $all("#checkSheet button").forEach((b) => {
     b.disabled = true;
   });
@@ -379,6 +401,7 @@ async function submitSheetAck(payload, okMsg) {
   } catch (e) {
     $("sheetError").textContent = e.message || "操作失败，请重试";
     $("sheetError").hidden = false;
+    if (triggerBtn) triggerBtn.textContent = origLabel;
     $all("#checkSheet button").forEach((b) => {
       b.disabled = false;
     });
@@ -465,5 +488,54 @@ export function initCheckSheet() {
         renderShotGalleryFrame();
       }
     });
+
+    // Mobile touch swipe left/right on #shotFull lightbox
+    let swipeStart = null;
+    sf.addEventListener(
+      "touchstart",
+      (e) => {
+        if (shotGallery.items.length <= 1 || e.touches.length !== 1) {
+          swipeStart = null;
+          return;
+        }
+        if (e.target.closest(".sf-strip, button, a")) {
+          swipeStart = null;
+          return;
+        }
+        swipeStart = {
+          x: e.touches[0].clientX,
+          y: e.touches[0].clientY,
+        };
+      },
+      { passive: true },
+    );
+    sf.addEventListener(
+      "touchend",
+      (e) => {
+        if (!swipeStart || shotGallery.items.length <= 1 || !e.changedTouches.length) {
+          swipeStart = null;
+          return;
+        }
+        const dx = e.changedTouches[0].clientX - swipeStart.x;
+        const dy = e.changedTouches[0].clientY - swipeStart.y;
+        swipeStart = null;
+        if (Math.abs(dx) >= 48 && Math.abs(dx) > Math.abs(dy) * 1.25) {
+          if (dx < 0) {
+            shotGallery.idx = (shotGallery.idx + 1) % shotGallery.items.length;
+          } else {
+            shotGallery.idx = (shotGallery.idx - 1 + shotGallery.items.length) % shotGallery.items.length;
+          }
+          renderShotGalleryFrame();
+        }
+      },
+      { passive: true },
+    );
+    sf.addEventListener(
+      "touchcancel",
+      () => {
+        swipeStart = null;
+      },
+      { passive: true },
+    );
   }
 }

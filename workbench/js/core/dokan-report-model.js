@@ -28,19 +28,19 @@ function formatRemainingShort(statusText, act = null) {
     const totalMin = Math.floor(remSec / 60);
     const hh = Math.floor(totalMin / 60);
     const mm = totalMin % 60;
-    if (hh > 0 && mm > 0) return `余 ${hh}h${mm}m`;
-    if (hh > 0) return `余 ${hh}h`;
-    if (mm > 0) return `余 ${mm}m`;
-    return "余 <1m";
+    if (hh > 0 && mm > 0) return `余 ${hh}小时${mm}分`;
+    if (hh > 0) return `余 ${hh}小时`;
+    if (mm > 0) return `余 ${mm}分钟`;
+    return "余 <1分钟";
   }
   const s = String(statusText || "").trim();
   const m = s.match(/剩余\s*(\d{1,2}):(\d{2})/);
   if (m) {
     const hh = Number(m[1]);
     const mm = Number(m[2]);
-    if (hh > 0 && mm > 0) return `余 ${hh}h${mm}m`;
-    if (hh > 0) return `余 ${hh}h`;
-    if (mm > 0) return `余 ${mm}m`;
+    if (hh > 0 && mm > 0) return `余 ${hh}小时${mm}分`;
+    if (hh > 0) return `余 ${hh}小时`;
+    if (mm > 0) return `余 ${mm}分钟`;
   }
   return "";
 }
@@ -192,6 +192,13 @@ export function formatForceCloseBadge(status, note = "") {
       text: "续打补清",
       tone: "warn",
       detail: note || "10分钟大退未打完，已续打",
+    };
+  }
+  if (status === "handoff") {
+    return {
+      text: "大退托管",
+      tone: "ok",
+      detail: note || "末场大退交后台收尾",
     };
   }
   return {
@@ -424,6 +431,7 @@ export function buildDokanReportView(report, filters = {}) {
         totalDays: 0,
         hitCount: 0,
         missCount: 0,
+        handoffCount: 0,
         hitRateText: "—",
         avgBountyWan: 0,
         totalBountyWan: 0,
@@ -441,6 +449,7 @@ export function buildDokanReportView(report, filters = {}) {
   let totalRounds = 0;
   let hitCount = 0;
   let missCount = 0;
+  let handoffCount = 0;
   let bountySum = 0;
   let bountyCount = 0;
   let defSum = 0;
@@ -464,6 +473,7 @@ export function buildDokanReportView(report, filters = {}) {
         totalRounds += 1;
         if (rd.force_close_status === "hit") hitCount += 1;
         else if (rd.force_close_status === "missed") missCount += 1;
+        else if (rd.force_close_status === "handoff") handoffCount += 1;
         if (rd.bounty_wan !== null && rd.bounty_wan !== undefined && Number.isFinite(Number(rd.bounty_wan))) {
           bountySum += Number(rd.bounty_wan);
           bountyCount += 1;
@@ -560,6 +570,7 @@ export function buildDokanReportView(report, filters = {}) {
       totalDays: days.length,
       hitCount,
       missCount,
+      handoffCount,
       forceCloseSamples: fcSamples,
       hitRateText,
       avgBountyWan: bountyCount > 0 ? Math.round((bountySum / bountyCount) * 10) / 10 : 0,

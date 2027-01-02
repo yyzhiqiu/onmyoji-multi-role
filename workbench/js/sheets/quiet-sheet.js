@@ -10,13 +10,15 @@ import {
 import { loadBoard, loadCatalog } from "../services/poller.js";
 import { api, data, roleById, rvState, rvTr } from "../state/store.js";
 import { $, $all } from "../ui/dom.js";
-import { closeSvg } from "../ui/icons.js";
-import { closeOverlay, openOverlay, registerOverlay } from "../ui/overlay.js";
+import { confirmDialog } from "../ui/confirm-modal.js";
+import { chevDownSvg, chevUpSvg, closeSvg } from "../ui/icons.js";
+import { closeOverlay, openOverlay, registerOverlay, requestCloseOverlay } from "../ui/overlay.js";
 import { toast } from "../ui/toast.js";
 
 const quietCtx = {
   pid: null,
   windows: [],
+  initialSnapshot: "[]",
   inherited: [],
   busy: false,
   draftScope: "role",
@@ -28,6 +30,17 @@ const quietCtx = {
   syncOpen: false,
   syncTargets: Object.create(null),
 };
+
+function isQuietDirty() {
+  if (quietCtx.draftDirty) return true;
+  if (JSON.stringify(quietCtx.windows) !== quietCtx.initialSnapshot) return true;
+  return Object.values(quietCtx.syncTargets).some(Boolean);
+}
+
+function syncQuietDirtyUi() {
+  const badge = $("quietDirtyBadge");
+  if (badge) badge.hidden = !isQuietDirty();
+}
 
 const callbacks = {
   closeRvRoleMenu: null,
@@ -69,6 +82,7 @@ export function openQuietSheet(preselectTask = null, targetPid = null) {
 
   quietCtx.pid = r.id;
   quietCtx.windows = roleQuietWindows(r).map((w) => ({ ...w }));
+  quietCtx.initialSnapshot = JSON.stringify(quietCtx.windows);
   quietCtx.inherited = roleQuietInherited(r).map((w) => ({ ...w }));
   quietCtx.busy = false;
 
@@ -92,6 +106,10 @@ export function closeQuietSheet() {
   closeOverlay("quietSheet");
 }
 
+function requestCloseQuietSheet() {
+  requestCloseOverlay("quietSheet");
+}
+
 function tryAddRule(rule) {
   const res = addQuietRule(quietCtx.windows, rule);
   if (!res.ok) {
@@ -108,6 +126,7 @@ function renderQuietSheet() {
   $("quietTitle").textContent = "免打扰 / 禁跑时段";
   $("quietWho").textContent = `${r.name || quietCtx.pid} · 命中时段自动顺延，不触发受限告警`;
   $("quietError").hidden = true;
+  syncQuietDirtyUi();
 
   let html =
     '<div class="copy-quick">' +
@@ -189,7 +208,10 @@ function renderQuietSheet() {
     const selCnt = Object.keys(quietCtx.syncTargets).filter((k) => quietCtx.syncTargets[k]).length;
     html +=
       '<div class="quiet-sync-box">' +
-      `<button type="button" class="quiet-sync-tog" id="qtSyncTog">${quietCtx.syncOpen ? "收起" : "保存时追加同步到其他角色（不覆盖对方已有规则）"}${selCnt ? `（已选 ${selCnt}）` : ""}</button>` +
+      `<button type="button" class="quiet-sync-tog" id="qtSyncTog" aria-expanded="${quietCtx.syncOpen ? "true" : "false"}">` +
+      `<span>${quietCtx.syncOpen ? "收起同步选项" : "保存时追加同步到其他角色（不覆盖对方已有规则）"}${selCnt ? `（已选 ${selCnt}）` : ""}</span>` +
+      `<span class="qt-sync-chev" aria-hidden="true">${quietCtx.syncOpen ? chevUpSvg(13) : chevDownSvg(13)}</span>` +
+      "</button>" +
       (quietCtx.syncOpen
         ? '<div class="quiet-sync-list">' +
           others
@@ -224,7 +246,7 @@ function renderQuietSheet() {
   cancelBtn.className = "btn-sub";
   cancelBtn.textContent = "取消";
   cancelBtn.disabled = quietCtx.busy;
-  cancelBtn.addEventListener("click", closeQuietSheet);
+  cancelBtn.addEventListener("click", requestCloseQuietSheet);
   acts.append(saveBtn, cancelBtn);
 
   $("qtPresetFoster").addEventListener("click", () => {
@@ -266,20 +288,31 @@ function renderQuietSheet() {
   $("qtStart").addEventListener("change", (ev) => {
     quietCtx.draftStart = ev.target.value;
     quietCtx.draftDirty = true;
+    syncQuietDirtyUi();
   });
   $("qtEnd").addEventListener("change", (ev) => {
     quietCtx.draftEnd = ev.target.value;
     quietCtx.draftDirty = true;
+    syncQuietDirtyUi();
   });
   $("qtLabel").addEventListener("input", (ev) => {
     quietCtx.draftLabel = ev.target.value;
     quietCtx.draftDirty = true;
+    syncQuietDirtyUi();
+  });
+  $("qtLabel").addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter") {
+      ev.preventDefault();
+      const addBtn = $("qtAddBtn");
+      if (addBtn) addBtn.click();
+    }
   });
   const sameCb = $("qtSameAcct");
   if (sameCb) {
     sameCb.addEventListener("change", (ev) => {
       quietCtx.draftSameAcct = ev.target.checked;
       quietCtx.draftDirty = true;
+      syncQuietDirtyUi();
     });
   }
   $("qtAddBtn").addEventListener("click", () => {
@@ -374,6 +407,9 @@ async function submitQuietSheet() {
         copy_to_pids: targets,
       },
     );
+    quietCtx.initialSnapshot = JSON.stringify(quietCtx.windows);
+    quietCtx.draftDirty = false;
+    quietCtx.syncTargets = Object.create(null);
     closeQuietSheet();
     toast(
       targets.length
@@ -412,8 +448,21 @@ async function submitQuietSheet() {
 
 export function initQuietSheet() {
   registerOverlay("quietSheet", {
+    beforeClose() {
+      if (quietCtx.busy || !isQuietDirty()) return true;
+      return confirmDialog({
+        title: "放弃未保存的免打扰设置？",
+        message: "当前对免打扰时段的修改尚未保存，关闭后将丢失这些更改。",
+        confirmText: "放弃修改",
+        cancelText: "继续编辑",
+        tone: "danger",
+      });
+    },
     onClose() {
       quietCtx.busy = false;
+      quietCtx.draftDirty = false;
+      quietCtx.syncTargets = Object.create(null);
+      syncQuietDirtyUi();
     },
   });
 }

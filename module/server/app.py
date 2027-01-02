@@ -82,7 +82,7 @@ class InternalTokenMiddleware:
                 return
             resp = JSONResponse(
                 status_code=status.HTTP_401_UNAUTHORIZED,
-                content={"detail": "Unauthorized"},
+                content={"detail": "未授权访问"},
                 headers={"Cache-Control": "no-store"},
             )
             await resp(scope, receive, send)
@@ -114,14 +114,14 @@ class MaxBodySizeMiddleware:
                 except ValueError:
                     resp = JSONResponse(
                         status_code=status.HTTP_400_BAD_REQUEST,
-                        content={"detail": "Invalid Content-Length"},
+                        content={"detail": "请求头 Content-Length 无效"},
                     )
                     await resp(scope, receive, send)
                     return
                 if content_len > self.max_bytes:
                     resp = JSONResponse(
                         status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-                        content={"detail": "Request body too large"},
+                        content={"detail": "请求内容过大"},
                     )
                     await resp(scope, receive, send)
                     return
@@ -152,7 +152,7 @@ class MaxBodySizeMiddleware:
             if not response_started:
                 resp = JSONResponse(
                     status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-                    content={"detail": "Request body too large"},
+                    content={"detail": "请求内容过大"},
                 )
                 await resp(scope, receive, send)
 
@@ -383,7 +383,7 @@ async def global_exception_handler(request: Request, exc: Exception):
     return JSONResponse(
         status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
         content={
-            "message": "Internal server error",
+            "message": "服务内部异常，请稍后重试",
             "error_id": error_id,
         },
         headers={"Cache-Control": "no-store"},

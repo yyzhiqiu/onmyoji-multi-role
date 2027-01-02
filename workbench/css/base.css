@@ -670,8 +670,11 @@ html.in-portal #tmThemeSep {
   #ptr.go .spin {
     animation-duration: 1.6s;
   }
-  .acc-wrap, .sheet, .overlay, .modal, .ctrl-mid, .switch .pill, .switch .pill::after, .tab-ink, .pane-viewport, .pane-track, .pane, .filter-menu, .rv-role-menu, .shot-full, .shot-full img, #toast, .scr-loader, .screen iframe {
+  .acc-wrap, .sheet, .overlay, .modal, .confirm-backdrop, .confirm-card, .ctrl-mid, .switch .pill, .switch .pill::after, .tab-ink, .pane-viewport, .pane-track, .pane, .filter-menu, .rv-role-menu, .shot-full, .shot-full img, #toast, .scr-loader, .screen iframe {
     transition: none;
+    animation: none;
+  }
+  .log-live-dot {
     animation: none;
   }
 }

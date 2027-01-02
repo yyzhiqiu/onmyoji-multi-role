@@ -2,6 +2,7 @@ import { esc, roleMetaText } from "../core/format.js";
 import { loadCatalog } from "../services/poller.js";
 import { api, data, roleById, rvState, rvTr } from "../state/store.js";
 import { $, $all } from "../ui/dom.js";
+import { confirmDialog } from "../ui/confirm-modal.js";
 import { closeOverlay, openOverlay, registerOverlay } from "../ui/overlay.js";
 import { toast } from "../ui/toast.js";
 
@@ -115,6 +116,24 @@ async function submitCopySheet() {
   if (copyCtx.busy) return;
   const targets = Object.keys(copyCtx.selected).filter((k) => copyCtx.selected[k]);
   if (!targets.length) return;
+  const tZh = rvTr(copyCtx.task, copyCtx.task);
+  const targetNames = targets.map((id) => {
+    const r = roleById(id);
+    return (r && r.name) || id;
+  });
+  const isDokan = copyCtx.task === "Dokan";
+  const confirmed = await confirmDialog({
+    title: `覆盖 ${targets.length} 个角色的「${tZh}」参数？`,
+    message: `目标角色：${targetNames.join("、")}`,
+    detail: isDokan
+      ? "将覆盖目标角色本页全部业务参数（含福利寮道馆的每周运行星期设置，多号错峰排班请留意）；不会改动启用开关与计划时间。"
+      : "将覆盖目标角色本页全部业务参数，不会改动目标角色的启用开关与计划时间。",
+    confirmText: "确认覆盖",
+    cancelText: "取消",
+    tone: "danger",
+  });
+  if (!confirmed || copyCtx.busy) return;
+
   copyCtx.busy = true;
   renderCopySheet();
   try {

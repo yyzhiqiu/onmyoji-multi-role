@@ -14,6 +14,7 @@ import {
 import { loadCatalog } from "../services/poller.js";
 import { api, data } from "../state/store.js";
 import { $ } from "../ui/dom.js";
+import { confirmDialog } from "../ui/confirm-modal.js";
 import { closeSvg } from "../ui/icons.js";
 import { closeOverlay, openOverlay, registerOverlay } from "../ui/overlay.js";
 import { toast } from "../ui/toast.js";
@@ -87,6 +88,8 @@ function commitAllPendingInputs() {
   const gRes = commitEmailDraft("global");
   if (!gRes.ok) return gRes;
   for (const pid of Object.keys(ctx.pendingRoleText)) {
+    const ov = ctx.draft && ctx.draft.role_overrides && ctx.draft.role_overrides[pid];
+    if (!ov || (ov.mode !== "append" && ov.mode !== "override")) continue;
     const rRes = commitEmailDraft("role", pid);
     if (!rRes.ok) return rRes;
   }
@@ -210,7 +213,7 @@ function renderNotifySheet() {
     `</section>` +
 
     `<section class="nt-sec">` +
-    `<div class="nt-sec-hd"><span>每日收益汇总日报</span><span class="nt-sec-hint">按 Asia/Shanghai 每天定时汇总多号太鼓/斗鱼、库存预警与道馆战报</span></div>` +
+    `<div class="nt-sec-hd"><span>每日收益汇总日报</span><span class="nt-sec-hint">按北京时间每天定时汇总多号太鼓/斗鱼、库存预警与道馆战报</span></div>` +
     `<div class="nt-digest-row">` +
     `<div class="nt-digest-main">` +
     `<div class="nt-master-t">启用每日定时汇总邮件</div>` +
@@ -317,12 +320,35 @@ async function triggerTestEmail(pid = "") {
 }
 
 async function triggerDailyDigestSend() {
+  if (!ctx.draft || ctx.saving || ctx.sendingDigest || ctx.testingKey) return;
   showErrMsg("");
   const hasPending = Boolean(
     ctx.pendingGlobalText.trim() ||
-      Object.values(ctx.pendingRoleText).some((v) => String(v || "").trim()),
+      Object.entries(ctx.pendingRoleText).some(([pid, v]) => {
+        const ov = ctx.draft && ctx.draft.role_overrides && ctx.draft.role_overrides[pid];
+        return ov && (ov.mode === "append" || ov.mode === "override") && String(v || "").trim();
+      }),
   );
-  if (ctx.dirty || hasPending) {
+  const willSave = Boolean(ctx.dirty || hasPending);
+  const pendingGlobal = parseEmailInput(ctx.pendingGlobalText).valid;
+  const previewRecips = mergeUniqueEmails(ctx.draft.recipients, pendingGlobal);
+  const recipSummary = previewRecips.length
+    ? `收件邮箱（${previewRecips.length}）：${previewRecips.join("、")}`
+    : "尚未配置全局收件邮箱（发送前请先添加至少 1 个全局邮箱）";
+
+  const confirmed = await confirmDialog({
+    title: "立即发送今日收益日报？",
+    message: willSave
+      ? "当前有未保存的配置修改，确认后将先保存设置，再向全局邮箱发送今日收益汇总日报。"
+      : "将立即生成并向全局邮箱发送今日多号收益与道馆汇总日报。",
+    detail: recipSummary,
+    confirmText: willSave ? "保存并发送" : "立即发送",
+    cancelText: "取消",
+    tone: "primary",
+  });
+  if (!confirmed) return;
+
+  if (willSave) {
     const ok = await persistSettings({ silentToast: true });
     if (!ok) return;
   }
@@ -464,10 +490,7 @@ export function initNotifySheet() {
         const mode = modeBtn.getAttribute("data-nt-mode");
         const ov = ensureRoleOverride(pid);
         ov.mode = mode;
-        if (mode === "inherit" || mode === "mute") {
-          ov.recipients = [];
-          ctx.pendingRoleText[pid] = "";
-        }
+        // Preserve ov.recipients and pendingRoleText in memory so switching back restores losslessly
         ctx.dirty = true;
         showErrMsg("");
         renderNotifySheet();

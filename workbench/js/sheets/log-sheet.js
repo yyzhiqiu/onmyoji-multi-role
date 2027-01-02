@@ -6,16 +6,17 @@ import {
   parseRecentLogPayload,
 } from "../core/log-parser.js";
 import { getRoleDiagnostics } from "../core/ops-model.js";
-import { api, data, roleById, rvState, rvTr } from "../state/store.js";
+import { api, data, roleById, rvState, rvTr, state } from "../state/store.js";
 import { $ } from "../ui/dom.js";
 import { chevDownSvg, chevUpSvg } from "../ui/icons.js";
-import { closeOverlay, openOverlay, registerOverlay } from "../ui/overlay.js";
+import { closeOverlay, isOverlayOpen, openOverlay, registerOverlay } from "../ui/overlay.js";
 import { toast } from "../ui/toast.js";
 
 const logCtx = {
   pid: null,
   reqSeq: 0,
   controller: null,
+  liveTimer: null,
   rawText: "",
   fullText: "",
   query: "",
@@ -24,6 +25,62 @@ const logCtx = {
   detailOpen: false,
   diagOpen: false,
 };
+
+function isLogRoleRunning(pid) {
+  if (!pid) return false;
+  if (rvState.pid === pid && rvState.role && rvState.role.id === pid) {
+    return Boolean(rvState.role.running);
+  }
+  const r = roleById(pid);
+  if (r && r.running) return true;
+  return Boolean(data.lastBoard && data.lastBoard.live && data.lastBoard.live.pid === pid);
+}
+
+function stopLogLivePoll() {
+  clearTimeout(logCtx.liveTimer);
+  logCtx.liveTimer = null;
+}
+
+function syncLogLiveBadge() {
+  const badge = $("logLiveBadge");
+  if (!badge) return;
+  const active = Boolean(
+    isOverlayOpen("logSheet") &&
+      logCtx.pid &&
+      isLogRoleRunning(logCtx.pid) &&
+      !document.hidden &&
+      !state.authExpired &&
+      !logCtx.query.trim(),
+  );
+  badge.hidden = !active;
+}
+
+function scheduleLogLivePoll(delayMs = 5000) {
+  stopLogLivePoll();
+  syncLogLiveBadge();
+  if (
+    !isOverlayOpen("logSheet") ||
+    !logCtx.pid ||
+    !isLogRoleRunning(logCtx.pid) ||
+    document.hidden ||
+    state.authExpired
+  ) {
+    return;
+  }
+  const targetPid = logCtx.pid;
+  logCtx.liveTimer = setTimeout(() => {
+    logCtx.liveTimer = null;
+    if (!isOverlayOpen("logSheet") || logCtx.pid !== targetPid || document.hidden || state.authExpired) {
+      syncLogLiveBadge();
+      return;
+    }
+    if (logCtx.query.trim()) {
+      scheduleLogLivePoll(5000);
+      return;
+    }
+    refreshLogSheet(targetPid, { silent: true, preserveScroll: true });
+  }, delayMs);
+}
 
 function syncLogDetailVisibility() {
   const toggleBtn = $("logSheetRawHd");
@@ -46,9 +103,13 @@ function syncLogDetailVisibility() {
   if (pre) pre.hidden = !showDetail;
 }
 
-function renderFilteredLogPre() {
+function renderFilteredLogPre(opts = {}) {
   const pre = $("logSheetPre");
   if (!pre) return;
+  const preserveScroll = Boolean(opts.preserveScroll);
+  const prevScrollTop = pre.scrollTop;
+  const wasNearBottom = pre.scrollHeight - pre.scrollTop - pre.clientHeight <= 28;
+
   const raw = logCtx.rawText;
   if (!raw) {
     pre.textContent = "暂无详细过程日志。";
@@ -100,7 +161,11 @@ function renderFilteredLogPre() {
   }
   pre.replaceChildren(frag);
   if (!logCtx.query && !logCtx.onlyProblems) {
-    pre.scrollTop = pre.scrollHeight;
+    if (preserveScroll && !wasNearBottom) {
+      pre.scrollTop = prevScrollTop;
+    } else {
+      pre.scrollTop = pre.scrollHeight;
+    }
   } else {
     pre.scrollTop = 0;
   }
@@ -162,13 +227,15 @@ function renderLogDiagBar(pid) {
 
 export async function openLogSheet(pid) {
   if (!pid) return;
+  stopLogLivePoll();
+  const runningNow = isLogRoleRunning(pid);
   logCtx.pid = pid;
   logCtx.query = "";
   logCtx.onlyProblems = false;
   logCtx.rawText = "";
   logCtx.fullText = "";
   logCtx.hasHist = false;
-  logCtx.detailOpen = false;
+  logCtx.detailOpen = runningNow;
   logCtx.diagOpen = false;
 
   const r = roleById(pid);
@@ -189,19 +256,27 @@ export async function openLogSheet(pid) {
   if (lvlBtn) lvlBtn.setAttribute("aria-pressed", "false");
 
   openOverlay("logSheet");
-  await refreshLogSheet(pid);
+  syncLogLiveBadge();
+  await refreshLogSheet(pid, { silent: false, preserveScroll: false });
 }
 
-export async function refreshLogSheet(pid) {
+export async function refreshLogSheet(pid, opts = {}) {
   const targetPid = pid || logCtx.pid || rvState.pid;
   if (!targetPid) return;
   if (logCtx.controller) logCtx.controller.abort();
   const ac = new AbortController();
   logCtx.controller = ac;
   const seq = ++logCtx.reqSeq;
+  const silent = Boolean(opts.silent);
+  const preserveScroll = Boolean(opts.preserveScroll);
 
   const pre = $("logSheetPre");
   const histEl = $("logSheetHist");
+  const refBtn = $("logSheetRefresh");
+  if (!silent && refBtn) {
+    refBtn.disabled = true;
+    refBtn.textContent = "刷新中…";
+  }
 
   try {
     const txt = await api.fetchText(
@@ -212,13 +287,18 @@ export async function refreshLogSheet(pid) {
     renderLogDiagBar(targetPid);
     logCtx.fullText = txt || "";
     const parsed = parseRecentLogPayload(txt, rvTr);
-    const curRole = roleById(targetPid);
+    const curRole =
+      rvState.pid === targetPid && rvState.role && rvState.role.id === targetPid
+        ? rvState.role
+        : roleById(targetPid);
     const runningTask = curRole && curRole.running ? String(curRole.running) : "";
-    const liveInfo = data.lastBoard && data.lastBoard.live && data.lastBoard.live.pid === targetPid ? data.lastBoard.live : null;
-    const liveSummary =
-      runningTask
-        ? extractLiveProgressSummary(parsed.raw || txt, { sinceSec: liveInfo ? liveInfo.start || 0 : 0 })
+    const liveInfo =
+      data.lastBoard && data.lastBoard.live && data.lastBoard.live.pid === targetPid
+        ? data.lastBoard.live
         : null;
+    const liveSummary = runningTask
+      ? extractLiveProgressSummary(parsed.raw || txt, { sinceSec: liveInfo ? liveInfo.start || 0 : 0 })
+      : null;
     if (liveInfo && liveSummary) {
       data.liveStep = {
         pid: liveInfo.pid,
@@ -265,44 +345,72 @@ export async function refreshLogSheet(pid) {
       logCtx.rawText = parsed.raw || txt || "";
     }
     syncLogDetailVisibility();
-    renderFilteredLogPre();
+    renderFilteredLogPre({ preserveScroll });
   } catch (e) {
     if (ac.signal.aborted || seq !== logCtx.reqSeq) return;
-    histEl.hidden = true;
-    logCtx.hasHist = false;
-    pre.classList.remove("with-hist");
-    logCtx.rawText = "";
-    syncLogDetailVisibility();
-    pre.textContent = e.message || "读取日志失败";
+    if (!silent) {
+      histEl.hidden = true;
+      logCtx.hasHist = false;
+      pre.classList.remove("with-hist");
+      logCtx.rawText = "";
+      syncLogDetailVisibility();
+      pre.textContent = e.message || "读取日志失败";
+    }
   } finally {
     if (logCtx.controller === ac) logCtx.controller = null;
+    if (!silent && refBtn) {
+      refBtn.disabled = false;
+      refBtn.textContent = "刷新日志";
+    }
+    if (seq === logCtx.reqSeq && isOverlayOpen("logSheet") && logCtx.pid === targetPid) {
+      scheduleLogLivePoll(5000);
+    } else {
+      syncLogLiveBadge();
+    }
   }
 }
 
 export function closeLogSheet() {
+  stopLogLivePoll();
   if (logCtx.controller) {
     logCtx.controller.abort();
     logCtx.controller = null;
   }
   logCtx.reqSeq += 1;
   closeOverlay("logSheet");
+  syncLogLiveBadge();
 }
 
 export function initLogSheet() {
   registerOverlay("logSheet", {
     onClose() {
+      stopLogLivePoll();
       if (logCtx.controller) {
         logCtx.controller.abort();
         logCtx.controller = null;
       }
       logCtx.reqSeq += 1;
+      syncLogLiveBadge();
     },
+  });
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) {
+      stopLogLivePoll();
+      syncLogLiveBadge();
+    } else if (isOverlayOpen("logSheet") && logCtx.pid && isLogRoleRunning(logCtx.pid)) {
+      if (!logCtx.query.trim()) {
+        refreshLogSheet(logCtx.pid, { silent: true, preserveScroll: true });
+      } else {
+        scheduleLogLivePoll(5000);
+      }
+    }
   });
 
   $("logSheetClose").addEventListener("click", closeLogSheet);
   $("logSheetRefresh").addEventListener("click", () => {
     const pid = logCtx.pid || rvState.pid;
-    if (pid) refreshLogSheet(pid);
+    if (pid) refreshLogSheet(pid, { silent: false, preserveScroll: false });
   });
 
   const diagBar = $("logDiagBar");
@@ -332,6 +440,7 @@ export function initLogSheet() {
         logCtx.detailOpen = true;
         syncLogDetailVisibility();
       }
+      syncLogLiveBadge();
       renderFilteredLogPre();
     });
   }
