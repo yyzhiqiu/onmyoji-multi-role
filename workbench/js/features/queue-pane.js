@@ -124,12 +124,18 @@ export function renderQueue() {
           ? i === 0
             ? "等待游戏恢复 · 预计首项"
             : "等待游戏恢复"
-          : t.behind
-            ? "同号排队"
-            : i === 0
-              ? "预计优先"
-              : "到点待调度";
-        const stCls = !hold && i === 0 && !t.behind ? " pri" : "";
+          : t.after_force_quit
+            ? "大退后顺排"
+            : t.behind
+              ? "同号接力"
+              : t.relay_next
+                ? i === 0
+                  ? "预计同号接力"
+                  : "同号接力"
+                : i === 0
+                  ? "预计优先"
+                  : "到点待调度";
+        const stCls = !hold && i === 0 && !t.behind && !t.after_force_quit ? " pri" : "";
         const overTxt = fmtOverdue(t.due, nowSec);
         const badges =
           `<span class="q-badge${stCls}">${esc(st)}</span>` +

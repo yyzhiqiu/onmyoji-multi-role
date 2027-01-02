@@ -51,6 +51,7 @@ SOFT_DEFER_MINUTES = {
 }
 _NARROW_WINDOW_TASKS = frozenset({'DemonEncounter', 'Hunt', 'Dokan'})
 _NON_PREEMPTABLE_TASKS = frozenset({'Dokan', 'KekkaiActivation', 'RichMan', 'Hunt', 'DemonEncounter'})
+_FORCE_QUIT_PREVIEW_TASKS = frozenset({'DemonEncounter', 'Hunt', 'Dokan'})
 WELFARE_DOKAN_HOLD_WINDOW_SECONDS = 6 * 60
 WELFARE_DOKAN_PREEMPT_DEFER_MINUTES = 15
 TASK_SOFT_FAIL_LIMIT = 2
@@ -799,7 +800,9 @@ def schedule_plan(now, guards, cache, deferred=None, last_account=None, noop_bac
 
     choices = []
     welfare_choice_keys = set()
-    ready = []
+    followups_by_pid = {}
+    running_preview = []
+    running_meta = None
     waiting = []
     paused = []
     quiet_roles = []
@@ -824,6 +827,8 @@ def schedule_plan(now, guards, cache, deferred=None, last_account=None, noop_bac
 
     for row in rows:
         pid = row['id']
+        if row['running']:
+            running_meta = (pid, row['account'], row['running'])
         if row['problem']:
             paused.append(dict(pid=pid, reason=row['problem']))
             continue
@@ -911,8 +916,14 @@ def schedule_plan(now, guards, cache, deferred=None, last_account=None, noop_bac
                     if is_welfare:
                         welfare_choice_keys.add((pid, task.command))
                     picked_for_role = True
+                elif pending and not picked_for_role and row['running']:
+                    key = (task.next_run, task.priority, row['account'], row['zone'], pid, task.command)
+                    running_preview.append((key, entry))
+                    if is_welfare:
+                        welfare_choice_keys.add((pid, task.command))
+                    picked_for_role = True
                 elif pending:
-                    ready.append(dict(**entry, behind=True))
+                    followups_by_pid.setdefault(pid, []).append(dict(**entry, behind=True))
                     if is_welfare:
                         welfare_choice_keys.add((pid, task.command))
                 else:
@@ -920,25 +931,59 @@ def schedule_plan(now, guards, cache, deferred=None, last_account=None, noop_bac
         if not row['running'] and not cfg.pending_task and not cfg.waiting_task:
             idle.append(pid)
 
-    if last_account or last_pid or welfare_choice_keys:
-        def sticky_key(pair):
+    def _make_sticky_key(eff_last_acct, eff_last_pid):
+        def _key(pair):
             key, _ = pair
             when, priority, account, zone, pid, command = key
             # 福利寮道馆拥有最高绝对调度层级（tier=0），压过其他角色的同号粘性与常规任务
             tier = 0 if (pid, command) in welfare_choice_keys else 1
-            if last_pid and pid == last_pid:
+            if eff_last_pid and pid == eff_last_pid:
                 effective = when - timedelta(seconds=STICKY_SAME_ROLE_BONUS_SECONDS)
-            elif last_account and account == last_account:
+            elif eff_last_acct and account == eff_last_acct:
                 effective = when - timedelta(seconds=STICKY_BONUS_SECONDS)
             elif command in _NARROW_WINDOW_TASKS:
                 effective = when - timedelta(seconds=STICKY_DEMON_ENCOUNTER_BONUS_SECONDS)
             else:
                 effective = when
             return (tier, effective, priority, account, zone, pid, command)
+        return _key
+
+    if last_account or last_pid or welfare_choice_keys:
         # 按虚拟到期时间排序；返回的 choice 元组本身保持原 6 元形状不变。
-        choices.sort(key=sticky_key)
+        choices.sort(key=_make_sticky_key(last_account, last_pid))
     else:
         choices.sort(key=lambda pair: pair[0])
+
+    # 构建看板展示队列：反映真实的「同角色连续接力 -> 再切下个角色」执行顺序；
+    # 若当前运行中的任务属于大退托管类（逢魔/狩猎/道馆），完结后不会留在庭院，
+    # 其后续任务不再抢占第 1 位，而是标记 after_force_quit 排在队列末尾以便一眼看懂。
+    preview_ready = []
+    if running_meta is not None:
+        run_pid, run_acct, run_cmd = running_meta
+        will_force_quit = run_cmd in _FORCE_QUIT_PREVIEW_TASKS
+        if will_force_quit:
+            preview_leaders = list(choices)
+            preview_leaders.sort(key=_make_sticky_key(None, None))
+            for key, ent in preview_leaders:
+                preview_ready.append(ent)
+                preview_ready.extend(followups_by_pid.get(key[4], ()))
+            for key, ent in running_preview:
+                preview_ready.append(dict(**ent, behind=True, after_force_quit=True))
+                for fu in followups_by_pid.get(key[4], ()):
+                    preview_ready.append(dict(**fu, after_force_quit=True))
+        else:
+            preview_leaders = list(choices) + [
+                (key, dict(**ent, relay_next=True))
+                for key, ent in running_preview
+            ]
+            preview_leaders.sort(key=_make_sticky_key(run_acct, run_pid))
+            for key, ent in preview_leaders:
+                preview_ready.append(ent)
+                preview_ready.extend(followups_by_pid.get(key[4], ()))
+    else:
+        for key, ent in choices:
+            preview_ready.append(ent)
+            preview_ready.extend(followups_by_pid.get(key[4], ()))
 
     # 保留原到期时间和排序，只暂缓领取；开服后仍由唯一调度器逐个执行。
     service_info = dict(until=service[0], reason=service[1]) if service else None
@@ -946,7 +991,7 @@ def schedule_plan(now, guards, cache, deferred=None, last_account=None, noop_bac
         choices[0][0] if choices and not service else None,
         dict(
             service=service_info,
-            ready=[e for _, e in choices] + ready,
+            ready=preview_ready,
             waiting=sorted(waiting, key=lambda e: e['due']),
             blocked=paused,
             quiet=quiet_roles,
@@ -2019,7 +2064,15 @@ def serve():
                     continue
                 last_account = acct_from_choice
                 try:
-                    _, started_plan = schedule_plan(now_naive_shanghai(), _snapshot_guards(guard, guard_snapshot), cache, deferred, last_account, noop_backoff)
+                    _, started_plan = schedule_plan(
+                        now_naive_shanghai(),
+                        _snapshot_guards(guard, guard_snapshot),
+                        cache,
+                        deferred,
+                        last_account,
+                        noop_backoff,
+                        last_pid=pid,
+                    )
                     board.publish(started_plan, force=True)
                 except Exception:
                     pass
@@ -2045,7 +2098,13 @@ def serve():
                             # 旁观队列时复制休息计时器，不能因刷新看板提前消耗角色的休息状态。
                             try:
                                 _, live_plan = schedule_plan(
-                                    now_naive_shanghai(), _snapshot_guards(guard, guard_snapshot), cache, deferred, last_account, noop_backoff
+                                    now_naive_shanghai(),
+                                    _snapshot_guards(guard, guard_snapshot),
+                                    cache,
+                                    deferred,
+                                    last_account,
+                                    noop_backoff,
+                                    last_pid=pid,
                                 )
                                 board.publish(live_plan)
                                 if should_preempt_for_welfare_dokan(pid, command, live_plan, time.time()) is not None:

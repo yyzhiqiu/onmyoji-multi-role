@@ -782,7 +782,10 @@ def overview(pid="", errors=False):
         due_dt = datetime.fromtimestamp(base_ts, TZ)
         eff_dt, q_def, q_label = role_quiet.project_task_due(due_dt, now_dt, eff_windows.get(item["pid"], []), item["task"])
         if q_def:
-            updated = {k: v for k, v in item.items() if k != "behind"}
+            updated = {
+                k: v for k, v in item.items()
+                if k not in ("behind", "relay_next", "after_force_quit")
+            }
             updated["raw_due"] = base_ts
             updated["due"] = int(eff_dt.timestamp())
             updated["quiet_until"] = int(eff_dt.timestamp())

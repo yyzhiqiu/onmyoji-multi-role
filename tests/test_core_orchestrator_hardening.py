@@ -1502,6 +1502,122 @@ class TestConfigAndAdbHardening(unittest.TestCase):
         self.assertIn("save", attr_calls)
         self.assertNotIn("write_json", attr_calls)
 
+    def test_schedule_plan_preview_groups_same_role_relay_and_handles_force_quit(self):
+        with tempfile.TemporaryDirectory() as td:
+            rot_dir = Path(td) / "rotation"
+            cfg_dir = Path(td) / "config"
+            rot_dir.mkdir()
+            cfg_dir.mkdir()
+            pid1 = "r" + "1" * 24
+            pid2 = "r" + "2" * 24
+            pid3 = "r" + "3" * 24
+            for p in (pid1, pid2, pid3):
+                (cfg_dir / f"{p}.json").write_text("{}", encoding="utf-8")
+
+            now_dt = datetime(2027, 1, 2, 17, 14, 0)
+            due_dt = datetime(2027, 1, 2, 17, 0, 0)
+
+            class _FakeConfig:
+                def __init__(self, pid):
+                    self.pid = pid
+                    self.script = types.SimpleNamespace(anti_ban=types.SimpleNamespace())
+                    self.pending_task = [
+                        types.SimpleNamespace(command="DemonEncounter", next_run=due_dt, priority=5),
+                        types.SimpleNamespace(command="Hunt", next_run=due_dt, priority=10),
+                    ]
+                    self.waiting_task = []
+
+                def update_scheduler(self):
+                    pass
+
+            env_patch = {"OAS_ROTATION_DIR": str(rot_dir)}
+            stubs = {
+                "filelock": types.SimpleNamespace(FileLock=_DummyLock, Timeout=TimeoutError),
+                "yaml": types.ModuleType("yaml"),
+                "module.logger": _stub_logger(),
+                "module.config.atomicwrites": types.SimpleNamespace(
+                    atomic_write=lambda path, **kw: open(path, "w", encoding="utf-8")
+                ),
+                "module.config.anti_ban": types.SimpleNamespace(
+                    AntiBanGuard=lambda: types.SimpleNamespace(wake_time=lambda *a, **k: None)
+                ),
+                "module.config.config": types.SimpleNamespace(Config=_FakeConfig),
+                "module.role_displacement": types.SimpleNamespace(
+                    cooling=lambda: {}, service_pause=lambda: None
+                ),
+                "module.role_reauth": types.SimpleNamespace(
+                    active_reauth=lambda: None, expired_accounts=lambda: {}
+                ),
+            }
+            with patch.dict(os.environ, env_patch, clear=False), isolated_modules(stubs):
+                from module import role_dispatcher as rd
+                from module import role_profiles, role_store
+
+                role_profiles.CONFIG = cfg_dir
+                with role_store.database() as db:
+                    _seed_workspace_tables(db)
+                    db.execute("INSERT INTO acct(id,login,label,present) VALUES('a1','l1','A1',1)")
+                    db.execute("INSERT INTO acct(id,login,label,present) VALUES('a2','l2','A2',1)")
+                    db.execute("INSERT INTO acct(id,login,label,present) VALUES('a3','l3','A3',1)")
+                    db.execute("INSERT INTO role(a,zone,name,uid,present) VALUES('a1','Z1','角1','101',1)")
+                    db.execute("INSERT INTO role(a,zone,name,uid,present) VALUES('a2','Z2','角2','102',1)")
+                    db.execute("INSERT INTO role(a,zone,name,uid,present) VALUES('a3','Z3','角3','103',1)")
+                    # Case 1: pid1 running normal task -> pid1's due tasks sit #1/#2 (relay)
+                    db.execute(
+                        "INSERT INTO workspace(id,account,zone,enabled,problem,running,due) VALUES(?, 'a1', 'Z1', 1, '', 'KekkaiUtilize', '2027-01-02 17:10:00')",
+                        (pid1,),
+                    )
+                    db.execute(
+                        "INSERT INTO workspace(id,account,zone,enabled,problem,running,due) VALUES(?, 'a2', 'Z2', 1, '', '', '')",
+                        (pid2,),
+                    )
+                    db.execute(
+                        "INSERT INTO workspace(id,account,zone,enabled,problem,running,due) VALUES(?, 'a3', 'Z3', 1, '', '', '')",
+                        (pid3,),
+                    )
+
+                choice1, plan1 = rd.schedule_plan(now_dt, {}, {}, last_account="a1", last_pid=pid1)
+                self.assertEqual(choice1[4], pid2)
+                self.assertEqual(
+                    [(x["pid"], x["task"]) for x in plan1["ready"]],
+                    [
+                        (pid1, "DemonEncounter"),
+                        (pid1, "Hunt"),
+                        (pid2, "DemonEncounter"),
+                        (pid2, "Hunt"),
+                        (pid3, "DemonEncounter"),
+                        (pid3, "Hunt"),
+                    ],
+                )
+                self.assertTrue(plan1["ready"][0].get("relay_next"))
+                self.assertFalse(plan1["ready"][0].get("behind"))
+                self.assertTrue(plan1["ready"][1].get("behind"))
+                self.assertTrue(plan1["ready"][3].get("behind"))
+
+                # Case 2: pid1 running force-quit DemonEncounter -> pid2 & pid3 sit ahead (grouped),
+                # and pid1's remaining Hunt sits at tail with after_force_quit=True!
+                with role_store.database() as db:
+                    db.execute(
+                        "UPDATE workspace SET running='DemonEncounter', due='2027-01-02 17:00:00' WHERE id=?",
+                        (pid1,),
+                    )
+                choice2, plan2 = rd.schedule_plan(now_dt, {}, {}, last_account="a1", last_pid=pid1)
+                self.assertEqual(choice2[4], pid2)
+                self.assertEqual(
+                    [(x["pid"], x["task"]) for x in plan2["ready"]],
+                    [
+                        (pid2, "DemonEncounter"),
+                        (pid2, "Hunt"),
+                        (pid3, "DemonEncounter"),
+                        (pid3, "Hunt"),
+                        (pid1, "Hunt"),
+                    ],
+                )
+                self.assertFalse(plan2["ready"][0].get("behind"))
+                self.assertTrue(plan2["ready"][1].get("behind"))
+                self.assertTrue(plan2["ready"][-1].get("after_force_quit"))
+                self.assertTrue(plan2["ready"][-1].get("behind"))
+
 
 if __name__ == "__main__":
     unittest.main()
