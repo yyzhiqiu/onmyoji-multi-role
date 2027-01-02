@@ -1,12 +1,33 @@
 # This Python file uses the following encoding: utf-8
 # @author runhey
 # github https://github.com/runhey
+import importlib.util
+from pathlib import Path
+import sys
+import time
 from time import sleep
 from datetime import datetime
 
 from module.logger import logger
 from module.exception import TaskEnd, GameStuckError
 from module.base.timer import Timer
+
+try:
+    from module.exception import CRITICAL_TASK_EXCEPTIONS
+except ImportError:
+    CRITICAL_TASK_EXCEPTIONS = (TaskEnd,)
+
+try:
+    from module.role_clock import now_naive_shanghai
+except ImportError:
+    _rc_spec = importlib.util.spec_from_file_location(
+        '_true_orochi_role_clock',
+        Path(__file__).resolve().parents[2] / 'module' / 'role_clock.py',
+    )
+    _rc_mod = importlib.util.module_from_spec(_rc_spec)
+    sys.modules[_rc_spec.name] = _rc_mod
+    _rc_spec.loader.exec_module(_rc_mod)
+    now_naive_shanghai = _rc_mod.now_naive_shanghai
 
 from tasks.GameUi.game_ui import GameUi
 from tasks.Component.GeneralBattle.general_battle import GeneralBattle
@@ -30,6 +51,7 @@ class ScriptTask(OrochiScriptTask, TrueOrochiAssets):
         self.goto_page(page_gameplay)
         if not self.appear(self.I_ST_MODULE):
             logger.warning('True orochi module absent, no attempts left this week')
+            self.result_message = '真蛇本周已无次数'
             self.check_times(True)
             raise TaskEnd('TrueOrochi')
 
@@ -53,13 +75,15 @@ class ScriptTask(OrochiScriptTask, TrueOrochiAssets):
             # 判断是否需要挑战十层触发真蛇
             if not conf.find_true_orochi:
                 logger.info('Not find_true_orochi_help')
+                self.result_message = '未出现真蛇（未开启十层触发）'
                 self.check_times(False)
                 raise TaskEnd('TrueOrochi')
 
             self.check_layer(Layer.TEN)
             self.check_lock(False)
             count_orochi_ten = 0
-            while 1:
+            orochi_deadline = time.monotonic() + 600
+            while time.monotonic() < orochi_deadline:
                 self.screenshot()
                 # 检查猫咪奖励
                 if self.appear_then_click(self.I_PET_PRESENT, action=self.C_WIN_3, interval=1):
@@ -80,14 +104,18 @@ class ScriptTask(OrochiScriptTask, TrueOrochiAssets):
                     self.run_general_battle()
                     count_orochi_ten += 1
                     continue
+            else:
+                raise GameStuckError('挑战十层触发真蛇超时（600秒）')
 
         if not battle:
             # 如果还没有真蛇，那么就退出
+            self.result_message = '挑战十层后未触发真蛇'
             self.check_times(battle)
             raise TaskEnd('TrueOrochi')
 
         # 如果有真蛇，开始第一次战斗
         self.run_true_orochi_battle()
+        completed_runs = 1
         self.check_times(True)
 
         # 检查是否还有真蛇入口，支持存储两次
@@ -97,15 +125,18 @@ class ScriptTask(OrochiScriptTask, TrueOrochiAssets):
             battle = True
             logger.info('Find another true orochi entry, continue')
             self.run_true_orochi_battle()
+            completed_runs += 1
             self.check_times(battle)
 
+        self.result_message = f'真蛇挑战完成（{completed_runs}次）'
         raise TaskEnd('TrueOrochi')
 
     def run_true_orochi_battle(self):
         """执行一次真蛇战斗"""
         conf = self.config.true_orochi.true_orochi_config
         logger.hr('True Orochi Battle')
-        while 1:
+        create_deadline = time.monotonic() + 180
+        while time.monotonic() < create_deadline:
             self.screenshot()
             if self.appear(self.I_ST_CREATE_ROOM):
                 break
@@ -115,8 +146,12 @@ class ScriptTask(OrochiScriptTask, TrueOrochiAssets):
                 continue
             if self.appear_then_click(self.I_FIND_TS, interval=1):
                 continue
+        else:
+            raise GameStuckError('真蛇创建房间超时（180秒）')
+
         self.ensure_private()
-        while 1:
+        fire_deadline = time.monotonic() + 180
+        while time.monotonic() < fire_deadline:
             self.screenshot()
             if self.appear(self.I_ST_FIRE_PREPARE):
                 break
@@ -126,10 +161,14 @@ class ScriptTask(OrochiScriptTask, TrueOrochiAssets):
                 continue
             if self.appear_then_click(self.I_ST_CREATE_ROOM, interval=1):
                 continue
+        else:
+            raise GameStuckError('真蛇房间开战超时（180秒）')
+
         # 战斗准备
         logger.info('Battle prepare')
         self.ui_click(self.I_ST_FIRE_PREPARE, self.I_BUFF)
-        while 1:
+        prep_deadline = time.monotonic() + 120
+        while time.monotonic() < prep_deadline:
             self.screenshot()
             if not self.appear(self.I_BUFF):
                 break
@@ -139,13 +178,17 @@ class ScriptTask(OrochiScriptTask, TrueOrochiAssets):
             # 下面代码 "点击准备" 会造成，点击了准备打第一层 循环 if not self.appear(self.I_BUFF): 时候跳出while循环，导致真蛇卡在第二层
             # if self.appear_then_click(self.I_PREPARE_HIGHLIGHT, interval=1.8):
             #     continue
+        else:
+            raise GameStuckError('真蛇战斗准备超时（120秒）')
+
         self.device.stuck_record_add('BATTLE_STATUS_S')
         self.device.click_record_clear()
         logger.info("Start battle process")
         check_timer = Timer(280)
         check_timer.start()
         check_count = 0
-        while 1:
+        battle_deadline = time.monotonic() + 900
+        while time.monotonic() < battle_deadline:
             self.screenshot()
             if self.appear(self.I_GREED_GHOST):
                 sleep(0.7)
@@ -153,7 +196,8 @@ class ScriptTask(OrochiScriptTask, TrueOrochiAssets):
                 if not self.appear(self.I_GREED_GHOST):
                     continue
                 # 左上角的贪吃鬼
-                while 1:
+                ghost_deadline = time.monotonic() + 60
+                while time.monotonic() < ghost_deadline:
                     self.screenshot()
                     if not self.appear(self.I_GREED_GHOST):
                         break
@@ -173,6 +217,8 @@ class ScriptTask(OrochiScriptTask, TrueOrochiAssets):
                 self.device.stuck_record_clear()
                 self.device.stuck_record_add('BATTLE_STATUS_S')
             sleep(0.5)
+        else:
+            raise GameStuckError('真蛇战斗过程超时（900秒）')
 
         logger.info("Battle process end")
 
@@ -193,7 +239,7 @@ class ScriptTask(OrochiScriptTask, TrueOrochiAssets):
         """
         interval = self.config.true_orochi.scheduler.success_interval if battle \
             else self.config.true_orochi.scheduler.failure_interval
-        self.set_next_run(task='TrueOrochi', target=datetime.now() + interval)
+        self.set_next_run(task='TrueOrochi', target=now_naive_shanghai() + interval, server=False)
 
     def run_true_orochi(self) -> bool:
         pass

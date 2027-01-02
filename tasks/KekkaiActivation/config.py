@@ -42,6 +42,10 @@ class ActivationConfig(BaseModel):
     exchange_before: bool = Field(default=True, description='exchange_before_help')
     exchange_max: bool = Field(default=True, description='exchange_max_help')
     shikigami_class: ShikigamiClass = Field(default=ShikigamiClass.N, description='shikigami_class_help')
+    protect_star_threshold: int = Field(default=5, description='protect_star_threshold_help')
+    protect_moon_high_star: bool = Field(default=False, description='protect_moon_high_star_help')
+    low_stock_threshold: int = Field(default=2, description='low_stock_threshold_help')
+    synthesis_preference: str = Field(default='taiko', description='synthesis_preference_help')
 
 
 class KekkaiActivation(ConfigBase):

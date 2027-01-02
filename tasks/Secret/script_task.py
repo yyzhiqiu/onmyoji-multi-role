@@ -1,6 +1,9 @@
 # This Python file uses the following encoding: utf-8
 # @author runhey
 # github https://github.com/runhey
+import importlib.util
+from pathlib import Path
+import sys
 import time
 from cached_property import cached_property
 from datetime import datetime
@@ -9,6 +12,36 @@ from module.exception import TaskEnd
 from module.logger import logger
 from module.base.timer import Timer
 from module.atom.ocr import RuleOcr
+
+try:
+    from module.exception import CRITICAL_TASK_EXCEPTIONS
+except ImportError:
+    CRITICAL_TASK_EXCEPTIONS = (TaskEnd,)
+
+try:
+    from module.role_clock import now_naive_shanghai
+except ImportError:
+    _rc_spec = importlib.util.spec_from_file_location(
+        '_secret_role_clock',
+        Path(__file__).resolve().parents[2] / 'module' / 'role_clock.py',
+    )
+    _rc_mod = importlib.util.module_from_spec(_rc_spec)
+    sys.modules[_rc_spec.name] = _rc_mod
+    _rc_spec.loader.exec_module(_rc_mod)
+    now_naive_shanghai = _rc_mod.now_naive_shanghai
+
+try:
+    from tasks.Secret.planner import decide_secret_action, is_monday_maintenance_window
+except ImportError:
+    _pl_spec = importlib.util.spec_from_file_location(
+        '_secret_planner_fallback',
+        Path(__file__).resolve().parent / 'planner.py',
+    )
+    _pl_mod = importlib.util.module_from_spec(_pl_spec)
+    sys.modules[_pl_spec.name] = _pl_mod
+    _pl_spec.loader.exec_module(_pl_mod)
+    decide_secret_action = _pl_mod.decide_secret_action
+    is_monday_maintenance_window = _pl_mod.is_monday_maintenance_window
 
 from tasks.GameUi.game_ui import GameUi
 from tasks.GameUi.page import page_main, page_secret_zones, page_shikigami_records
@@ -64,75 +97,80 @@ class ScriptTask(GameUi, GeneralBattle, SwitchSoul, SecretAssets):
         # 开始
         logger.info('Start secret zone')
         first_battle = True
+        empty_layer_scans = 0
+        cleared_layers = []
+        stop_reason = ''
         run_deadline = time.monotonic() + 1800
         while time.monotonic() < run_deadline:
             self.screenshot()
             if not success:
                 logger.warning('Secret zone failed to enter, skip')
+                stop_reason = '秘闻未能进入或战斗失败'
                 break
             if not self.appear(self.I_SE_FIRE):
                 continue
             if self.appear(self.I_SE_FINISHED_1):
                 logger.info('Secret zone finished')
+                stop_reason = '秘闻已通关'
                 break
             layer = self.find_battle()
             logger.info(f'Current layer: {layer}')
             if not layer:
+                empty_layer_scans += 1
                 if self.appear(WeeklyTriflesAssets.I_WT_SE_SHARE):
                     logger.warning('You have completed the weekly trifles, skip')
-                    self.ui_click(self.I_UI_BACK_BLUE, stop=self.I_UI_BACK_YELLOW)
+                    stop_reason = '本周秘闻已完成'
+                    self.ui_click(self.I_UI_BACK_BLUE, stop=self.I_UI_BACK_YELLOW, timeout=15)
                     break
                 text = self.O_SE_TOTAL_TIME.ocr_single(self.device.image)
                 if '尚未' not in text:
                     logger.warning('You have completed the weekly trifles, skip')
-                    self.ui_click(self.I_UI_BACK_BLUE, stop=self.I_UI_BACK_YELLOW)
+                    stop_reason = '本周秘闻已完成'
+                    self.ui_click(self.I_UI_BACK_BLUE, stop=self.I_UI_BACK_YELLOW, timeout=15)
+                    break
+                if empty_layer_scans >= 12:
+                    logger.warning('Secret zone swipe/layer scan limit reached (12), stop')
+                    stop_reason = '未找到可挑战秘闻层数，已安全退出'
                     break
                 continue
-            if layer >= 6:
-                first_battle = False
-            if first_battle and layer <= 5:
-                first_battle = False
-                buff = []
-                if con.secret_gold_50:
-                    buff.append(BuffClass.GOLD_50)
-                if con.secret_gold_100:
-                    buff.append(BuffClass.GOLD_100)
-                if not buff:
-                    buff = None
-                self.click_battle()
-                success = self.run_general_battle(self.battle_config, buff=buff)
-                continue
-            if not first_battle and layer == 6:
-                # 第六次关闭加成，但是发现没有这个接口。。。！！！居然没有注意到
-                buff = []
-                if con.secret_gold_50:
-                    buff.append(BuffClass.GOLD_50_CLOSE)
-                if con.secret_gold_100:
-                    buff.append(BuffClass.GOLD_100_CLOSE)
-                if not buff:
-                    buff = None
-                self.click_battle()
-                success = self.run_general_battle(self.battle_config, buff=buff)
-                continue
-            elif not first_battle and layer == 9:
+            empty_layer_scans = 0
+
+            plan = decide_secret_action(
+                layer,
+                layer_9=con.layer_9,
+                layer_10=con.layer_10,
+                gold_50=con.secret_gold_50,
+                gold_100=con.secret_gold_100,
+                first_battle=first_battle,
+            )
+            first_battle = plan['next_first_battle']
+
+            if layer == 9 and plan['action'] == 'stop':
                 if not con.layer_9:
                     logger.info('Secret zone layer 9 disabled, stop')
+                    stop_reason = '已按配置在 9 层前停止'
                     break
-                self.click_battle()
-                success = self.run_general_battle(self.battle_config)
-                continue
-            elif not first_battle and layer == 10:
+            if layer == 10 and plan['action'] == 'stop':
                 if not con.layer_10:
                     logger.info('Secret zone layer 10 disabled, stop')
+                    stop_reason = '已按配置在 10 层前停止'
                     break
-                self.click_battle()
-                success = self.run_general_battle(self.battle_config)
+
+            buff_map = {
+                'gold_50': BuffClass.GOLD_50,
+                'gold_100': BuffClass.GOLD_100,
+                'gold_50_close': BuffClass.GOLD_50_CLOSE,
+                'gold_100_close': BuffClass.GOLD_100_CLOSE,
+            }
+            buff = [buff_map[b] for b in plan['buffs'] if b in buff_map] or None
+            self.click_battle()
+            success = self.run_general_battle(self.battle_config, buff=buff)
+            if success:
+                cleared_layers.append(layer)
+            if plan['stop_after_battle']:
+                if not stop_reason:
+                    stop_reason = f'秘闻已打至第 {layer} 层'
                 break
-            elif not first_battle:
-                # 其他层
-                self.click_battle()
-                success = self.run_general_battle(self.battle_config)
-                continue
 
         self.ui_click(self.I_UI_BACK_BLUE, self.I_UI_BACK_YELLOW, timeout=15)
         self.goto_page(page_main)
@@ -143,6 +181,10 @@ class ScriptTask(GameUi, GeneralBattle, SwitchSoul, SecretAssets):
             if con.secret_gold_100:
                 self.gold_100(False)
             self.close_buff()
+        if cleared_layers:
+            self.result_message = f'秘闻完成层数：{",".join(str(x) for x in cleared_layers)}'
+        else:
+            self.result_message = stop_reason or '秘闻副本检查完成'
         self.set_next_run(task='Secret', success=True, finish=True)
         raise TaskEnd('Secret')
 
@@ -164,8 +206,7 @@ class ScriptTask(GameUi, GeneralBattle, SwitchSoul, SecretAssets):
                 logger.warning(f'OCR failed, try again {level}')
             level = level.replace('·', '').replace(' ', '').replace('。', '').replace('武', '贰')
             if level not in self.lay_list and roi:
-                print(roi)
-                print(ocr_target.roi)
+                logger.debug(f'Secret layer OCR retry roi={roi}, ocr_roi={ocr_target.roi}')
                 set_layer_roi(ocr_target, roi)
                 self.screenshot()
                 level = ocr_target.ocr(self.device.image)
@@ -186,8 +227,6 @@ class ScriptTask(GameUi, GeneralBattle, SwitchSoul, SecretAssets):
             """
             ocr_target.roi[0] = int(roi[0]) - 118
             ocr_target.roi[1] = int(roi[1]) + 37
-            # print(f'检测到的未通过ROI: {roi}')
-            # print(f'检测到的勾玉数量ROI: {ocr_target.roi}')
             jade_num = ocr_target.ocr(self.device.image)
             if isinstance(jade_num, str):
                 logger.warning(f'OCR failed, try again {jade_num}')
@@ -292,11 +331,14 @@ class ScriptTask(GameUi, GeneralBattle, SwitchSoul, SecretAssets):
         周一早上不能打
         @return:
         """
-        time_now = datetime.now()
-        if time_now.weekday() == 0 and time_now.hour < 8:
+        time_now = now_naive_shanghai()
+        should_defer, target = is_monday_maintenance_window(time_now)
+        if should_defer and target is not None:
+            self.result_message = '周一维护时段，已延后至 09:00 执行秘闻'
             self.set_next_run(task='Secret',
                               finish=True,
-                              target=time_now.replace(hour=9, minute=0, second=0, microsecond=0))
+                              server=False,
+                              target=target)
             raise TaskEnd('Secret')
 
 

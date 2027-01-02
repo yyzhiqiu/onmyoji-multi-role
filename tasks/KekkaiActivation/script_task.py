@@ -20,6 +20,23 @@ from module.logger import logger
 from module.exception import TaskEnd, GameStuckError
 
 try:
+    from module.exception import CRITICAL_TASK_EXCEPTIONS
+except ImportError:
+    CRITICAL_TASK_EXCEPTIONS = (TaskEnd,)
+
+try:
+    from module.role_clock import now_naive_shanghai
+except ImportError:
+    _rc_spec = importlib.util.spec_from_file_location(
+        '_kekkai_activation_role_clock',
+        Path(__file__).resolve().parents[2] / 'module' / 'role_clock.py',
+    )
+    _rc_mod = importlib.util.module_from_spec(_rc_spec)
+    sys.modules[_rc_spec.name] = _rc_mod
+    _rc_spec.loader.exec_module(_rc_mod)
+    now_naive_shanghai = _rc_mod.now_naive_shanghai
+
+try:
     from module.ocr.vision_ocr import box_bounds, clamp_roi
 except ImportError:
     _vo_spec = importlib.util.spec_from_file_location(
@@ -57,6 +74,18 @@ except ImportError:
     _plan_parse_preview_hours = _pl_mod.parse_preview_hours
     _plan_star_rule_label = _pl_mod.star_rule_label
     _plan_stars = _pl_mod.star_search_plan
+
+try:
+    from tasks.KekkaiActivation.inventory import build_inventory_snapshot as _build_inventory_snapshot
+except ImportError:
+    _inv_spec = importlib.util.spec_from_file_location(
+        '_kekkai_activation_inventory_fallback',
+        Path(__file__).resolve().parent / 'inventory.py',
+    )
+    _inv_mod = importlib.util.module_from_spec(_inv_spec)
+    sys.modules[_inv_spec.name] = _inv_mod
+    _inv_spec.loader.exec_module(_inv_mod)
+    _build_inventory_snapshot = _inv_mod.build_inventory_snapshot
 
 from tasks.KekkaiUtilize.script_task import ScriptTask as KU
 from tasks.KekkaiUtilize.utils import CardClass
@@ -152,6 +181,8 @@ class ScriptTask(KU, KekkaiActivationAssets):
                     logger.warning('结界卡页检测到卸下/删除确认框，已点击取消防止误删结界卡')
                     time.sleep(0.8)
                     return True
+            except CRITICAL_TASK_EXCEPTIONS:
+                raise
             except Exception as exc:
                 logger.warning(f'识别结界卡确认弹窗取消按钮失败：{exc}')
 
@@ -247,6 +278,8 @@ class ScriptTask(KU, KekkaiActivationAssets):
         # 太诡异了 为什么有这么长的动画, 那么长的动画先休息一会
         logger.hr('开始上卡（激活结界卡）')
         time.sleep(0.5)
+        self._observed_screen_cards = {}
+        self._last_selected_card = None
         selection_verified = False
         outer_deadline = time.monotonic() + 180
         for _ in range(60):
@@ -352,17 +385,30 @@ class ScriptTask(KU, KekkaiActivationAssets):
         # 游戏已显示邀请按钮，此后即使 OCR 暂时失败也只应复查，不能再次激活。
         self.card_activated_ok = True
         self.result_message = '上卡成功，游戏已确认激活' if newly_activated else '已有结界卡生效'
+        remaining_seconds = 0
         for _ in range(3):
             self.screenshot()
             delta = self.O_CARD_ALL_TIME.ocr_duration(self.device.image)
             if isinstance(delta, timedelta) and delta.total_seconds() > 0:
+                remaining_seconds = int(delta.total_seconds())
                 self.result_message += f'，剩余 {delta}'
                 break
         else:
             delta = timedelta(minutes=5)
+            remaining_seconds = int(delta.total_seconds())
             self.result_message += '，未读到倒计时，5分钟后复查'
         logger.info(self.result_message)
-        self.set_next_run("KekkaiActivation", target=datetime.now()+delta)
+        selected_meta = getattr(self, '_last_selected_card', None) or {}
+        active_card = {
+            'card_type': selected_meta.get('card_type', '未知'),
+            'star': int(selected_meta.get('star', 0) or 0),
+            'hourly_rate': int(selected_meta.get('hourly_rate', 0) or 0),
+            'status': 'active',
+            'newly_activated': bool(newly_activated),
+            'remaining_seconds': remaining_seconds,
+        }
+        self._persist_kekkai_inventory(active_card=active_card, depleted=False)
+        self.set_next_run("KekkaiActivation", target=now_naive_shanghai() + delta, server=False)
 
     def _select_card_type_filter(self, single_type):
         if single_type == CardType.TAIKO:
@@ -515,6 +561,11 @@ class ScriptTask(KU, KekkaiActivationAssets):
                                 continue
                         suffix = f'，时长 {hours}小时' if hours else ''
                         logger.info(f'上卡预览已核对：{matched_star}★{kind}，{resource}每小时 +{rate}{suffix}')
+                        self._last_selected_card = {
+                            'card_type': kind,
+                            'star': int(matched_star),
+                            'hourly_rate': int(rate),
+                        }
                         return
                     if rejected:
                         logger.warning(f'候选卡 {matched_star}★{kind} {resource}+{rate}/H 连续预览不符，跳过并继续查找')
@@ -638,6 +689,8 @@ class ScriptTask(KU, KekkaiActivationAssets):
         try:
             import cv2
             return cv2.cvtColor(img[180:600, 180:620], cv2.COLOR_RGB2GRAY)
+        except CRITICAL_TASK_EXCEPTIONS:
+            raise
         except Exception:
             return None
 
@@ -650,6 +703,8 @@ class ScriptTask(KU, KekkaiActivationAssets):
         try:
             import cv2
             return float(cv2.absdiff(snap, prev_snap).mean()) < 2.0
+        except CRITICAL_TASK_EXCEPTIONS:
+            raise
         except Exception:
             return snap == prev_snap
 
@@ -663,6 +718,15 @@ class ScriptTask(KU, KekkaiActivationAssets):
             self.O_CHECK_CARD_NUMBER.roi[1],
             star_icons,
         )
+        observed = getattr(self, '_observed_screen_cards', None)
+        if isinstance(observed, dict):
+            type_label = '太鼓' if (single_type == CardType.TAIKO or str(getattr(single_type, 'value', single_type)) == '太鼓') else '斗鱼'
+            roi_y = self.O_CHECK_CARD_NUMBER.roi[1]
+            for star, rate, res in paired:
+                bounds = box_bounds(getattr(res, 'box', None))
+                top = bounds[1] if bounds is not None else 0.0
+                key = (type_label, int(star), int(rate), round((roi_y + top) / 48))
+                observed[key] = {'card_type': type_label, 'star': int(star), 'hourly_rate': int(rate), 'count': 1}
         eligible = [item for item in paired if item[0] == target_star]
         rejected = getattr(self, '_rejected_preview_cards', None)
         if rejected:
@@ -763,6 +827,84 @@ class ScriptTask(KU, KekkaiActivationAssets):
                 self._select_card_type_filter(norm_type)
         return None
 
+    def _persist_kekkai_inventory(self, *, active_card=None, depleted: bool = False, base_dir: Path | None = None):
+        """Lazily persist Kekkai inventory snapshot & synthesis advice to JSONL + SQLite meta."""
+        import json
+
+        pid = str(getattr(getattr(self, 'config', None), 'config_name', '') or '').strip()
+        if not pid and base_dir is None:
+            return None
+        pid = pid or 'unknown'
+
+        activation = getattr(getattr(getattr(self, 'config', None), 'kekkai_activation', None), 'activation_config', None)
+        min_protect_star = int(getattr(activation, 'protect_star_threshold', 5) or 5)
+        protect_moon = bool(getattr(activation, 'protect_moon_high_star', False))
+        min_reserve = int(getattr(activation, 'low_stock_threshold', 2) if getattr(activation, 'low_stock_threshold', None) is not None else 2)
+        pref = str(getattr(activation, 'synthesis_preference', 'taiko') or 'taiko')
+        card_type = getattr(activation, 'card_type', '太鼓')
+
+        observed = getattr(self, '_observed_screen_cards', None)
+        cards_list = list(observed.values()) if isinstance(observed, dict) else []
+        now_sh = now_naive_shanghai()
+        snapshot = _build_inventory_snapshot(
+            pid=pid,
+            date_str=now_sh.strftime('%Y-%m-%d'),
+            at_str=now_sh.strftime('%Y-%m-%d %H:%M:%S'),
+            card_type=str(getattr(card_type, 'value', card_type)),
+            cards=cards_list,
+            active_card=active_card,
+            min_reserve=min_reserve,
+            min_protect_star=min_protect_star,
+            protect_moon_high_star=protect_moon,
+            target_preference=pref,
+            depleted=depleted,
+        )
+
+        if base_dir is None:
+            try:
+                from module import role_profiles as profiles
+                target_dir = Path(profiles.D)
+            except CRITICAL_TASK_EXCEPTIONS:
+                raise
+            except Exception:
+                target_dir = Path('config') / 'rotation'
+        else:
+            target_dir = Path(base_dir)
+
+        try:
+            target_dir.mkdir(parents=True, exist_ok=True)
+            rec_file = target_dir / 'kekkai_records.jsonl'
+            line = json.dumps(snapshot, ensure_ascii=False, separators=(',', ':')) + '\n'
+            with rec_file.open('a', encoding='utf-8') as fh:
+                try:
+                    import fcntl
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+                except Exception:
+                    pass
+                fh.write(line)
+                fh.flush()
+        except CRITICAL_TASK_EXCEPTIONS:
+            raise
+        except Exception as exc:
+            logger.warning(f'写入结界库存记录文件失败（不影响主流程）: {exc}')
+
+        try:
+            from module import role_store
+            meta_key = f'kekkai_inventory:{pid}'
+            with role_store.database() as db:
+                db.execute(
+                    'INSERT OR REPLACE INTO meta(k,v) VALUES(?,?)',
+                    (meta_key, json.dumps(snapshot, ensure_ascii=False, separators=(',', ':'))),
+                )
+        except CRITICAL_TASK_EXCEPTIONS:
+            raise
+        except Exception as exc:
+            logger.warning(f'写入结界库存 SQLite meta 失败（不影响主流程）: {exc}')
+
+        if snapshot.get('low_stock') and snapshot.get('alert_message'):
+            logger.warning(snapshot['alert_message'])
+        return snapshot
+
     def _card_not_found(self):
         activation = self.config.kekkai_activation.activation_config
         plan = self._card_search_plan(activation.card_type)
@@ -773,7 +915,7 @@ class ScriptTask(KU, KekkaiActivationAssets):
             for ct in plan
         ]
         # 没有合格卡是正常结果，不更改用户所选类型，也不暂停角色的其他任务；标记断粮以便发告警提醒补卡。
-        next_check = datetime.now() + timedelta(days=1)
+        next_check = now_naive_shanghai() + timedelta(days=1)
         self.card_depleted_alert = True
         self.card_depleted_next_run = next_check.strftime('%m-%d %H:%M')
         self.result_message = (
@@ -781,6 +923,7 @@ class ScriptTask(KU, KekkaiActivationAssets):
             "本轮未激活结界卡，24 小时后重查"
         )
         logger.info(self.result_message)
+        self._persist_kekkai_inventory(active_card={'status': 'depleted'}, depleted=True)
         self.set_next_run("KekkaiActivation",
                           target=next_check, server=False)
         raise TaskEnd('KekkaiActivation')

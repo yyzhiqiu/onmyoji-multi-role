@@ -43,6 +43,9 @@ class UtilizeConfig(BaseModel):
     box_ap_enable: bool = Field(default=True, description='box_ap_enable_help')
     box_exp_enable: bool = Field(default=True, description='box_exp_enable_help')
     box_exp_waste: bool = Field(default=True, description='box_exp_waste_help')
+    role_priority: int = Field(default=10, description='role_priority_help')
+    reserve_top_for_priority: bool = Field(default=False, description='reserve_top_for_priority_help')
+    reserve_window_minutes: int = Field(default=30, description='reserve_window_minutes_help')
 
 
 class KekkaiUtilize(ConfigBase):

@@ -84,3 +84,19 @@ def exp_matches_star(exp: int, target_star: int) -> bool:
     if target_star == 5:
         return exp >= 1800
     return True
+
+
+def is_high_star_demount_protected(
+    star: int | None,
+    card_type: object = "",
+    *,
+    min_protect_star: int = 5,
+) -> bool:
+    """Return True when an active/preview card meets high-star protection rules."""
+    if star is None:
+        return True
+    s = int(star)
+    if s < max(1, int(min_protect_star)):
+        return False
+    val = str(getattr(card_type, "value", card_type) or "").lower()
+    return any(k in val for k in ("太鼓", "斗鱼", "taiko", "fish", "勾玉", "体力")) or not val

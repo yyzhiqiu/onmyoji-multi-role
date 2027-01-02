@@ -1,13 +1,51 @@
 # This Python file uses the following encoding: utf-8
 # @author ohspecial
 # github https://github.com/ohspecial
-from datetime import datetime ,timedelta
+from datetime import datetime, timedelta
 from enum import Enum
+import importlib.util
+from pathlib import Path
+import sys
 import time
 
 from module.exception import TaskEnd
 from module.logger import logger
 from module.base.timer import Timer
+
+try:
+    from module.exception import CRITICAL_TASK_EXCEPTIONS
+except ImportError:
+    CRITICAL_TASK_EXCEPTIONS = (TaskEnd,)
+
+try:
+    from module.role_clock import now_naive_shanghai
+except ImportError:
+    _rc_spec = importlib.util.spec_from_file_location(
+        '_guild_banquet_role_clock',
+        Path(__file__).resolve().parents[2] / 'module' / 'role_clock.py',
+    )
+    _rc_mod = importlib.util.module_from_spec(_rc_spec)
+    sys.modules[_rc_spec.name] = _rc_mod
+    _rc_spec.loader.exec_module(_rc_mod)
+    now_naive_shanghai = _rc_mod.now_naive_shanghai
+
+try:
+    from tasks.GuildBanquet.planner import (
+        compute_banquet_start_time_from_end,
+        is_banquet_window_expired,
+        plan_next_banquet_run,
+    )
+except ImportError:
+    _pl_spec = importlib.util.spec_from_file_location(
+        '_guild_banquet_planner_fallback',
+        Path(__file__).resolve().parent / 'planner.py',
+    )
+    _pl_mod = importlib.util.module_from_spec(_pl_spec)
+    sys.modules[_pl_spec.name] = _pl_mod
+    _pl_spec.loader.exec_module(_pl_mod)
+    compute_banquet_start_time_from_end = _pl_mod.compute_banquet_start_time_from_end
+    is_banquet_window_expired = _pl_mod.is_banquet_window_expired
+    plan_next_banquet_run = _pl_mod.plan_next_banquet_run
 
 from tasks.GameUi.game_ui import GameUi
 from tasks.GameUi.page import page_guild, page_main
@@ -56,19 +94,25 @@ class ScriptTask(GameUi, GuildBanquetAssets):
         else:
             # 如果没有找到FLAG，并且没超过晚上10点，可能是宴会时间没开始，5分钟后尝试再次查找，超过10点则直接退出
             if self.check_runtime():
-                time_now = datetime.now()
+                time_now = now_naive_shanghai()
                 time_later = time_now + timedelta(minutes=5)
+                self.result_message = '寮宴会尚未开启，5分钟后复查'
                 self.set_next_run(task='GuildBanquet',
                               finish=True,
+                              server=False,
                               target=time_later)
+            else:
+                self.result_message = '寮宴会未开启且已过22:00，按失败延后'
             self.goto_page(page_main)
             raise TaskEnd
 
         last_check_time = 0  # 记录上次实际检测时间
         last_log_time = 0  # 记录上次日志输出时间
         last_flag_status = False  # 记录上次真实检测结果
+        banquet_deadline = time.monotonic() + 20 * 60
+        banquet_timed_out = False
 
-        while True:
+        while time.monotonic() < banquet_deadline:
             self.screenshot()
             # 条件1: 强制检测间隔管理
             current_time = time.time()
@@ -101,15 +145,20 @@ class ScriptTask(GameUi, GuildBanquetAssets):
                 if wait_count >= 3:
                     # 宴会最长15分钟
                     logger.info('Guild banquet timeout')
+                    banquet_timed_out = True
                     break
                 wait_count += 1
                 logger.info(f'Banquet ongoing, waiting... (Count: {wait_count})')
                 self.device.stuck_record_clear()
                 self.device.stuck_record_add('BATTLE_STATUS_S')
+        else:
+            logger.warning('Guild banquet reached 20min hard deadline')
+            banquet_timed_out = True
         self.device.stuck_record_clear()
         self.set_config()
         self.goto_page(page_main)
         self.plan_next_run()
+        self.result_message = '寮宴会等待超时退出' if banquet_timed_out else '寮宴会已完成'
         raise TaskEnd
     
     def check_runtime(self) -> bool:
@@ -118,25 +167,24 @@ class ScriptTask(GameUi, GuildBanquetAssets):
         """
 
         # 如果当日时间超过22点，说明配置时间可能出错，设置下次失败运行时间
-        if datetime.now().hour >= 22:
+        if is_banquet_window_expired(now_naive_shanghai()):
             self.set_next_run(task="GuildBanquet", success=False)
             logger.error("Guild banquet time config error, set next run fail")
             return False
         return True
 
     def plan_next_run(self):
-        # 安排次日宴会，便于复用
-        today = datetime.now().weekday()
-        
-        if today < self.banquet_day_1:
-            logger.info(f"Plan next run: {self.banquet_day_1_start_time}")
-            self.custom_next_run(task='GuildBanquet', custom_time=self.banquet_day_1_start_time, time_delta=self.banquet_day_1 - today) 
-        elif self.banquet_day_1 <= today < self.banquet_day_2:
-            logger.info(f"Plan next run: {self.banquet_day_2_start_time}")
-            self.custom_next_run(task='GuildBanquet', custom_time=self.banquet_day_2_start_time, time_delta=self.banquet_day_2 - today)
-        elif self.banquet_day_2 <= today:
-            logger.info(f"Plan next run: {self.banquet_day_1_start_time}")
-            self.custom_next_run(task='GuildBanquet', custom_time=self.banquet_day_1_start_time, time_delta=7 - today + self.banquet_day_1) 
+        # 安排下次宴会（支持 day_1 > day_2 跨周场景与上海时区）
+        now_sh = now_naive_shanghai()
+        target_dt, chosen_time, _ = plan_next_banquet_run(
+            now_sh,
+            self.banquet_day_1,
+            self.banquet_day_1_start_time,
+            self.banquet_day_2,
+            self.banquet_day_2_start_time,
+        )
+        logger.info(f"Plan next run: {chosen_time} -> {target_dt}")
+        self.set_next_run(task='GuildBanquet', target=target_dt, server=False)
     
     def get_key_from_value(self, dict, value):
         return [k for k, v in dict.items() if v == value][0]
@@ -155,12 +203,9 @@ class ScriptTask(GameUi, GuildBanquetAssets):
         
         try:
             # 当结束宴会时，设置宴会时间的日期及时间，宴会时间设置为运行结束时间提前15分钟(因识图问题，宴会可能被认为提前关闭几秒钟)
-            next_time = datetime.now() - timedelta(minutes=14, seconds=55)
-            next_time = next_time.replace(second=0, microsecond=0)
-            # 计算下次运行时间
-            next_time = datetime.time(next_time)
-            
-            today = datetime.now().weekday()          
+            now_sh = now_naive_shanghai()
+            next_time = compute_banquet_start_time_from_end(now_sh)
+            today = now_sh.weekday()          
             
             # 修改配置文件
             if today == self.banquet_day_1:
@@ -184,6 +229,8 @@ class ScriptTask(GameUi, GuildBanquetAssets):
             logger.info(f"Set next run time: {self.run_time}")
             
             self.config.save()
+        except CRITICAL_TASK_EXCEPTIONS:
+            raise
         except Exception as e:
             logger.error(f"Error setting banquet config: {e}")
             raise TaskEnd

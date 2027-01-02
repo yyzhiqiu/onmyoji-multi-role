@@ -98,6 +98,20 @@ export const RV_FALLBACK_I18N = {
   welfare_force_close_enable_help: "打完第 1 个成员、第 2 个成员点完准备后立刻大退托管：第 1 场等 10 分钟重进放弃并投再战，第 2 场大退后直接收尾等邮件",
   force_close_wait_minutes: "第 1 场大退等待（分钟）",
   welfare_force_close_wait_help: "第 1 场大退后保持游戏关闭等待几分钟再上线（默认 10 分钟）",
+  protect_star_threshold: "高星卡保护阈值（星）",
+  protect_star_threshold_help: "大于等于该星级的太鼓/斗鱼结界卡受高星保护，不会纳入低星合成建议（默认 5★）",
+  protect_moon_high_star: "同时保护高星太阴",
+  protect_moon_high_star_help: "开启后同样保护高星太阴结界卡，默认关闭（仅保护太鼓/斗鱼）",
+  low_stock_threshold: "低库存预警阈值（张）",
+  low_stock_threshold_help: "高星可用结界卡库存低于该数量时在首页收益日报中标红预警（默认 2 张）",
+  synthesis_preference: "合成偏好类型",
+  synthesis_preference_help: "低星非保护卡三合一合成建议的倾向（默认 taiko 太鼓）",
+  role_priority: "跨号蹭卡优先级",
+  role_priority_help: "多号协同时的优先级数字（越小优先级越高，默认 10）",
+  reserve_top_for_priority: "为高优角色预留满档卡",
+  reserve_top_for_priority_help: "开启后，若更高优先级角色即将在预留窗口内到期，自动跳过满档 6★ 太鼓/斗鱼留给大号（默认关闭）",
+  reserve_window_minutes: "高优预留窗口（分钟）",
+  reserve_window_minutes_help: "更高优先级角色距离到期多少分钟内触发满档卡预留（默认 30 分钟）",
 };
 
 export const RV_ENUM_I18N = {

@@ -21,6 +21,18 @@ except ImportError:
     CRITICAL_TASK_EXCEPTIONS = (TaskEnd,)
 
 try:
+    from module.role_clock import now_naive_shanghai
+except ImportError:
+    _rc_spec = importlib.util.spec_from_file_location(
+        '_kekkai_utilize_role_clock',
+        Path(__file__).resolve().parents[2] / 'module' / 'role_clock.py',
+    )
+    _rc_mod = importlib.util.module_from_spec(_rc_spec)
+    sys.modules[_rc_spec.name] = _rc_mod
+    _rc_spec.loader.exec_module(_rc_mod)
+    now_naive_shanghai = _rc_mod.now_naive_shanghai
+
+try:
     from module.ocr.vision_ocr import box_bounds, clamp_roi, prepare_bgr_crop
 except ImportError:
     _vo_spec = importlib.util.spec_from_file_location(
@@ -67,6 +79,24 @@ except ImportError:
     parse_card_num_text = _ru_mod.parse_card_num_text
     should_early_stop = _ru_mod.should_early_stop
     should_inspect_card_template = _ru_mod.should_inspect_card_template
+
+try:
+    from tasks.KekkaiUtilize.cross_role import (
+        UtilizePolicy as _UtilizePolicy,
+        build_utilize_yield_record as _build_utilize_yield_record,
+        rank_cross_role_candidates as _rank_cross_role_candidates,
+    )
+except ImportError:
+    _cr_spec = importlib.util.spec_from_file_location(
+        '_kekkai_utilize_cross_role_fallback',
+        Path(__file__).resolve().parent / 'cross_role.py',
+    )
+    _cr_mod = importlib.util.module_from_spec(_cr_spec)
+    sys.modules[_cr_spec.name] = _cr_mod
+    _cr_spec.loader.exec_module(_cr_mod)
+    _UtilizePolicy = _cr_mod.UtilizePolicy
+    _build_utilize_yield_record = _cr_mod.build_utilize_yield_record
+    _rank_cross_role_candidates = _cr_mod.rank_cross_role_candidates
 
 from tasks.GameUi.game_ui import GameUi
 from tasks.Utils.config_enum import ShikigamiClass
@@ -1176,16 +1206,313 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
     def record_utilize_time(self, con, newly_placed=False):
         self.result_message = '已核实新寄养位被占用' if newly_placed else '已有寄养，已复查寄养位'
         remaining = self.read_foster_countdown()
+        now_sh = now_naive_shanghai()
         if not isinstance(remaining, timedelta) or remaining.total_seconds() <= 0:
             self.result_message = '未读到有效寄养倒计时，5分钟后复查'
             logger.warning(self.result_message)
-            next_time = datetime.now() + timedelta(minutes=5)
+            next_time = now_sh + timedelta(minutes=5)
+            duration_hours = 0.0
         else:
             self.result_message += f'，剩余 {remaining}'
             logger.info(self.result_message)
-            next_time = datetime.now() + max(remaining, con.min_run_interval or timedelta())
-        self.set_next_run(task='KekkaiUtilize', target=next_time)
+            next_time = now_sh + max(remaining, con.min_run_interval or timedelta())
+            duration_hours = remaining.total_seconds() / 3600.0
+        last_card = getattr(self, '_last_utilized_card', None) or {}
+        if newly_placed and last_card.get('friend_key'):
+            self._record_cross_role_claim(last_card['friend_key'])
+        self._persist_kekkai_yield(
+            card_type=last_card.get('card_type', 'unknown'),
+            hourly_rate=int(last_card.get('hourly_rate', 0) or 0),
+            duration_hours=duration_hours,
+            newly_placed=bool(newly_placed),
+            status='active',
+        )
+        self.set_next_run(task='KekkaiUtilize', target=next_time, server=False)
         return True
+
+    def _utilize_role_pid(self) -> str:
+        cfg = getattr(self, 'config', None)
+        return str(getattr(cfg, 'config_name', '') or '').strip()
+
+    def _utilize_friend_key(self, avatar_hash) -> str:
+        if not isinstance(avatar_hash, (bytes, bytearray)):
+            return ''
+        raw = avatar_hash.hex()
+        pid = self._utilize_role_pid()
+        if not pid:
+            return raw
+        zone = getattr(self, '_cached_utilize_zone', None)
+        if zone is None:
+            zone = ''
+            try:
+                from module import role_profiles as profiles
+                info = profiles.get(pid) if hasattr(profiles, 'get') else None
+                if isinstance(info, dict):
+                    zone = str(info.get('zone') or '').strip()
+            except CRITICAL_TASK_EXCEPTIONS:
+                raise
+            except Exception:
+                zone = ''
+            self._cached_utilize_zone = zone
+        return f'{zone}:{raw}' if zone else raw
+
+    def _load_cross_role_context(self) -> tuple[dict, dict, dict[str, float]]:
+        """Lazily load cross-role policies, claims, and enabled next_run timestamps without top-level imports."""
+        import json
+        from datetime import datetime as _dt
+        from zoneinfo import ZoneInfo as _ZoneInfo
+
+        pid = self._utilize_role_pid()
+        if not pid:
+            return {}, {}, {}
+        claims = {}
+        policies = {}
+        due_timestamps: dict[str, float] = {}
+        try:
+            from module import role_store
+            with role_store.database() as db:
+                row = db.execute('SELECT v FROM meta WHERE k=?', ('kekkai_cross_claims',)).fetchone()
+                if row and row[0]:
+                    parsed = json.loads(row[0])
+                    if isinstance(parsed, dict):
+                        claims = parsed
+        except CRITICAL_TASK_EXCEPTIONS:
+            raise
+        except Exception:
+            claims = {}
+
+        def _parse_shanghai_ts(raw_val) -> float | None:
+            if not raw_val:
+                return None
+            if isinstance(raw_val, (int, float)):
+                return float(raw_val)
+            try:
+                from module.role_clock import parse_shanghai_iso
+                return float(parse_shanghai_iso(str(raw_val)).timestamp())
+            except CRITICAL_TASK_EXCEPTIONS:
+                raise
+            except Exception:
+                try:
+                    dt = _dt.fromisoformat(str(raw_val).strip())
+                    if dt.tzinfo is None:
+                        dt = dt.replace(tzinfo=_ZoneInfo('Asia/Shanghai'))
+                    else:
+                        dt = dt.astimezone(_ZoneInfo('Asia/Shanghai'))
+                    return float(dt.timestamp())
+                except Exception:
+                    return None
+
+        try:
+            from module import role_profiles as profiles
+            cfg_root = getattr(profiles, 'CONFIG', None)
+            if cfg_root is None and getattr(profiles, 'D', None):
+                cfg_root = Path(profiles.D).parent
+            if cfg_root is None:
+                cfg_root = Path('config')
+            for item in profiles.available():
+                if not isinstance(item, dict):
+                    continue
+                if item.get('enabled') is not None and not item.get('enabled'):
+                    continue
+                rpid = str(item.get('id') or '')
+                if not rpid:
+                    continue
+                cfg_data = None
+                if hasattr(profiles, 'read'):
+                    cfg_data = profiles.read(rpid)
+                else:
+                    cfg_path = Path(cfg_root) / f'{rpid}.json'
+                    if cfg_path.is_file():
+                        cfg_data = json.loads(cfg_path.read_text(encoding='utf-8'))
+                ku = (cfg_data or {}).get('kekkai_utilize') or {}
+                uc = ku.get('utilize_config') or {}
+                sched = ku.get('scheduler') or {}
+                policies[rpid] = _UtilizePolicy(
+                    pid=rpid,
+                    role_priority=int(uc.get('role_priority', 10) or 10),
+                    prefer_rule=str(uc.get('utilize_rule', 'default') or 'default'),
+                    min_star=5,
+                    reserve_top_for_priority=bool(uc.get('reserve_top_for_priority', False)),
+                )
+                if bool(sched.get('enable', False)):
+                    due_ts = _parse_shanghai_ts(sched.get('next_run'))
+                    if due_ts is not None:
+                        due_timestamps[rpid] = due_ts
+        except CRITICAL_TASK_EXCEPTIONS:
+            raise
+        except Exception:
+            policies = {}
+            due_timestamps = {}
+        return policies, claims, due_timestamps
+
+    def _record_cross_role_claim(self, friend_key: str) -> None:
+        import json
+
+        pid = self._utilize_role_pid()
+        if not pid or not friend_key:
+            return
+        now_ts = time.time()
+        try:
+            from module import role_store
+            with role_store.database() as db:
+                row = db.execute('SELECT v FROM meta WHERE k=?', ('kekkai_cross_claims',)).fetchone()
+                claims = json.loads(row[0]) if row and row[0] else {}
+                if not isinstance(claims, dict):
+                    claims = {}
+                # Prune expired claims older than 1h
+                claims = {
+                    k: v for k, v in claims.items()
+                    if isinstance(v, dict) and (now_ts - float(v.get('claimed_at', 0) or 0)) < 3600.0
+                }
+                claims[str(friend_key)] = {'pid': pid, 'claimed_at': now_ts, 'ttl_seconds': 3600.0}
+                db.execute(
+                    'INSERT OR REPLACE INTO meta(k,v) VALUES(?,?)',
+                    ('kekkai_cross_claims', json.dumps(claims, ensure_ascii=False, separators=(',', ':'))),
+                )
+        except CRITICAL_TASK_EXCEPTIONS:
+            raise
+        except Exception as exc:
+            logger.warning(f'写入跨号蹭卡占位记录失败（不影响主流程）: {exc}')
+
+    def _cross_role_allows_candidate(self, card_type: str, card_value: int, friend_key: str) -> bool:
+        pid = self._utilize_role_pid()
+        if not pid:
+            return True
+        uc = getattr(getattr(getattr(self, 'config', None), 'kekkai_utilize', None), 'utilize_config', None)
+        reserve_opt = bool(getattr(uc, 'reserve_top_for_priority', False))
+        policies, claims, due_timestamps = self._load_cross_role_context()
+        has_matching_claim = bool(friend_key and friend_key in claims)
+        if not reserve_opt and not has_matching_claim:
+            return True
+        if pid not in policies:
+            policies[pid] = _UtilizePolicy(
+                pid=pid,
+                role_priority=int(getattr(uc, 'role_priority', 10) or 10),
+                prefer_rule=str(getattr(getattr(uc, 'utilize_rule', 'default'), 'value', getattr(uc, 'utilize_rule', 'default'))),
+                min_star=1,
+                reserve_top_for_priority=reserve_opt,
+            )
+        else:
+            existing = policies[pid]
+            policies[pid] = _UtilizePolicy(
+                pid=existing.pid,
+                role_priority=existing.role_priority,
+                prefer_rule=existing.prefer_rule,
+                min_star=1,
+                reserve_top_for_priority=reserve_opt,
+            )
+        ranked = _rank_cross_role_candidates(
+            [{'friend_key': friend_key or '__anon__', 'card_type': card_type, 'hourly_rate': int(card_value)}],
+            role_pid=pid,
+            all_policies=policies,
+            active_claims=claims,
+            now_ts=time.time(),
+            due_timestamps=due_timestamps,
+            reserve_window_minutes=int(getattr(uc, 'reserve_window_minutes', 30) or 30),
+        )
+        return bool(ranked)
+
+    def _persist_kekkai_yield(
+        self,
+        *,
+        card_type: str = 'unknown',
+        hourly_rate: int = 0,
+        duration_hours: float = 0.0,
+        newly_placed: bool = False,
+        status: str = 'active',
+        base_dir: Path | None = None,
+    ):
+        """Lazily persist KekkaiUtilize yield record to JSONL + SQLite meta.
+
+        On routine rechecks (``newly_placed=False`` with unknown card info), preserves the
+        previously recorded card type/rate in SQLite meta instead of clobbering it with ``unknown/0``.
+        """
+        import json
+
+        pid = self._utilize_role_pid()
+        if not pid and base_dir is None:
+            return None
+        pid = pid or 'unknown'
+        now_sh = now_naive_shanghai()
+
+        is_unknown_recheck = (
+            not newly_placed
+            and (str(card_type or '').strip().lower() in ('', 'unknown', '未知') or int(hourly_rate or 0) <= 0)
+        )
+        if is_unknown_recheck:
+            try:
+                from module import role_store
+                meta_key = f'kekkai_yield:{pid}'
+                with role_store.database() as db:
+                    row = db.execute('SELECT v FROM meta WHERE k=?', (meta_key,)).fetchone()
+                    if row and row[0]:
+                        prev = json.loads(row[0])
+                        if isinstance(prev, dict) and int(prev.get('hourly_rate', 0) or 0) > 0:
+                            prev['at'] = now_sh.strftime('%Y-%m-%d %H:%M:%S')
+                            prev['remaining_hours'] = round(max(0.0, float(duration_hours or 0.0)), 2)
+                            prev['status'] = status
+                            db.execute(
+                                'INSERT OR REPLACE INTO meta(k,v) VALUES(?,?)',
+                                (meta_key, json.dumps(prev, ensure_ascii=False, separators=(',', ':'))),
+                            )
+                            return prev
+            except CRITICAL_TASK_EXCEPTIONS:
+                raise
+            except Exception as exc:
+                logger.warning(f'复查保留已有蹭卡收益记录失败（不影响主流程）: {exc}')
+
+        record = _build_utilize_yield_record(
+            pid=pid,
+            date_str=now_sh.strftime('%Y-%m-%d'),
+            at_str=now_sh.strftime('%Y-%m-%d %H:%M:%S'),
+            card_type=card_type,
+            hourly_rate=hourly_rate,
+            duration_hours=duration_hours,
+            newly_placed=newly_placed,
+            status=status,
+        )
+
+        if base_dir is None:
+            try:
+                from module import role_profiles as profiles
+                target_dir = Path(profiles.D)
+            except CRITICAL_TASK_EXCEPTIONS:
+                raise
+            except Exception:
+                target_dir = Path('config') / 'rotation'
+        else:
+            target_dir = Path(base_dir)
+
+        try:
+            target_dir.mkdir(parents=True, exist_ok=True)
+            rec_file = target_dir / 'kekkai_records.jsonl'
+            line = json.dumps(record, ensure_ascii=False, separators=(',', ':')) + '\n'
+            with rec_file.open('a', encoding='utf-8') as fh:
+                try:
+                    import fcntl
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+                except Exception:
+                    pass
+                fh.write(line)
+                fh.flush()
+        except CRITICAL_TASK_EXCEPTIONS:
+            raise
+        except Exception as exc:
+            logger.warning(f'写入蹭卡收益记录文件失败（不影响主流程）: {exc}')
+
+        try:
+            from module import role_store
+            meta_key = f'kekkai_yield:{pid}'
+            with role_store.database() as db:
+                db.execute(
+                    'INSERT OR REPLACE INTO meta(k,v) VALUES(?,?)',
+                    (meta_key, json.dumps(record, ensure_ascii=False, separators=(',', ':'))),
+                )
+        except CRITICAL_TASK_EXCEPTIONS:
+            raise
+        except Exception as exc:
+            logger.warning(f'写入蹭卡收益 SQLite meta 失败（不影响主流程）: {exc}')
+        return record
 
     @staticmethod
     def parse_foster_countdown(raw):
@@ -2162,6 +2489,11 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
                         logger.info(f'⏭️ 跳过无效卡: {card_type}@{card_value}')
                     continue
 
+                friend_key = self._utilize_friend_key(avatar_hash)
+                if not self._cross_role_allows_candidate(card_type, card_value, friend_key):
+                    logger.info(f'⏭️ 跨号优先规则跳过候选卡: {card_type}@{card_value}')
+                    continue
+
                 # ====== 模式分支处理 ======#
                 current_max = RESOURCE_CONFIG[card_type]['max']
                 record_attr = RESOURCE_CONFIG[card_type]['record_attr']
@@ -2179,6 +2511,11 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
                     # 检查是否符合选择条件
                     if (card_type == best_card_type) and (card_value >= best_card_num):
                         logger.info(f'已核对候选卡: {card_type} | 当前值: {card_value} ≥ 目标值: {best_card_num}')
+                        self._last_utilized_card = {
+                            'card_type': card_type,
+                            'hourly_rate': int(card_value),
+                            'friend_key': friend_key,
+                        }
                         self.save_image(push_flag=False, wait_time=0, content=f'已核对候选卡（{card_type}: {card_value}）')
                         return True
                 else:  # 探索记录模式
@@ -2186,6 +2523,11 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
                     if self._should_early_stop(rule, card_type, card_value, current_max):
                         message = f'找到最高档候选卡 | {card_type}: {card_value}'
                         logger.info(message)
+                        self._last_utilized_card = {
+                            'card_type': card_type,
+                            'hourly_rate': int(card_value),
+                            'friend_key': friend_key,
+                        }
                         self.save_image(push_flag=False, wait_time=0, content=message)
                         return True
 

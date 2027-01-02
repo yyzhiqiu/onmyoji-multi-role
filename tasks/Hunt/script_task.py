@@ -1,6 +1,9 @@
 # This Python file uses the following encoding: utf-8
 # @author runhey
 # github https://github.com/runhey
+import importlib.util
+from pathlib import Path
+import sys
 import time as _time
 from time import sleep
 from datetime import timedelta, datetime, time
@@ -12,8 +15,36 @@ try:
 except ImportError:
     class GameStuckError(RuntimeError):
         pass
+try:
+    from module.exception import CRITICAL_TASK_EXCEPTIONS
+except ImportError:
+    CRITICAL_TASK_EXCEPTIONS = (TaskEnd,)
 from module.logger import logger
 from module.base.timer import Timer
+
+try:
+    from module.role_clock import now_naive_shanghai
+except ImportError:
+    _rc_spec = importlib.util.spec_from_file_location(
+        '_hunt_role_clock',
+        Path(__file__).resolve().parents[2] / 'module' / 'role_clock.py',
+    )
+    _rc_mod = importlib.util.module_from_spec(_rc_spec)
+    sys.modules[_rc_spec.name] = _rc_mod
+    _rc_spec.loader.exec_module(_rc_mod)
+    now_naive_shanghai = _rc_mod.now_naive_shanghai
+
+try:
+    from tasks.Hunt.planner import evaluate_hunt_schedule
+except ImportError:
+    _pl_spec = importlib.util.spec_from_file_location(
+        '_hunt_planner_fallback',
+        Path(__file__).resolve().parent / 'planner.py',
+    )
+    _pl_mod = importlib.util.module_from_spec(_pl_spec)
+    sys.modules[_pl_spec.name] = _pl_mod
+    _pl_spec.loader.exec_module(_pl_mod)
+    evaluate_hunt_schedule = _pl_mod.evaluate_hunt_schedule
 
 from tasks.GameUi.game_ui import GameUi
 from tasks.GameUi.page import page_main, page_hunt, page_hunt_kirin, page_shikigami_records
@@ -61,52 +92,36 @@ class ScriptTask(GameUi, GeneralBattle, GeneralInvite, SwitchSoul, HuntAssets):
         检查日期和时间, 会设置是麒麟还是阴界之门
         :return: 符合麒麟6:00-23:00、阴界17:00-23:00的时间返回True, 否则返回False
         """
-        now = datetime.now()
-        day_of_week = now.weekday()
-        if 0 <= day_of_week <= 3:
-            self.kirin_day = True
-        elif 4 <= day_of_week <= 6:
-            self.kirin_day = False
+        now = now_naive_shanghai()
+        plan = evaluate_hunt_schedule(now, self.con_time.kirin_time, self.con_time.netherworld_time)
+        self.kirin_day = plan['kirin_day']
+        self.tomorrow_kirin_day = plan['tomorrow_kirin_day']
+        self._hunt_tomorrow_target = plan['tomorrow_target']
 
-        if 3 <= day_of_week <= 5:
-            self.tomorrow_kirin_day = False
-        else:
-            self.tomorrow_kirin_day = True
-
-        now = datetime.now()
-        # 如果时间在可执行时间(麒麟日6:00、阴界日17:00)之前则设定时间为当天的自定义时间，返回False
-        # 如果是在可执行时间则返回True
         if self.kirin_day:
             logger.info('Today is the Kirin day')
-            if now.time() < time(6, 0):
-                self.custom_next_run(task='Hunt', custom_time=self.con_time.kirin_time, time_delta=0)
-                raise TaskEnd('Hunt')
-            # 如果是麒麟日在23:00-23:59之间则设定时间为明天的自定义时间，返回False
-            elif now.time() > time(23, 0):
-                self.plan_tomorrow_hunt()
-                raise TaskEnd('Hunt')
-            else:
-                return True
         else:
             logger.info('Today is the Netherworld day')
-            if now.time() < time(17, 0):
-                self.custom_next_run(task='Hunt', custom_time=self.con_time.netherworld_time, time_delta=0)
-                raise TaskEnd('Hunt')
-            # 如果是阴界日在23:00-23:59之间则设定时间为明天的自定义时间，返回False
-            elif now.time() > time(23, 0):
-                self.plan_tomorrow_hunt()
-                raise TaskEnd('Hunt')
-            else:
-                return True
+
+        if plan['action'] == 'wait_today':
+            self.result_message = '未到狩猎战开放时间，已安排当日定时运行'
+            self.set_next_run(task='Hunt', target=plan['next_target'], server=False)
+            raise TaskEnd('Hunt')
+        if plan['action'] == 'wait_tomorrow':
+            self.result_message = '已过今日狩猎战开放时间，已安排次日运行'
+            self.plan_tomorrow_hunt()
+            raise TaskEnd('Hunt')
+        return True
 
     def plan_tomorrow_hunt(self):
         # 安排次日狩猎战，便于复用
-        if self.tomorrow_kirin_day:
+        now = now_naive_shanghai()
+        plan = evaluate_hunt_schedule(now, self.con_time.kirin_time, self.con_time.netherworld_time)
+        if plan['tomorrow_kirin_day']:
             logger.info('Tomorrow is the Kirin day')
-            self.custom_next_run(task='Hunt', custom_time=self.con_time.kirin_time, time_delta=1)
         else:
             logger.info('Tomorrow is the Netherworld day')
-            self.custom_next_run(task='Hunt', custom_time=self.con_time.netherworld_time, time_delta=1)
+        self.set_next_run(task='Hunt', target=plan['tomorrow_target'], server=False)
 
     def _prepare_button_is_bright(self) -> bool:
         """过滤阴界之门中已变灰不可点的准备鼓（TM_CCOEFF_NORMED 亮度无关会误匹配灰态按钮）。"""
@@ -120,6 +135,8 @@ class ScriptTask(GameUi, GeneralBattle, GeneralInvite, SwitchSoul, HuntAssets):
             if crop is None or getattr(crop, 'size', 0) == 0:
                 return True
             return float(crop.mean()) >= 100.0
+        except CRITICAL_TASK_EXCEPTIONS:
+            raise
         except Exception:
             return True
 
@@ -148,8 +165,8 @@ class ScriptTask(GameUi, GeneralBattle, GeneralInvite, SwitchSoul, HuntAssets):
             logger.warning('Kirin enter battle timeout (90s)')
             raise GameStuckError('麒麟进入战斗超时（90秒），等待调度延后重试')
         logger.info('Start battle')
-        self.run_general_battle(self.config.hunt.kirin_battle_config)
-        self.result_message = '麒麟挑战已完成'
+        won = self.run_general_battle(self.config.hunt.kirin_battle_config)
+        self.result_message = '麒麟挑战已完成' if won is not False else '麒麟挑战未胜利'
         # 打完麒麟会先回到战报或已挑战页，主动点返回退至町中，避免收尾再花 35-70s 兜底退出
         exit_deadline = _time.monotonic() + 20.0
         backed_once = False
@@ -209,8 +226,8 @@ class ScriptTask(GameUi, GeneralBattle, GeneralInvite, SwitchSoul, HuntAssets):
                 self.result_message = '阴界之门已进战大退托管，奖励由邮箱发放'
                 logger.info(self.result_message)
                 return
-        self.run_general_battle(battle_cfg)
-        self.result_message = '阴界之门挑战已完成'
+        won = self.run_general_battle(battle_cfg)
+        self.result_message = '阴界之门挑战已完成' if won is not False else '阴界之门挑战未胜利'
 
     def battle_wait(self, random_click_swipt_enable: bool) -> bool:
         """

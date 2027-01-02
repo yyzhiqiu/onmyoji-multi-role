@@ -98,6 +98,23 @@ def order_targets(
     raise ValueError("未知的结界卡筛选规则")
 
 
+def tier_index_for_card(card_type: object, value: int) -> int:
+    """Return 0-based preset tier index for ``card_type`` ('斗鱼'/'太鼓'), or MAX_RESOURCE_INDEX."""
+    ctype = str(getattr(card_type, "value", card_type) or "").strip()
+    if ctype in ("fish", "体力"):
+        ctype = "斗鱼"
+    elif ctype in ("taiko", "kaiko", "勾玉"):
+        ctype = "太鼓"
+    presets = RESOURCE_PRESETS.get(ctype)
+    if not presets or int(value or 0) <= 0:
+        return MAX_RESOURCE_INDEX
+    val = int(value)
+    for idx, floor in enumerate(presets):
+        if val >= floor:
+            return idx
+    return MAX_RESOURCE_INDEX
+
+
 def decide_optimal_resource(
     rule: object,
     ap_max: int,
