@@ -294,9 +294,87 @@ class TestShrineAndAffairsRefresh(unittest.TestCase):
         fn = ns["is_shrine_slot_bought_text"]
         self.assertTrue(fn("已兑换"))
         self.assertTrue(fn("已 兑 换"))
+        self.assertTrue(fn("色兑换"))  # Real PaddleOCR read of tilted 已兑换 stamp
+        self.assertTrue(fn("已获得"))
         self.assertFalse(fn("1500"))
         self.assertFalse(fn(""))
         self.assertFalse(fn(None))
+
+    def test_shrine_logic_handles_skinned_summon_rooms_and_shrine_shelves(self):
+        mod = _load("_t_shrine_logic", "tasks/RichMan/shrine_logic.py")
+        Tok = mod.ShrineToken
+
+        # 1. Skinned Summon Room OCR (including vertical 神龛 read as 神念 and free pull event button)
+        summon_tokens = [
+            Tok("召唤", 199, 32),
+            Tok("神念", 1243, 374),
+            Tok("商店", 1235, 689),
+            Tok("普通召唤", 463, 699),
+            Tok("免费5/10", 623, 697),
+            Tok("勾玉召唤", 799, 699),
+        ]
+        self.assertTrue(mod.is_summon_room_tokens(summon_tokens))
+        # Nudges slightly left onto shrine structure when label hugs right edge (x >= 1220)
+        self.assertEqual(mod.find_summon_shrine_entry(summon_tokens), (1215, 374))
+
+        # Custom skin where 神龛 is repositioned to mid-right and split vertically into two OCR boxes
+        custom_skin_tokens = [
+            Tok("召唤", 195, 35),
+            Tok("召唤屋", 36, 180),
+            Tok("神", 980, 290),
+            Tok("龛", 984, 340),
+            Tok("商店", 1230, 685),
+        ]
+        self.assertTrue(mod.is_summon_room_tokens(custom_skin_tokens))
+        self.assertEqual(mod.find_summon_shrine_entry(custom_skin_tokens), (982, 315))
+
+        # Courtyard lantern OCR fallback
+        yard_tokens = [Tok("探索", 680, 150), Tok("召唤", 1095, 210)]
+        self.assertEqual(mod.find_yard_summon_lantern(yard_tokens), (1095, 210))
+
+        # 2. Shrine shelf frame: Black & 5-star bought (tilted 色兑换), 4-star available, balance 18503
+        shrine_tokens = [
+            Tok("神笼", 201, 45),
+            Tok("44", 820, 30),
+            Tok("35", 1015, 30),
+            Tok("18503", 1193, 31),
+            Tok("色兑换", 621, 202),
+            Tok("色兑换", 802, 201),
+            Tok("3500", 282, 331),
+            Tok("200", 455, 331),
+            Tok("1500", 643, 331),
+            Tok("1200", 823, 331),
+            Tok("200", 994, 331),
+            Tok("换取", 1145, 454),
+            Tok("下期", 1127, 596),
+            Tok("预览", 1126, 633),
+            Tok("下架时间", 567, 678),
+        ]
+        self.assertTrue(mod.is_shrine_page_tokens(shrine_tokens))
+        self.assertFalse(mod.is_summon_room_tokens(shrine_tokens))
+        self.assertEqual(mod.parse_shrine_balance(shrine_tokens), 18503)
+        self.assertEqual(mod.parse_shrine_balance([Tok("12.5万", 1190, 30)]), 125000)
+
+        st_black, xy_black, p_black = mod.inspect_shrine_slot(shrine_tokens, "black_daruma")
+        self.assertEqual((st_black, xy_black, p_black), ("bought", None, 1500))
+        st_w5, xy_w5, p_w5 = mod.inspect_shrine_slot(shrine_tokens, "white_daruma_five")
+        self.assertEqual((st_w5, xy_w5, p_w5), ("bought", None, 1200))
+        st_w4, xy_w4, p_w4 = mod.inspect_shrine_slot(shrine_tokens, "white_daruma_four")
+        self.assertEqual((st_w4, xy_w4, p_w4), ("available", (994, 200), 200))
+
+        # 3. Buy & Confirm OCR buttons work for BOTH full price (1500) and 8-折 discounted price (1200)
+        self.assertEqual(
+            mod.find_shrine_buy_button([Tok("1500", 865, 535)], "black_daruma"),
+            (865, 535),
+        )
+        self.assertEqual(
+            mod.find_shrine_confirm_button([Tok("1500", 635, 525)], "black_daruma"),
+            (635, 525),
+        )
+        self.assertEqual(
+            mod.find_shrine_confirm_button([Tok("1200", 635, 525)], "black_daruma"),
+            (635, 525),
+        )
 
     def test_kekkai_utilize_affairs_refresh_slot_boundaries(self):
         src = (ROOT / "tasks/KekkaiUtilize/script_task.py").read_text(encoding="utf-8")
