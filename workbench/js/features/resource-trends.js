@@ -97,6 +97,7 @@ function buildCompareSvgHtml(model, activeDateIdx) {
     ? `<line class="rt-crosshair" x1="${activeDate.x}" y1="${padTop}" x2="${activeDate.x}" y2="${baseY}"/>`
     : "";
 
+  const isSingleDay = dates.length === 1;
   const linesHtml = seriesList
     .map((s) => {
       const cls = `rt-s${s.colorIndex}`;
@@ -104,10 +105,12 @@ function buildCompareSvgHtml(model, activeDateIdx) {
       const dotsHtml = s.points
         .map((pt) => {
           const isSel = pt.dateIdx === activeDateIdx;
+          const dotR = isSingleDay ? 5.2 : isSel ? 4.6 : 3.2;
+          const haloR = isSingleDay ? 9.5 : 8;
           return (
             `<g class="rt-pt ${cls}${isSel ? " on" : ""}">` +
-            (isSel ? `<circle class="rt-pt-halo" cx="${pt.x}" cy="${pt.y}" r="7.5"/>` : "") +
-            `<circle class="rt-pt-dot" cx="${pt.x}" cy="${pt.y}" r="${isSel ? 4.4 : 3.0}"/>` +
+            (isSel ? `<circle class="rt-pt-halo" cx="${pt.x}" cy="${pt.y}" r="${haloR}"/>` : "") +
+            `<circle class="rt-pt-dot" cx="${pt.x}" cy="${pt.y}" r="${dotR}"/>` +
             `</g>`
           );
         })
@@ -158,19 +161,16 @@ export function renderResourceTrends() {
 
   const roleCatalog = model.roles.length ? model.roles : data.lastRoles || [];
   const roleOpts = [
-    `<option value="all"${model.pid === "all" ? " selected" : ""}>全部角色对比</option>`,
+    `<option value="all"${model.pid === "all" ? " selected" : ""}>全部对比</option>`,
     ...roleCatalog.map(
       (r) =>
-        `<option value="${esc(r.id)}"${r.id === model.pid ? " selected" : ""}>${esc(r.manual_name || r.name || r.id.slice(0, 6))}${r.zone ? ` · ${esc(r.zone)}` : ""}</option>`,
+        `<option value="${esc(r.id)}"${r.id === model.pid ? " selected" : ""}>${esc(r.manual_name || r.name || r.id.slice(0, 6))}</option>`,
     ),
   ].join("");
 
   const headHtml =
     `<div class="rt-head">` +
-    `<div class="rt-title-wrap">` +
     `<strong class="rt-title">资源走势</strong>` +
-    `<span class="rt-sub">${model.mode === "compare" ? "各角色分线对比 · 每日首次任务后自动盘点" : "单角色明细 · 每日首次任务后自动盘点"}</span>` +
-    `</div>` +
     `<div class="rt-controls">` +
     `<select class="rt-select" id="rtRoleSelect" aria-label="按角色查看资源走势">${roleOpts}</select>` +
     `<div class="rt-days" role="group" aria-label="走势周期">` +
@@ -186,26 +186,22 @@ export function renderResourceTrends() {
       card,
       headHtml +
         `<div class="rt-empty">` +
-        `暂无资源快照记录。各角色每日首次任务完成后，会自动顺路进纳物库记录勾玉、体力、蓝票与金币，累计后在此展示多角色对比趋势曲线。` +
+        `暂无资源快照记录。各角色每日首次任务完成后，会自动顺路进纳物库记录勾玉、体力、蓝票与金币，累计后在此展示各角色对比走势。` +
         `</div>`,
     );
     return;
   }
 
-  const kpisHtml =
-    `<div class="rt-kpis">` +
+  const metricTabsHtml =
+    `<div class="rt-metric-tabs" role="tablist" aria-label="切换资源指标">` +
     model.kpis
-      .map((k) => {
-        const prefix = model.mode === "compare" ? "合计 " : "";
-        const deltaText = k.formattedDelta ? `${rtState.days}日 ${k.formattedDelta}` : "首日基线";
-        return (
-          `<button type="button" class="rt-kpi rt-tone-${esc(k.tone)}${k.active ? " on" : ""}" data-rt-metric="${esc(k.key)}" aria-pressed="${k.active ? "true" : "false"}">` +
-          `<span class="rt-kpi-lbl">${esc(k.label)}</span>` +
-          `<strong class="rt-kpi-val num">${esc(prefix)}${esc(k.formattedLatest)}</strong>` +
-          `<span class="rt-kpi-delta num ${esc(k.deltaTone)}">${esc(deltaText)}</span>` +
-          `</button>`
-        );
-      })
+      .map(
+        (k) =>
+          `<button type="button" role="tab" class="rt-mtab rt-tone-${esc(k.tone)}${k.active ? " on" : ""}" data-rt-metric="${esc(k.key)}" aria-selected="${k.active ? "true" : "false"}">` +
+          `<span class="rt-mtab-dot" aria-hidden="true"></span>` +
+          `<span>${esc(k.label)}</span>` +
+          `</button>`,
+      )
       .join("") +
     `</div>`;
 
@@ -221,54 +217,44 @@ export function renderResourceTrends() {
           ? rtState.selectedIdx
           : model.dates.length - 1;
       const dBucket = model.dates[activeDateIdx];
+      const entryByPid = new Map(dBucket.entries.map((en) => [en.pid, en]));
 
-      const legendHtml =
-        `<div class="rt-legend" role="list" aria-label="点击角色可查看单号曲线">` +
+      const cmpCardsHtml =
+        `<div class="rt-cmp-grid" role="list" aria-label="点击角色查看单号曲线">` +
         model.seriesList
           .map((s) => {
-            const deltaChip = s.formattedDelta
-              ? `<span class="rt-legend-delta num ${esc(s.deltaTone)}">${esc(s.formattedDelta)}</span>`
-              : "";
+            const en = entryByPid.get(s.pid);
+            const valText = en ? en.formattedValue : "—";
+            const deltaText = en && en.formattedDeltaPrev ? en.formattedDeltaPrev : "";
+            const deltaCls =
+              en && en.deltaPrev > 0 ? "up" : en && en.deltaPrev < 0 ? "down" : "muted";
             return (
-              `<button type="button" class="rt-legend-item rt-s${s.colorIndex}" data-rt-focus-pid="${esc(s.pid)}" title="点击只看 ${esc(s.label)}">` +
-              `<span class="rt-legend-dot" aria-hidden="true"></span>` +
-              `<span class="rt-legend-name">${esc(s.label)}</span>` +
-              `<strong class="rt-legend-val num">${esc(s.formattedLatest)}</strong>` +
-              deltaChip +
+              `<button type="button" class="rt-cmp-tile rt-s${s.colorIndex}" data-rt-focus-pid="${esc(s.pid)}" title="点击只看 ${esc(s.label)} 的${esc(meta.label)}走势">` +
+              `<span class="rt-cmp-who"><span class="rt-legend-dot" aria-hidden="true"></span><span class="rt-cmp-name">${esc(s.label)}</span></span>` +
+              `<span class="rt-cmp-nums">` +
+              `<strong class="rt-cmp-val num">${esc(valText)}</strong>` +
+              (deltaText ? `<span class="rt-cmp-delta num ${deltaCls}">${esc(deltaText)}</span>` : "") +
+              `</span>` +
               `</button>`
             );
           })
           .join("") +
         `</div>`;
 
-      const readoutEntries = dBucket.entries
-        .map(
-          (en) =>
-            `<span class="rt-cmp-chip rt-s${en.colorIndex}">` +
-            `<span class="rt-legend-dot" aria-hidden="true"></span>` +
-            `<span>${esc(en.label)}</span>` +
-            `<strong class="num">${esc(en.formattedValue)}</strong>` +
-            (en.formattedDeltaPrev
-              ? `<em class="num ${en.deltaPrev > 0 ? "up" : en.deltaPrev < 0 ? "down" : "muted"}">${esc(en.formattedDeltaPrev)}</em>`
-              : "") +
-            `</span>`,
-        )
-        .join("");
-
-      const singleDayHint =
+      const barHint =
         model.dates.length === 1
-          ? `<span class="rt-readout-delta muted">已采首日基线，次日起绘制多线对比曲线</span>`
-          : "";
+          ? "首日基线 · 次日起绘多线趋势"
+          : "点角色看单号 · 点图表切日期";
 
       chartBlockHtml =
         `<div class="rt-chart-wrap">` +
-        legendHtml +
-        `<div class="rt-readout rt-readout-compare">` +
+        `<div class="rt-chart-bar">` +
         `<span class="rt-readout-date num">${esc(dBucket.date)}</span>` +
-        readoutEntries +
-        singleDayHint +
+        `<span class="rt-chart-hint">${esc(barHint)}</span>` +
         `</div>` +
+        cmpCardsHtml +
         buildCompareSvgHtml(model, activeDateIdx) +
+        `<div class="rt-foot">每日首次任务后自动盘点 · 各角色独立分线对比</div>` +
         `</div>`;
     }
   } else if (!model.points.length) {
@@ -279,9 +265,12 @@ export function renderResourceTrends() {
         ? rtState.selectedIdx
         : model.points.length - 1;
     const pt = model.points[activeIdx];
+    const activeKpi = model.kpis.find((k) => k.key === model.metric);
     const deltaChip = pt.formattedDeltaPrev
       ? `<span class="rt-readout-delta num ${pt.deltaPrev > 0 ? "up" : pt.deltaPrev < 0 ? "down" : "muted"}">较前次 ${esc(pt.formattedDeltaPrev)}</span>`
-      : `<span class="rt-readout-delta muted">${model.points.length === 1 ? "已采首日基线，次日起绘制曲线" : "区间起点"}</span>`;
+      : activeKpi && activeKpi.formattedDelta
+        ? `<span class="rt-readout-delta num ${esc(activeKpi.deltaTone)}">${rtState.days}日 ${esc(activeKpi.formattedDelta)}</span>`
+        : `<span class="rt-readout-delta muted">${model.points.length === 1 ? "首日基线" : "区间起点"}</span>`;
 
     chartBlockHtml =
       `<div class="rt-chart-wrap">` +
@@ -289,13 +278,14 @@ export function renderResourceTrends() {
       `<span class="rt-readout-date num">${esc(pt.date)}</span>` +
       `<strong class="rt-readout-val num">${esc(meta.label)} ${esc(pt.formattedValue)}</strong>` +
       deltaChip +
-      `<button type="button" class="rt-back-all-btn" data-rt-focus-pid="all">返回全部对比</button>` +
+      `<button type="button" class="rt-back-all-btn" data-rt-focus-pid="all">全部对比</button>` +
       `</div>` +
       buildSingleSvgHtml(model, activeIdx) +
+      `<div class="rt-foot">每日首次任务后自动盘点 · 点击节点查看当日数值</div>` +
       `</div>`;
   }
 
-  setHtml("resourceTrends", card, headHtml + kpisHtml + chartBlockHtml);
+  setHtml("resourceTrends", card, headHtml + metricTabsHtml + chartBlockHtml);
 }
 
 export async function refreshResourceTrends(force = false) {

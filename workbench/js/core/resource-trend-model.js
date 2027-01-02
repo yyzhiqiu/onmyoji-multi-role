@@ -80,20 +80,30 @@ function filterSeriesByDays(series, days, anchorDate = "") {
   return series.filter((row) => String(row?.date || "") >= cut);
 }
 
+function niceStep(roughStep) {
+  if (!Number.isFinite(roughStep) || roughStep <= 0) return 1;
+  const pow = 10 ** Math.floor(Math.log10(roughStep));
+  const frac = roughStep / pow;
+  if (frac <= 1.2) return pow;
+  if (frac <= 2.5) return 2 * pow;
+  if (frac <= 5.5) return 5 * pow;
+  return 10 * pow;
+}
+
 function computeYScale(values) {
   const rawMin = Math.min(...values);
   const rawMax = Math.max(...values);
-  let yMin = rawMin;
-  let yMax = rawMax;
   if (rawMax === rawMin) {
-    const pad = Math.max(1, Math.round(Math.abs(rawMax) * 0.06));
-    yMin = Math.max(0, rawMin - pad);
-    yMax = rawMax + pad;
-  } else {
-    const span = rawMax - rawMin;
-    yMin = Math.max(0, rawMin - span * 0.14);
-    yMax = rawMax + span * 0.14;
+    const pad = niceStep(Math.max(1, Math.abs(rawMax) * 0.08));
+    const yMin = Math.max(0, Math.floor((rawMin - pad) / pad) * pad);
+    const yMax = Math.ceil((rawMax + pad) / pad) * pad;
+    return { yMin, yMax, ySpan: Math.max(1e-6, yMax - yMin) };
   }
+  const span = rawMax - rawMin;
+  const step = niceStep(span / 2.2);
+  let yMin = Math.max(0, Math.floor((rawMin - span * 0.08) / step) * step);
+  let yMax = Math.ceil((rawMax + span * 0.08) / step) * step;
+  if (yMax <= yMin) yMax = yMin + step;
   return { yMin, yMax, ySpan: Math.max(1e-6, yMax - yMin) };
 }
 
@@ -155,12 +165,12 @@ export function buildResourceChartModel(payload, opts = {}) {
   const days = Number(opts.days) === 7 ? 7 : 30;
   const pid = String(opts.pid || "all");
 
-  const width = 600;
-  const height = 190;
-  const padLeft = 56;
-  const padRight = 18;
-  const padTop = 18;
-  const padBottom = 30;
+  const width = 520;
+  const height = 196;
+  const padLeft = 48;
+  const padRight = 16;
+  const padTop = 16;
+  const padBottom = 28;
   const plotW = width - padLeft - padRight;
   const plotH = height - padTop - padBottom;
   const baseY = padTop + plotH;

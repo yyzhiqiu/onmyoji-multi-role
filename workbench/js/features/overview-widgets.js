@@ -2,6 +2,7 @@ import { buildDigestView } from "../core/digest-model.js";
 import { buildDailyYieldView } from "../core/dokan-report-model.js";
 import { esc, fmtCountdown, fmtPlanTime, hm } from "../core/format.js";
 import { buildHealthView } from "../core/ops-model.js";
+import { ROLE_SERIES_COLOR_COUNT } from "../core/resource-trend-model.js";
 import { nextItem, nextUrgency } from "../core/selectors.js";
 import { api, boardRoleName, data, serverNowSec, state } from "../state/store.js";
 import { $, setHtml } from "../ui/dom.js";
@@ -123,15 +124,18 @@ export function renderDailyYieldCard() {
     : "";
 
   const rolesHtml = view.roles
-    .map((r) => {
+    .map((r, idx) => {
+      const colorCls = `rt-s${idx % ROLE_SERIES_COLOR_COUNT}`;
       const dkHtml = r.roundChips.length
-        ? r.roundChips
+        ? `<div class="ys-dokan-chips">` +
+          r.roundChips
             .map(
               (c) =>
                 `<span class="ys-dk-chip ${esc(c.fcTone)}">第${c.round}场 ${esc(c.guildName)}${c.bountyWan !== null && c.bountyWan !== undefined ? `(${esc(String(c.bountyWan))}万)` : ""}·${esc(c.fcText)}</span>`,
             )
-            .join("")
-        : '<span class="ys-dk-chip">今日暂无道馆</span>';
+            .join("") +
+          `</div>`
+        : "";
 
       const resHtml =
         r.resources && r.resources.hasResources
@@ -149,17 +153,21 @@ export function renderDailyYieldCard() {
               )
               .join("") +
             `</div>`
-          : `<div class="ys-row-kv"><span class="ys-k">资源库存</span><span class="ys-v muted">待首次任务后盘点</span></div>`;
+          : `<div class="ys-res-pending">今日资源库存待首次任务后盘点</div>`;
 
       return (
         `<div class="ys-role-card" data-ys-pid="${esc(r.pid)}">` +
-        `<div class="ys-role-top"><span class="ys-role-name">${esc(r.roleName)}</span>` +
+        `<div class="ys-role-top">` +
+        `<span class="ys-role-id"><span class="ys-role-dot ${colorCls}" aria-hidden="true"></span><span class="ys-role-name">${esc(r.roleName)}</span></span>` +
         (r.zone ? `<span class="ys-role-zone">${esc(r.zone)}</span>` : "") +
         `</div>` +
-        `<div class="ys-row-kv"><span class="ys-k">蹭卡</span><span class="ys-v ${esc(r.utilizeTone)}">${esc(r.utilizeLabel)}</span></div>` +
-        `<div class="ys-row-kv"><span class="ys-k">挂卡库存</span><span class="ys-v ${esc(r.stockTone)}">${esc(r.stockLabel)}</span></div>` +
+        `<div class="ys-kekkai-strip">` +
+        `<div class="ys-kk-item"><span class="ys-kk-k">蹭卡</span><span class="ys-kk-v ${esc(r.utilizeTone)}" title="${esc(r.utilizeLabel)}">${esc(r.utilizeLabel)}</span></div>` +
+        `<span class="ys-kk-sep" aria-hidden="true"></span>` +
+        `<div class="ys-kk-item"><span class="ys-kk-k">挂卡</span><span class="ys-kk-v ${esc(r.stockTone)}" title="${esc(r.stockLabel)}">${esc(r.stockLabel)}</span></div>` +
+        `</div>` +
         resHtml +
-        `<div class="ys-dokan-chips">${dkHtml}</div>` +
+        dkHtml +
         `</div>`
       );
     })
