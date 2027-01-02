@@ -94,8 +94,8 @@ class TestPhase1SafetyAndCoreHardening(unittest.TestCase):
 
     def test_web_control_stream_manager_revokes_on_logout_and_always_pkills_scrcpy(self):
         app_src = (REPO_ROOT / "web-control" / "app.py").read_text(encoding="utf-8")
-        self.assertIn("await STREAM_MANAGER.preempt_token(token_hash)", app_src)
-        self.assertIn("await STREAM_MANAGER.preempt_all()", app_src)
+        self.assertIn("mgr.preempt_token(token_hash)", app_src)
+        self.assertIn("mgr.preempt_all()", app_src)
         self.assertIn("if now_ts - last_session_check >= 15.0:", app_src)
         self.assertIn("if scid_hex:", app_src)
         self.assertNotIn("if scid_hex and (abnormal_exit or cancel_ev.is_set()):", app_src)
