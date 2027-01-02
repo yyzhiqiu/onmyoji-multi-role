@@ -195,3 +195,61 @@ class TestRyouToppaHardening(unittest.TestCase):
             task.appear = lambda target, threshold=None: False
             self.assertEqual(task._check_area_state(2), "available")
             self.assertTrue(task.check_area(2))
+
+    def test_attack_area_suppresses_area_reclick_right_after_fire(self):
+        stubs = _load_ryou_toppa()
+        with isolated_modules(stubs):
+            mod = load_module_from_path("tasks.RyouToppa.script_task", repo_path("tasks", "RyouToppa", "script_task.py"))
+            task = mod.ScriptTask.__new__(mod.ScriptTask)
+            task.config = types.SimpleNamespace(
+                ryou_toppa=types.SimpleNamespace(
+                    raid_config=types.SimpleNamespace(random_delay=False),
+                    general_battle_config=types.SimpleNamespace(lock_team_enable=True, green_enable=False, preset_enable=False),
+                )
+            )
+            # Frame sequence:
+            # 0 (first frame reused): I_TOPPA_RECORD visible, no FIRE -> clicks C_1
+            # 1: I_TOPPA_RECORD visible, FIRE visible -> clicks FIRE
+            # 2: I_TOPPA_RECORD STILL visible (loading fade), FIRE gone -> MUST NOT re-click C_1!
+            # 3: I_TOPPA_RECORD gone -> enters battle!
+            state = {"frame": 0, "entered": False}
+            clicked = []
+
+            def fake_screenshot():
+                state["frame"] += 1
+
+            def fake_appear(target, threshold=None):
+                if target == task.I_TOPPA_RECORD:
+                    return state["frame"] < 3
+                return False
+
+            def fake_atc(target, **kw):
+                if target == "FIRE" and state["frame"] == 1:
+                    clicked.append("FIRE")
+                    return True
+                return False
+
+            def fake_click(target, **kw):
+                clicked.append(target)
+                return True
+
+            task.screenshot = fake_screenshot
+            task.appear = fake_appear
+            task.appear_then_click = fake_atc
+            task.click = fake_click
+            task.run_general_battle = lambda config=None: (state.__setitem__("entered", True) or True)
+
+            t_now = [100.0]
+
+            def fake_mono():
+                t_now[0] += 0.4
+                return t_now[0]
+
+            with patch.object(mod.time, "sleep", lambda *a: None), patch.object(mod.time, "monotonic", fake_mono):
+                ok = task.attack_area(0, skip_check=True, first_screenshot=False)
+
+            self.assertTrue(ok)
+            self.assertTrue(state["entered"])
+            self.assertEqual(clicked, ["C_1", "FIRE"])
+            # Locked team without green/preset skips redundant battle_before wait
+            self.assertTrue(task.battle_before(None, task.config.ryou_toppa.general_battle_config))

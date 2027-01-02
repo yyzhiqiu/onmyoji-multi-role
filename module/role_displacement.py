@@ -267,11 +267,20 @@ def popup(im, bgr=False, force=False):
         return None
     observed_at = now
     # 游戏聊天位于画面顶部，排除聊天、系统栏和底部操作区，仅阅读中央的弹窗。
+    # 真正异地登录弹窗会在四周覆盖暗色遮罩（左右边栏均低于 ~82），
+    # 避免寮突破/结界/商店等浅色羊皮纸界面（sides ~90+）每帧误触发 4s 全屏 OCR。
     rgb = im[:, :, ::-1] if bgr else im
     grey = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
     center = grey[220:460, 360:920]
     sides = np.concatenate((grey[220:460, 45:195], grey[220:460, 1085:1235]), axis=1)
-    if not force and not (center.mean() > sides.mean() + 27 and sides.mean() < 135):
+    bright_modal = center.mean() > sides.mean() + 40 and sides.mean() < 82
+    if bright_modal and not force and getattr(grey, 'ndim', 0) == 2 and getattr(grey, 'shape', (0, 0))[0] >= 700:
+        # 校验上下边缘同样被弹窗遮罩压暗，排除仅有左右边框较暗的普通玩法界面
+        top_strip = grey[0:85, 220:1060]
+        bot_strip = grey[620:720, 220:1060]
+        if float(top_strip.mean()) > 95 and float(bot_strip.mean()) > 95:
+            bright_modal = False
+    if not force and not bright_modal:
         from tasks.GlobalGame.assets import GlobalGameAssets as G
         if not (G.I_UI_CONFIRM.match(rgb) or G.I_UI_CONFIRM_SAMLL.match(rgb)):
             return None
@@ -283,11 +292,17 @@ def popup(im, bgr=False, force=False):
     last_view = thumb
     from module.ocr.models import get_ocr_model
     crop = np.ascontiguousarray(rgb[170:565, 212:1068, ::-1])
+    ocr_scale = 1.0
+    nd_type = getattr(np, 'ndarray', None)
+    if nd_type is not None and isinstance(crop, nd_type) and crop.ndim == 3 and crop.shape[1] >= 600:
+        # 弹窗提示字号较大，缩放到 0.7x 可将 CPU OCR 耗时减半以上且保持高识别率
+        ocr_scale = 0.7
+        crop = cv2.resize(crop, (int(crop.shape[1] * ocr_scale), int(crop.shape[0] * ocr_scale)), interpolation=cv2.INTER_AREA)
     words = []
     for obj in get_ocr_model().detect_and_ocr(crop):
         if obj.score > .78:
             x, y = obj.box.mean(axis=0)
-            words.append((obj.ocr_text.replace(' ', ''), int(x) + 212, int(y) + 170))
+            words.append((obj.ocr_text.replace(' ', ''), int(x / ocr_scale) + 212, int(y / ocr_scale) + 170))
     last_decision = parse_words(words)
     return last_decision
 

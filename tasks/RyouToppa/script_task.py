@@ -200,7 +200,7 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, RyouToppaAssets):
                     if elapsed_missing >= 4.0:
                         if not self.ui_reward_appear_click(screenshot=False):
                             self.click(self.C_SAFE_AREA, interval=3)
-                time.sleep(0.5)
+                time.sleep(0.25)
                 continue
             missing_record_since = None
 
@@ -219,15 +219,15 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, RyouToppaAssets):
                 exit_reason = 'limit_time'
                 break
 
-            # 进攻
-            area_state = self._check_area_state(area_index)
+            # 复用刚截好的列表帧检查状态，避免每场多截 1~2 次冗余 ADB 帧
+            area_state = self._check_area_state(area_index, screenshot=False)
             if area_state == 'finished':
                 sweep_finished_count += 1
                 res = False
             elif area_state == 'failed':
                 res = False
             else:
-                res = self.attack_area(area_index, skip_check=True)
+                res = self.attack_area(area_index, skip_check=True, first_screenshot=False)
 
             if res:
                 # 胜场后目标移出列表，重置底部滑屏计数并清理长连战点击/卡死记录
@@ -405,11 +405,12 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, RyouToppaAssets):
             return False
         return True
 
-    def _check_area_state(self, index: int) -> str:
+    def _check_area_state(self, index: int, *, screenshot: bool = True) -> str:
         """检查目标区域状态：'available' / 'failed' / 'finished'。"""
         f1, f2 = area_map[index].get("fail_sign")
         f3, f4 = area_map[index].get("finished_sign")
-        self.screenshot()
+        if screenshot:
+            self.screenshot()
         if self.appear(f3, threshold=0.8) or self.appear(f4, threshold=0.8):
             logger.info('Area [%s] is already finished, skip.' % str(index + 1))
             return 'finished'
@@ -441,7 +442,7 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, RyouToppaAssets):
             self.device.swipe_adb(p1, p2, duration=duration)
             time.sleep(2)
 
-    def attack_area(self, index: int, *, skip_check: bool = False):
+    def attack_area(self, index: int, *, skip_check: bool = False, first_screenshot: bool = True):
         """
         :return: 战斗成功(True) or 战斗失败(False) or 区域不可用（False）
         """
@@ -453,31 +454,42 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, RyouToppaAssets):
         if self.config.ryou_toppa.raid_config.random_delay:
             delay = random_delay()
             time.sleep(delay)
+            first_screenshot = True
 
         rcl = area_map[index].get("rule_click")
         click_failure_count = 0
+        fire_clicked_at = 0.0
+        need_screenshot = first_screenshot
         attack_deadline = time.monotonic() + 45.0
         while time.monotonic() < attack_deadline:
-            self.screenshot()
+            if need_screenshot:
+                self.screenshot()
+            need_screenshot = True
             if click_failure_count >= 5:
                 logger.warning("Click failure, dismiss popup and skip area [%s]" % str(index + 1))
                 self.click(self.C_SAFE_AREA)
                 time.sleep(0.5)
                 return False
             if not self.appear(self.I_TOPPA_RECORD, threshold=0.85):
-                time.sleep(1)
+                # 已点过进攻时界面切换只需 0.25s 二次确认，避免硬睡 1s
+                time.sleep(0.25 if fire_clicked_at > 0 else 0.6)
                 self.screenshot()
                 if self.appear(self.I_TOPPA_RECORD, threshold=0.85):
                     continue
                 logger.info("Start attach area [%s]" % str(index + 1))
                 return self.run_general_battle(config=self.config.ryou_toppa.general_battle_config)
 
-            if self.appear_then_click(RealmRaidAssets.I_FIRE, interval=2, threshold=0.8):
+            if self.appear_then_click(RealmRaidAssets.I_FIRE, interval=1.5, threshold=0.8):
+                fire_clicked_at = time.monotonic()
                 click_failure_count += 1
                 continue
-            if self.click(rcl, interval=5):
+            # 点完「进攻」后 4.5s 内禁止回点结界卡，防止弹窗刚关闭尚未切入战斗时误重点 area_1
+            if fire_clicked_at > 0 and (time.monotonic() - fire_clicked_at) < 4.5:
+                time.sleep(0.2)
+                continue
+            if self.click(rcl, interval=3.0):
                 # https://github.com/runhey/OnmyojiAutoScript/issues/1748
-                time.sleep(random.uniform(0, 0.3))
+                time.sleep(random.uniform(0.05, 0.2))
                 click_failure_count += 1
                 continue
 
@@ -485,6 +497,17 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, RyouToppaAssets):
         self.click(self.C_SAFE_AREA)
         time.sleep(0.5)
         return False
+
+    def battle_before(self, buff, config, timeout: float = 5) -> bool:
+        # 锁阵容且无需绿标/切预设时直接交由 battle_wait，省去每场 ~4-5s 进场空等
+        if (
+            getattr(config, 'lock_team_enable', False)
+            and not getattr(config, 'green_enable', False)
+            and not getattr(config, 'preset_enable', False)
+            and not buff
+        ):
+            return True
+        return super().battle_before(buff, config, timeout=timeout)
 
     @battle_wait_strategy()
     def battle_wait(self, *args, **kwargs):
