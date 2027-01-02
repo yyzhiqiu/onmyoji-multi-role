@@ -11,10 +11,36 @@ from module.role_clock import TZ, to_shanghai
 from module.role_store import database
 
 LIMIT = 2000
-_NEXT_RUN_CACHE: dict[str, tuple[int, list[tuple[str, str]]]] = {}
-_TASK_FLAGS_CACHE: dict[str, tuple[int, dict[str, bool]]] = {}
-_MATRIX_ROLE_CACHE: dict[str, tuple[int, dict[str, dict]]] = {}
+_CONFIG_CACHE_MAX = 256
+_HEALTH_CACHE_MAX = 16
+_ROLE_CONFIG_SNAPSHOT_CACHE: dict[str, tuple[tuple[int, int], dict]] = {}
+_NEXT_RUN_CACHE: dict[str, tuple[tuple[int, int], list[tuple[str, str]]]] = {}
+_TASK_FLAGS_CACHE: dict[str, tuple[tuple[int, int], dict[str, bool]]] = {}
+_MATRIX_ROLE_CACHE: dict[str, tuple[tuple[int, int], dict[str, dict]]] = {}
 _HEALTH_7D_CACHE: dict[str, tuple[int, dict]] = {}
+
+
+def _stat_stamp(path: Path) -> tuple[int, int]:
+    st = path.stat()
+    return (st.st_mtime_ns, st.st_size)
+
+
+def _cache_put(cache: dict, key, value, *, limit: int = _CONFIG_CACHE_MAX) -> None:
+    if key in cache:
+        cache.pop(key, None)
+    elif len(cache) >= limit:
+        try:
+            cache.pop(next(iter(cache)), None)
+        except StopIteration:
+            pass
+    cache[key] = value
+
+
+def _evict_role_caches(pid: str) -> None:
+    _ROLE_CONFIG_SNAPSHOT_CACHE.pop(pid, None)
+    _NEXT_RUN_CACHE.pop(pid, None)
+    _TASK_FLAGS_CACHE.pop(pid, None)
+    _MATRIX_ROLE_CACHE.pop(pid, None)
 
 CORE_MATRIX_TASKS = (
     ("KekkaiUtilize", "kekkai_utilize"),
@@ -197,23 +223,26 @@ def publish(plan, force: bool = False):
     last_publish = now_mono
 
 
-def _read_enabled_task_runs(pid: str) -> list[tuple[str, str]]:
-    """按文件 mtime 轻量缓存角色启用任务的 (command, next_run_str) 列表。"""
+def _read_role_config_snapshot(pid: str, *, stamp: tuple[int, int] | None = None, force_refresh: bool = False) -> dict:
+    """按文件 (mtime_ns, size) 统一读取并缓存单角色的调度、收菜开关与矩阵摘要，消除 3 次重复读盘与 JSON 解析。"""
     path = profiles.CONFIG / (pid + '.json')
-    try:
-        mtime = path.stat().st_mtime_ns
-    except OSError:
-        _NEXT_RUN_CACHE.pop(pid, None)
-        return []
-    cached = _NEXT_RUN_CACHE.get(pid)
-    if cached is not None and cached[0] == mtime:
-        return cached[1]
+    if stamp is None:
+        try:
+            stamp = _stat_stamp(path)
+        except OSError:
+            _evict_role_caches(pid)
+            return {'runs': [], 'flags': {}, 'matrix': {}}
+    if not force_refresh:
+        cached = _ROLE_CONFIG_SNAPSHOT_CACHE.get(pid)
+        if cached is not None and cached[0] == stamp:
+            return cached[1]
     try:
         data = json.loads(path.read_text(encoding='utf-8'))
     except Exception:
-        return []
+        return {'runs': [], 'flags': {}, 'matrix': {}}
     if not isinstance(data, dict):
-        return []
+        return {'runs': [], 'flags': {}, 'matrix': {}}
+
     runs: list[tuple[str, str]] = []
     for task, value in data.items():
         if not isinstance(value, dict):
@@ -226,10 +255,64 @@ def _read_enabled_task_runs(pid: str) -> list[tuple[str, str]]:
             continue
         command = ''.join(w.capitalize() for w in task.split('_'))
         runs.append((command, str(nr)))
-    if len(_NEXT_RUN_CACHE) > 256:
-        _NEXT_RUN_CACHE.clear()
-    _NEXT_RUN_CACHE[pid] = (mtime, runs)
-    return runs
+
+    def _task_on(key: str) -> bool:
+        block = data.get(key)
+        sched = block.get('scheduler') if isinstance(block, dict) else None
+        return bool(isinstance(sched, dict) and sched.get('enable'))
+
+    ku = data.get('kekkai_utilize')
+    ku_cfg = ku.get('utilize_config') if isinstance(ku, dict) else None
+    ku_on = _task_on('kekkai_utilize')
+    gift_on = ku_on and bool(
+        ku_cfg.get('gift_room_daily_free', True) if isinstance(ku_cfg, dict) else True
+    )
+    mail_on = ku_on and bool(
+        ku_cfg.get('daily_mail_claim', True) if isinstance(ku_cfg, dict) else True
+    )
+    flags = {
+        'KekkaiUtilize': ku_on,
+        'gift_room_daily_free': gift_on,
+        'daily_mail_claim': mail_on,
+        'AreaBoss': _task_on('area_boss'),
+        'DemonEncounter': _task_on('demon_encounter'),
+        'Hunt': _task_on('hunt'),
+        'RichMan': _task_on('rich_man'),
+        'WeeklyTrifles': _task_on('weekly_trifles'),
+    }
+
+    summaries = profiles.task_rule_summaries(data) if hasattr(profiles, 'task_rule_summaries') else {}
+    matrix: dict[str, dict] = {}
+    for cmd, key in CORE_MATRIX_TASKS:
+        block = data.get(key)
+        sched = block.get('scheduler') if isinstance(block, dict) else None
+        en = bool(isinstance(sched, dict) and sched.get('enable'))
+        nr = str(sched.get('next_run') or '') if isinstance(sched, dict) else ''
+        summary = ''
+        if cmd in summaries and isinstance(summaries[cmd], tuple) and len(summaries[cmd]) >= 2:
+            summary = str(summaries[cmd][1] or '')
+        matrix[cmd] = {'enable': en, 'next_run': nr, 'summary': summary}
+
+    snapshot = {'runs': runs, 'flags': flags, 'matrix': matrix}
+    _cache_put(_ROLE_CONFIG_SNAPSHOT_CACHE, pid, (stamp, snapshot))
+    _cache_put(_NEXT_RUN_CACHE, pid, (stamp, runs))
+    _cache_put(_TASK_FLAGS_CACHE, pid, (stamp, flags))
+    _cache_put(_MATRIX_ROLE_CACHE, pid, (stamp, matrix))
+    return snapshot
+
+
+def _read_enabled_task_runs(pid: str) -> list[tuple[str, str]]:
+    """按文件 (mtime_ns, size) 轻量缓存角色启用任务的 (command, next_run_str) 列表。"""
+    path = profiles.CONFIG / (pid + '.json')
+    try:
+        stamp = _stat_stamp(path)
+    except OSError:
+        _evict_role_caches(pid)
+        return []
+    cached = _NEXT_RUN_CACHE.get(pid)
+    if cached is not None and cached[0] == stamp:
+        return cached[1]
+    return _read_role_config_snapshot(pid, stamp=stamp, force_refresh=True)['runs']
 
 
 def _resolve_excluded_pids(names) -> set[str]:
@@ -308,51 +391,17 @@ def next_upcoming(names, enabled=None, eff_windows=None, *, excluded_pids=None):
 
 
 def _read_task_flags(pid: str) -> dict[str, bool]:
-    """按文件 mtime 轻量读取收菜总览所需的任务启用状态与每日礼包开关。"""
+    """按文件 (mtime_ns, size) 轻量读取收菜总览所需的任务启用状态与每日礼包开关。"""
     path = profiles.CONFIG / (pid + '.json')
     try:
-        mtime = path.stat().st_mtime_ns
+        stamp = _stat_stamp(path)
     except OSError:
-        _TASK_FLAGS_CACHE.pop(pid, None)
+        _evict_role_caches(pid)
         return {}
     cached = _TASK_FLAGS_CACHE.get(pid)
-    if cached is not None and cached[0] == mtime:
+    if cached is not None and cached[0] == stamp:
         return cached[1]
-    try:
-        data = json.loads(path.read_text(encoding='utf-8'))
-    except Exception:
-        return {}
-    if not isinstance(data, dict):
-        return {}
-
-    def _task_on(key: str) -> bool:
-        block = data.get(key)
-        sched = block.get('scheduler') if isinstance(block, dict) else None
-        return bool(isinstance(sched, dict) and sched.get('enable'))
-
-    ku = data.get('kekkai_utilize')
-    ku_cfg = ku.get('utilize_config') if isinstance(ku, dict) else None
-    ku_on = _task_on('kekkai_utilize')
-    gift_on = ku_on and bool(
-        ku_cfg.get('gift_room_daily_free', True) if isinstance(ku_cfg, dict) else True
-    )
-    mail_on = ku_on and bool(
-        ku_cfg.get('daily_mail_claim', True) if isinstance(ku_cfg, dict) else True
-    )
-    flags = {
-        'KekkaiUtilize': ku_on,
-        'gift_room_daily_free': gift_on,
-        'daily_mail_claim': mail_on,
-        'AreaBoss': _task_on('area_boss'),
-        'DemonEncounter': _task_on('demon_encounter'),
-        'Hunt': _task_on('hunt'),
-        'RichMan': _task_on('rich_man'),
-        'WeeklyTrifles': _task_on('weekly_trifles'),
-    }
-    if len(_TASK_FLAGS_CACHE) > 256:
-        _TASK_FLAGS_CACHE.clear()
-    _TASK_FLAGS_CACHE[pid] = (mtime, flags)
-    return flags
+    return _read_role_config_snapshot(pid, stamp=stamp, force_refresh=True)['flags']
 
 
 def _classify_digest_status(task: str, status: str | None) -> str:
@@ -458,37 +507,17 @@ def compute_harvest_digest(db, rows, now_dt=None) -> dict:
 
 
 def _read_role_matrix_tasks(pid: str) -> dict[str, dict]:
-    """按文件 mtime 轻量读取单角色 8 项核心任务的开关、下次时间与规则摘要。"""
+    """按文件 (mtime_ns, size) 轻量读取单角色 8 项核心任务的开关、下次时间与规则摘要。"""
     path = profiles.CONFIG / (pid + '.json')
     try:
-        mtime = path.stat().st_mtime_ns
+        stamp = _stat_stamp(path)
     except OSError:
-        _MATRIX_ROLE_CACHE.pop(pid, None)
+        _evict_role_caches(pid)
         return {}
     cached = _MATRIX_ROLE_CACHE.get(pid)
-    if cached is not None and cached[0] == mtime:
+    if cached is not None and cached[0] == stamp:
         return cached[1]
-    try:
-        data = json.loads(path.read_text(encoding='utf-8'))
-    except Exception:
-        return {}
-    if not isinstance(data, dict):
-        return {}
-    summaries = profiles.task_rule_summaries(data) if hasattr(profiles, 'task_rule_summaries') else {}
-    out: dict[str, dict] = {}
-    for cmd, key in CORE_MATRIX_TASKS:
-        block = data.get(key)
-        sched = block.get('scheduler') if isinstance(block, dict) else None
-        en = bool(isinstance(sched, dict) and sched.get('enable'))
-        nr = str(sched.get('next_run') or '') if isinstance(sched, dict) else ''
-        summary = ''
-        if cmd in summaries and isinstance(summaries[cmd], tuple) and len(summaries[cmd]) >= 2:
-            summary = str(summaries[cmd][1] or '')
-        out[cmd] = {'enable': en, 'next_run': nr, 'summary': summary}
-    if len(_MATRIX_ROLE_CACHE) > 256:
-        _MATRIX_ROLE_CACHE.clear()
-    _MATRIX_ROLE_CACHE[pid] = (mtime, out)
-    return out
+    return _read_role_config_snapshot(pid, stamp=stamp, force_refresh=True)['matrix']
 
 
 def compute_task_matrix(rows, dictionary=None) -> dict:
@@ -637,9 +666,7 @@ def compute_health_7d(db, rows, *, now_ts: int | None = None, diagnostics=None, 
         'diag_kb': int(round(diag_bytes / 1024.0)),
     }
     if now_ts is None:
-        if len(_HEALTH_7D_CACHE) > 16:
-            _HEALTH_7D_CACHE.clear()
-        _HEALTH_7D_CACHE[cache_key] = (bucket, result)
+        _cache_put(_HEALTH_7D_CACHE, cache_key, (bucket, result), limit=_HEALTH_CACHE_MAX)
     return result
 
 

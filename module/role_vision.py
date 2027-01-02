@@ -239,9 +239,10 @@ def confirm_entry(im, name, zone, corrected_name=None, ocr_at_edit=None):
     display_name = corrected_name or name
     spellings = {norm(text) for text in (name, corrected_name, ocr_at_edit) if text}
     from module.logger import logger
-    selected_marker = cv2.imread(str(REF / 'selected-role-check.png'))
-    if selected_marker is None:
-        raise RotationError('角色勾选标记缺失')
+    try:
+        selected_marker = ref('selected-role-check')
+    except RotationError as exc:
+        raise RotationError('角色勾选标记缺失') from exc
     mh, mw = selected_marker.shape[:2]
     for attempt in range(3):
         hw = _image_hw(im)
@@ -266,7 +267,7 @@ def confirm_entry(im, name, zone, corrected_name=None, ocr_at_edit=None):
             return
         if attempt < 2:
             logger.info(f'二次选角 | 正在选择「{zone} · {display_name}」')
-            tap(x,y);time.sleep(1.8);im=frame()
+            tap(x,y);time.sleep(1.0);im=frame()
     raise RotationError('二次选角后未能核实勾选标记，已停止')
 
 
@@ -313,6 +314,16 @@ def kind(im):
     return 'other'
 CLEAN_KNOWN_PAGES = frozenset({'center', 'login', 'list', 'roles', 'role_confirm', 'profile'})
 OCR_STALL_FALLBACK_SECONDS = 4.0
+_POLL_FAST_SECONDS = 0.45
+_POLL_IDLE_SECONDS = 0.70
+_POLL_ADAPTIVE_THRESHOLD_SECONDS = 10.0
+_FOLLOW_TAP_RETRY_SECONDS = 8.0
+_STABLE_POLL_SECONDS = 0.55
+_PROFILE_POLL_SECONDS = 0.50
+
+
+def _adaptive_poll_sleep(stalled_seconds: float) -> float:
+    return _POLL_FAST_SECONDS if stalled_seconds < _POLL_ADAPTIVE_THRESHOLD_SECONDS else _POLL_IDLE_SECONDS
 
 
 def should_scan_login_ocr(page, *, entering_game=False, stalled_seconds=0.0, targets=None):
@@ -349,22 +360,28 @@ def read_login_page(notices, *, entering_game, targets=None, stalled_seconds=0.0
     return page, im
 
 
-def initial_page():
-    """上次切号若停在登录推广页，先按登录流程关闭，再让任务导航接管。"""
+def initial_page_with_frame():
+    """读取初始登录相关页面并返回 ``(page, frame)``，供交接流程复用首帧避免重复截屏与 OCR。"""
     from module.login_notices import LoginNotices
     notices = LoginNotices()
     started = time.monotonic()
     end = started + 30
     while time.monotonic() < end:
-        page, _ = read_login_page(
+        page, im = read_login_page(
             notices,
             entering_game=True,
             stalled_seconds=time.monotonic() - started,
         )
         if page is not None:
-            return page
-        time.sleep(.7)
+            return page, im
+        time.sleep(0.5)
     raise RotationError('登录提示连续出现，30 秒内未恢复可识别的游戏画面')
+
+
+def initial_page():
+    """上次切号若停在登录推广页，先按登录流程关闭，再让任务导航接管。"""
+    page, _ = initial_page_with_frame()
+    return page
 
 
 def detect_auth_prompt(im):
@@ -416,7 +433,7 @@ def wait(types,limit=55,*,enter_zone=None,detect_auth=False):
         )
         if page is None:
             same_page_since = loop_now
-            time.sleep(.7)
+            time.sleep(_POLL_FAST_SECONDS)
             continue
         if page != last:
             same_page_since = loop_now
@@ -454,8 +471,8 @@ def wait(types,limit=55,*,enter_zone=None,detect_auth=False):
                     if message:raise EntryUnavailable(message)
                     time.sleep(0.35)
         else:title_since=None
-        if 'roles' in types and find(im,'new-zone-offer',(454,245,819,325),tol=.04) and find(im,'new-zone-offer',(463,424,607,480),tol=.025):tap(528,450);time.sleep(1)
-        time.sleep(.7)
+        if 'roles' in types and find(im,'new-zone-offer',(454,245,819,325),tol=.04) and find(im,'new-zone-offer',(463,424,607,480),tol=.025):tap(528,450);time.sleep(0.7)
+        time.sleep(_adaptive_poll_sleep(stalled))
     labels={'role_confirm':'二次选角页','title':'游戏标题页','yard':'庭院','roles':'已有角色列表','profile':'角色设置','center':'网易用户中心','list':'已保存账号列表','login':'登录页','other':'未识别的页面'}
     wanted='或'.join(labels.get(k,k) for k in sorted(types))
     evidence = ''
@@ -493,6 +510,7 @@ def boxes(im,rect):
     return out
 def roles(im, require_name=True, target=None, target_names=None, known_names_by_zone=None):
     if kind(im)!='roles':raise RotationError('未确认是「已有角色」页')
+    hw = _image_hw(im)
     words=boxes(im,(417,120,1065,620));grouped={}
     for s,x,y,left,score in words:
         side=0 if x<740 else 1
@@ -504,7 +522,7 @@ def roles(im, require_name=True, target=None, target_names=None, known_names_by_
         if score < .83:
             # 先确认卡片的日期和布局，再独立识别区名这一行。两次读数必须一致。
             right = min(left + 200, 730 if side == 0 else 1064)
-            cbox = clamp_roi(_image_hw(im), left - 8, y - 21, right, y + 20)
+            cbox = clamp_roi(hw, left - 8, y - 21, right, y + 20)
             if cbox is None:
                 continue
             crop = np.ascontiguousarray(im[cbox[1]:cbox[3], cbox[0]:cbox[2]])
@@ -600,7 +618,7 @@ def stable_roles(require_name=True, target=None, target_names=None, known_names_
             previous = current
             reason = '区服卡片的位置、区名或姓名尚未连续两次一致'
         if attempt < 5:
-            time.sleep(.8)
+            time.sleep(_STABLE_POLL_SECONDS)
             image = frame()
     _save_role_list_evidence(image)
     raise RotationError(f'角色列表连续 6 次读取仍未稳定：{reason}（已保存异常画面，未选择角色）')
@@ -642,7 +660,7 @@ def follow_login_link(source, targets, locate, label, limit=90):
         )
         if page is None:
             stalled_since = time.monotonic()
-            time.sleep(.7)
+            time.sleep(_POLL_FAST_SECONDS)
             continue
         if page in targets:
             return page, image
@@ -653,9 +671,9 @@ def follow_login_link(source, targets, locate, label, limit=90):
                 attempts += 1
                 logger.info(f'{label}，第 {attempts} 次点击')
                 tap(*point)
-                next_tap = now + 12
+                next_tap = now + _FOLLOW_TAP_RETRY_SECONDS
                 stalled_since = now
-        time.sleep(.7)
+        time.sleep(_adaptive_poll_sleep(stalled))
     raise RotationError(f'{limit} 秒内未能{label}，已点击 {attempts} 次，已停止切号')
 
 
@@ -701,14 +719,14 @@ def select_account(s):
     before_login(s)
     tap(640,432);_,im=wait({'title'},100,detect_auth=True)
     # SDK 关闭后标题页可能先出现一帧，等它接受操作再点「切换」。
-    time.sleep(2.5)
+    time.sleep(1.2)
     from module.logger import logger
     for attempt in range(1, 6):
         k,im=wait({'title','roles','role_confirm'},65)
         if k=='roles':return im
         if k=='role_confirm':
             tap(45,57)
-            time.sleep(1.5)
+            time.sleep(0.9)
             continue
         logger.info(f'标题页打开已有角色列表，第 {attempt}/5 次点击')
         tap(746,524)
@@ -744,7 +762,7 @@ def wait_profile_identity(expected_name=None, corrected_name=None, ocr_at_edit=N
         if notices.handle(image, tap, allow_ocr=use_ocr):
             previous = None
             stalled_since = time.monotonic()
-            time.sleep(.8)
+            time.sleep(_PROFILE_POLL_SECONDS)
             continue
         identity = None
         if page == 'profile':
@@ -760,7 +778,7 @@ def wait_profile_identity(expected_name=None, corrected_name=None, ocr_at_edit=N
         if identity is not None:
             stalled_since = time.monotonic()
         previous = identity
-        time.sleep(.8)
+        time.sleep(_PROFILE_POLL_SECONDS)
     raise RotationError(f'{limit} 秒内未连续读到稳定的角色名和编号，未执行任务')
 
 def activate(s,zone,stored_uid=None,*,before_verify=None):
@@ -799,12 +817,12 @@ def activate(s,zone,stored_uid=None,*,before_verify=None):
         page = kind(image)
         use_ocr = page == 'other' or (time.monotonic() - close_started) >= OCR_STALL_FALLBACK_SECONDS
         if notices.handle(image, tap, allow_ocr=use_ocr):
-            time.sleep(0.8)
+            time.sleep(_PROFILE_POLL_SECONDS)
             continue
         if page == 'yard':
             return name, uid
         if page == 'profile' and time.monotonic() >= next_tap:
             tap(1107, 100)
             next_tap = time.monotonic() + 5
-        time.sleep(0.8)
+        time.sleep(_PROFILE_POLL_SECONDS)
     raise RotationError('已核实角色，但设置页未能返回庭院')

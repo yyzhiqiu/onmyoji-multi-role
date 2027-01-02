@@ -2,6 +2,7 @@
 import copy
 from datetime import datetime, time as dt_time, timedelta, timezone
 import functools
+import gc
 import inspect
 import json
 import os
@@ -53,6 +54,7 @@ _NON_PREEMPTABLE_TASKS = frozenset({'Dokan', 'KekkaiActivation', 'RichMan', 'Hun
 WELFARE_DOKAN_HOLD_WINDOW_SECONDS = 6 * 60
 WELFARE_DOKAN_PREEMPT_DEFER_MINUTES = 15
 TASK_SOFT_FAIL_LIMIT = 2
+_DISPATCHER_CACHE_MAX = 256
 
 ENTRY_PAGES = {'title', 'yard', 'login', 'center', 'list', 'role_confirm', 'profile'}
 LAUNCH_ENTRY_TIMEOUT = 240
@@ -534,13 +536,57 @@ def _recent_end_detail(pid: str, command: str, since_epoch: float) -> str:
     return ''
 
 
-def _current_emulator_account() -> str:
+def _parse_verified_yard_pid(raw: str, account: str | None = None, *, now_epoch: float | None = None) -> str:
+    raw = str(raw or '').strip()
+    if not raw:
+        return ''
+    try:
+        marker = json.loads(raw)
+    except (ValueError, TypeError):
+        return ''
+    if not isinstance(marker, dict):
+        return ''
+    pid = str(marker.get('pid') or '').strip()
+    m_acct = str(marker.get('account') or '').strip()
+    try:
+        m_at = float(marker.get('at') or 0)
+    except (ValueError, TypeError):
+        return ''
+    cur = float(time.time() if now_epoch is None else now_epoch)
+    if not pid or (cur - m_at) > SAME_ROLE_FAST_RELAY_SECONDS:
+        return ''
+    if account and m_acct and m_acct != account:
+        return ''
+    return pid
+
+
+def _current_emulator_state(*, expected_account: str | None = None, now_epoch: float | None = None) -> tuple[str, str]:
+    """单次 SQLite 查询同时读取当前登录账号与未过期的庭院核验角色 pid。"""
     try:
         with database() as db:
-            row = db.execute("SELECT v FROM meta WHERE k='emulator_login_account'").fetchone()
-        return str(row[0] or '') if row else ''
+            rows = db.execute(
+                "SELECT k, v FROM meta WHERE k IN ('emulator_login_account', ?)",
+                (VERIFIED_YARD_META_KEY,),
+            ).fetchall()
     except Exception:
-        return ''
+        return '', ''
+    acct = ''
+    yard_raw = ''
+    for row in rows:
+        k = row[0] if isinstance(row, (tuple, list)) else row['k']
+        v = row[1] if isinstance(row, (tuple, list)) else row['v']
+        if k == 'emulator_login_account':
+            acct = str(v or '')
+        elif k == VERIFIED_YARD_META_KEY:
+            yard_raw = str(v or '')
+    check_acct = expected_account if expected_account is not None else acct
+    warm_pid = _parse_verified_yard_pid(yard_raw, check_acct, now_epoch=now_epoch) if check_acct else ''
+    return acct, warm_pid
+
+
+def _current_emulator_account() -> str:
+    acct, _ = _current_emulator_state()
+    return acct
 
 
 def _current_verified_yard_pid(account: str | None = None, *, now_epoch: float | None = None) -> str:
@@ -549,22 +595,61 @@ def _current_verified_yard_pid(account: str | None = None, *, now_epoch: float |
         with database() as db:
             row = db.execute("SELECT v FROM meta WHERE k=?", (VERIFIED_YARD_META_KEY,)).fetchone()
         raw = str(row[0] or '').strip() if row else ''
-        if not raw:
-            return ''
-        marker = json.loads(raw)
-        if not isinstance(marker, dict):
-            return ''
-        pid = str(marker.get('pid') or '').strip()
-        m_acct = str(marker.get('account') or '').strip()
-        m_at = float(marker.get('at') or 0)
-        cur = float(time.time() if now_epoch is None else now_epoch)
-        if not pid or (cur - m_at) > SAME_ROLE_FAST_RELAY_SECONDS:
-            return ''
-        if account and m_acct and m_acct != account:
-            return ''
-        return pid
+        return _parse_verified_yard_pid(raw, account, now_epoch=now_epoch)
     except Exception:
         return ''
+
+
+def _get_cached_config(cache: dict, pid: str):
+    """按文件 mtime 复用 Config(pid)，避免窄窗预检等路径重复反序列化 JSON。"""
+    path = profiles.CONFIG / (pid + '.json')
+    try:
+        stamp = path.stat().st_mtime_ns
+    except OSError:
+        cache.pop(pid, None)
+        return Config(pid)
+    cached = cache.get(pid)
+    if cached is not None and cached[0] == stamp:
+        return cached[1]
+    cfg = Config(pid)
+    if len(cache) >= _DISPATCHER_CACHE_MAX:
+        try:
+            cache.pop(next(iter(cache)), None)
+        except StopIteration:
+            pass
+    cache[pid] = (stamp, cfg)
+    return cfg
+
+
+def _guard_fingerprint(guard: dict) -> tuple:
+    if not guard:
+        return ()
+    return tuple(
+        (
+            pid,
+            getattr(g, '_active_date', None),
+            getattr(g, '_active_seconds_today', 0.0),
+            getattr(g, '_rest_until', None),
+        )
+        for pid, g in sorted(guard.items())
+    )
+
+
+def _snapshot_guards(guard: dict, snapshot_state: dict | None = None) -> dict:
+    """仅在 AntiBanGuard 状态发生实际变化时复制，避免高频 6s 看板刷新重复 deepcopy。"""
+    if not guard:
+        return {}
+    fp = _guard_fingerprint(guard)
+    if snapshot_state is not None:
+        cached_fp = snapshot_state.get('fp')
+        cached_copy = snapshot_state.get('copy')
+        if cached_fp == fp and cached_copy is not None and _guard_fingerprint(cached_copy) == fp:
+            return cached_copy
+    cloned = {pid: copy.copy(g) for pid, g in guard.items()}
+    if snapshot_state is not None:
+        snapshot_state['fp'] = fp
+        snapshot_state['copy'] = cloned
+    return cloned
 
 
 def _is_welfare_dokan_task(cfg, command: str, *, due_dt: datetime | None = None) -> bool:
@@ -728,6 +813,10 @@ def schedule_plan(now, guards, cache, deferred=None, last_account=None, noop_bac
     for stale_pid in list(guards.keys()):
         if stale_pid not in active_pids:
             guards.pop(stale_pid, None)
+    while len(cache) > _DISPATCHER_CACHE_MAX:
+        cache.pop(next(iter(cache)), None)
+    while len(guards) > _DISPATCHER_CACHE_MAX:
+        guards.pop(next(iter(guards)), None)
 
     eff_windows = role_quiet.effective_windows_by_role(rows, role_quiet.load_windows_map())
     now_mono = time.monotonic()
@@ -1050,7 +1139,7 @@ def _verify_current_role_in_yard(row, page, *, before_verify=None):
         if cur_page == 'profile' and time.monotonic() >= next_tap:
             tap(1107, 100)
             next_tap = time.monotonic() + 5
-        time.sleep(0.8)
+        time.sleep(0.5)
     raise RotationError('已核实角色，但设置页未能返回庭院')
 
 
@@ -1460,7 +1549,7 @@ def run_job(pid, command, due):
             )
             try:
                 device.app_stop()
-                time.sleep(1.5)
+                time.sleep(1.0)
             except Exception as exc:
                 cleanup_errors.append(f'大退停止游戏失败：{board.reason(exc)}')
         else:
@@ -1558,6 +1647,7 @@ def run_job(pid, command, due):
             raise passthrough_exc
 
         logger.info(f"角色任务 | {row['zone']} · {row['manual_name'] or row.get('recognized_name') or name} | {command} | 结束")
+        gc.collect()
         return level, result
 
 
@@ -1760,6 +1850,7 @@ def serve():
     from module import role_idle
 
     guard = {}
+    guard_snapshot = {}
     cache = {}
     deferred = {}
     noop_backoff = {}
@@ -1806,8 +1897,12 @@ def serve():
                             f"旧历史记录 {db_pruned['history']} 条（保留 {LOG_RETENTION_DAYS} 天）"
                         )
 
-                active_account = _current_emulator_account() if last_account else ''
-                warm_pid = _current_verified_yard_pid(active_account) if (last_account and active_account == last_account) else ''
+                if last_account:
+                    active_account, warm_pid = _current_emulator_state(expected_account=last_account)
+                    if active_account != last_account:
+                        warm_pid = ''
+                else:
+                    active_account, warm_pid = '', ''
                 choice, plan = schedule_plan(
                     now_naive_shanghai(),
                     guard,
@@ -1884,6 +1979,7 @@ def serve():
                             finally:
                                 _terminate_and_reap(child)
                                 child = None
+                    gc.collect()
                     time.sleep(2)
                     continue
 
@@ -1891,7 +1987,7 @@ def serve():
                 due_str = str(when)
                 if command in _NARROW_WINDOW_TASKS:
                     try:
-                        pre_cfg = Config(pid)
+                        pre_cfg = _get_cached_config(cache, pid)
                         precheck = _precheck_fixed_window_target(command, pre_cfg, now_naive_shanghai())
                     except Exception:
                         precheck = None
@@ -1909,7 +2005,7 @@ def serve():
                     continue
                 last_account = acct_from_choice
                 try:
-                    _, started_plan = schedule_plan(now_naive_shanghai(), copy.deepcopy(guard), cache, deferred, last_account, noop_backoff)
+                    _, started_plan = schedule_plan(now_naive_shanghai(), _snapshot_guards(guard, guard_snapshot), cache, deferred, last_account, noop_backoff)
                     board.publish(started_plan, force=True)
                 except Exception:
                     pass
@@ -1935,7 +2031,7 @@ def serve():
                             # 旁观队列时复制休息计时器，不能因刷新看板提前消耗角色的休息状态。
                             try:
                                 _, live_plan = schedule_plan(
-                                    now_naive_shanghai(), copy.deepcopy(guard), cache, deferred, last_account, noop_backoff
+                                    now_naive_shanghai(), _snapshot_guards(guard, guard_snapshot), cache, deferred, last_account, noop_backoff
                                 )
                                 board.publish(live_plan)
                                 if should_preempt_for_welfare_dokan(pid, command, live_plan, time.time()) is not None:
@@ -2100,7 +2196,7 @@ def serve():
                     cache.pop(pid, None)
                     profiles.release(pid, problem)
                     try:
-                        _, done_plan = schedule_plan(now_naive_shanghai(), copy.deepcopy(guard), cache, deferred, last_account, noop_backoff)
+                        _, done_plan = schedule_plan(now_naive_shanghai(), _snapshot_guards(guard, guard_snapshot), cache, deferred, last_account, noop_backoff)
                         board.publish(done_plan, force=True)
                     except Exception:
                         pass
@@ -2117,6 +2213,7 @@ def serve():
                     child = None
                     if pid in guard:
                         guard[pid].record_active(time.monotonic() - started)
+                    gc.collect()
             except Exception:
                 logger.exception('角色调度错误')
                 time.sleep(4)

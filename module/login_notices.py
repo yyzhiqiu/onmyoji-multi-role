@@ -2,6 +2,7 @@
 from functools import lru_cache
 import importlib.util
 from pathlib import Path
+import threading
 import time
 
 import cv2
@@ -59,6 +60,19 @@ def _reads(im, tight, wide, expected):
     return expected == ''.join(w.ocr_text.replace(' ', '') for w in parts if w.score >= .72)
 
 
+_NOTICE_RGB_TLS = threading.local()
+
+
+def _to_rgb_shared(im):
+    cached = getattr(_NOTICE_RGB_TLS, 'entry', None)
+    if cached is not None and cached[0] is im:
+        return cached[1]
+    rgb = np.ascontiguousarray(im[:, :, ::-1])
+    if getattr(_NOTICE_RGB_TLS, 'active', False):
+        _NOTICE_RGB_TLS.entry = (im, rgb)
+    return rgb
+
+
 def _notice(im):
     if im is None or im.shape[:2] != (720, 1280):
         return None
@@ -73,19 +87,25 @@ def _notice(im):
         return '庭院闲庭模式说明', (640, 476)
     # 协助悬赏封印：接受 + 拒绝同时在场才算，出现就直接接受。必须放在下面
     # 的颜色门之前——协助弹窗的按钮不在那两块颜色区里，否则会被提前 return None。
-    assist = _assist_invite(im)
-    if assist is not None:
-        return assist
-    # 误点庭院人物弹出的“闲庭模式/切换角色”菱形操作菜单：压暗背景且不在下面颜色门内，
-    # 点击左上空白天空区可一次安全收起，避免交接卡死在 page_courtyard_actions。
-    actions_menu = _courtyard_actions_menu(im)
-    if actions_menu is not None:
-        return actions_menu
-    # 庭院「加成」开关面板（觉醒/御魂/经验/金币加成弹窗）遮挡庭院中心导致切号与空闲退出
-    # 识别不到 page_main；点击左侧面板外空白天空 (140, 260) 即可一次安全收起。
-    buff_panel = _courtyard_buff_panel(im)
-    if buff_panel is not None:
-        return buff_panel
+    _NOTICE_RGB_TLS.active = True
+    _NOTICE_RGB_TLS.entry = None
+    try:
+        assist = _assist_invite(im)
+        if assist is not None:
+            return assist
+        # 误点庭院人物弹出的“闲庭模式/切换角色”菱形操作菜单：压暗背景且不在下面颜色门内，
+        # 点击左上空白天空区可一次安全收起，避免交接卡死在 page_courtyard_actions。
+        actions_menu = _courtyard_actions_menu(im)
+        if actions_menu is not None:
+            return actions_menu
+        # 庭院「加成」开关面板（觉醒/御魂/经验/金币加成弹窗）遮挡庭院中心导致切号与空闲退出
+        # 识别不到 page_main；点击左侧面板外空白天空 (140, 260) 即可一次安全收起。
+        buff_panel = _courtyard_buff_panel(im)
+        if buff_panel is not None:
+            return buff_panel
+    finally:
+        _NOTICE_RGB_TLS.active = False
+        _NOTICE_RGB_TLS.entry = None
     left = im[580:638, 369:577]
     right = im[580:638, 704:912]
     # 先核对左右按钮的颜色，再识别标题和关闭推荐的文字，不能误点右侧「确认」。
@@ -105,7 +125,7 @@ def _assist_invite(im):
     同类邀请由 base_task._burst() 处理，这里补的是切号/登录等待的缺口）。
     2026-11-25 用户截图实测：接受 0.957、拒绝 0.949。"""
     from tasks.GlobalGame.assets import GlobalGameAssets
-    rgb = np.ascontiguousarray(im[:, :, ::-1])
+    rgb = _to_rgb_shared(im)
     accept = GlobalGameAssets.I_G_ACCEPT
     if not accept.match(rgb):
         return None
@@ -121,7 +141,7 @@ def _courtyard_actions_menu(im):
     try:
         from types import SimpleNamespace
         from tasks.GameUi.courtyard_hud import courtyard_actions
-        rgb = np.ascontiguousarray(im[:, :, ::-1])
+        rgb = _to_rgb_shared(im)
         view = SimpleNamespace(device=SimpleNamespace(image=rgb))
         if courtyard_actions(view):
             return '庭院人物操作菜单（点空白处收起）', (250, 200)
@@ -135,7 +155,7 @@ def _courtyard_buff_panel(im):
     点击面板外左侧空白天空 (140, 260) 即可幂等收起，避免遮挡 page_main 导致交接卡死。"""
     try:
         from tasks.Component.GeneralBuff.assets import GeneralBuffAssets as gba
-        rgb = np.ascontiguousarray(im[:, :, ::-1])
+        rgb = _to_rgb_shared(im)
         if not gba.I_CLOUD.match(rgb):
             return None
         for icon in (
@@ -454,5 +474,5 @@ class LoginNotices:
             logger.info(f'登录弹窗 | {name} | 第 {self.attempts + 1} 次点击')
             tap(*point)
             self.attempts += 1
-            self.next_click = now + 5
+            self.next_click = now + 3.5
         return True

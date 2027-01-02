@@ -132,29 +132,42 @@ def return_from_known_page(config, device):
     return True
 
 
-def _abort_if_resource_updating():
+def _initial_page_with_frame():
+    import module.role_vision as role_vision
+
+    fn = getattr(role_vision, 'initial_page_with_frame', None)
+    if callable(fn):
+        return fn()
+    return initial_page(), None
+
+
+def _abort_if_resource_updating(im=None):
     from module.login_notices import is_resource_updating
-    from module.role_vision import frame
-    if is_resource_updating(frame()):
+    if im is None:
+        from module.role_vision import frame
+        im = frame()
+    if is_resource_updating(im):
         raise HandoffUnavailable('模拟器交接等待：游戏正在更新资源，当前任务尚未开始')
 
 
-def _handle_client_restart_update(pid, command, device) -> bool:
+def _handle_client_restart_update(pid, command, device, im=None) -> bool:
     from module.login_notices import client_restart_update_prompt, is_resource_updating
     from module.role_vision import frame, tap
 
-    prompt = client_restart_update_prompt(frame())
+    if im is None:
+        im = frame()
+    prompt = client_restart_update_prompt(im)
     if prompt is None:
         return False
     _, point = prompt
     board.record(pid, command, '交接', '提醒', '检测到客户端需要重启下载更新，自动确认并重启游戏')
     tap(*point)
-    time.sleep(3)
+    time.sleep(1.8)
     if is_resource_updating(frame()):
         raise HandoffUnavailable('模拟器交接等待：游戏正在更新资源，当前任务尚未开始')
     device.app_stop()
     _best_effort_post_relaunch_cleanup()
-    time.sleep(2)
+    time.sleep(1.2)
     device.app_start()
     try:
         wait({'title', 'yard', 'login', 'center', 'list', 'role_confirm', 'profile'}, RELAUNCH_ENTRY_TIMEOUT)
@@ -166,19 +179,21 @@ def _handle_client_restart_update(pid, command, device) -> bool:
 
 
 def prepare_switch_surface(pid, command, config, device):
-    if initial_page() != 'other':
+    page, im = _initial_page_with_frame()
+    if page != 'other':
         return
-    _abort_if_resource_updating()
-    if _handle_client_restart_update(pid, command, device):
+    _abort_if_resource_updating(im=im)
+    if _handle_client_restart_update(pid, command, device, im=im):
         return
     try:
         if return_from_known_page(config, device):
             return
     except (GamePageUnknownError, GameStuckError, GameTooManyClickError) as exc:
         board.record(pid, command, '交接', '提醒', f'退出上一游戏页面未完成：{board.reason(exc)}')
-    if initial_page() != 'other':
+    page, im = _initial_page_with_frame()
+    if page != 'other':
         return
-    _abort_if_resource_updating()
+    _abort_if_resource_updating(im=im)
     if not reserve_relaunch():
         raise HandoffUnavailable('模拟器交接等待：上一游戏画面未恢复，当前任务尚未开始')
     board.record(pid, command, '交接', '提醒', '上一任务留下未知游戏画面，重新打开游戏一次，等待登录入口')

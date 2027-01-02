@@ -5,6 +5,7 @@
 且 30 分钟内到点，才留在游戏里等它。决策（candidate）与退出过程中的
 复查（still_idle）都用同一条判定，不再因别的账号的任务取消退出。
 """
+import gc
 import json
 import time
 
@@ -162,6 +163,10 @@ def candidate(plan, now=None):
             return None
         owner = db.execute("SELECT v FROM meta WHERE k='emulator_login_account'").fetchone()
         saved = db.execute("SELECT v FROM meta WHERE k=?", (STATE_KEY,)).fetchone()
+        try:
+            cooled = cooling(db=db)
+        except TypeError:
+            cooled = cooling()
     state = json.loads(saved[0]) if saved else {}
     if not attempt_allowed(state, event["id"], now):
         return None
@@ -169,7 +174,7 @@ def candidate(plan, now=None):
         row = profiles.get(event["pid"])
     except KeyError:
         return None
-    if row["problem"] or not owner or owner[0] != row["account"] or owner[0] in cooling():
+    if row["problem"] or not owner or owner[0] != row["account"] or owner[0] in cooled:
         return None
     if has_upcoming_welfare_dokan(plan, now, owner[0]):
         return None
@@ -203,11 +208,16 @@ def save_state(item, status, detail="", *, reserve=False):
         db.execute("INSERT OR REPLACE INTO meta(k,v) VALUES(?,?)", (STATE_KEY, json.dumps(state)))
 
 
+_IDLE_CONFIG_CACHE: dict = {}
+
+
 def fresh_plan():
     from module.role_clock import now_naive_shanghai
     from module.role_dispatcher import schedule_plan
 
-    return schedule_plan(now_naive_shanghai(), {}, {})[1]
+    if len(_IDLE_CONFIG_CACHE) > 256:
+        _IDLE_CONFIG_CACHE.clear()
+    return schedule_plan(now_naive_shanghai(), {}, _IDLE_CONFIG_CACHE)[1]
 
 
 def exit_current_role(row, still_idle, vision, recover=None, reason=None):
@@ -335,6 +345,8 @@ def perform(event_id, pid):
                 save_state(item, "retry", detail)
                 board.record(pid, TASK, "空闲退出", "提醒", detail)
                 logger.warning("空闲退出 | " + detail)
+    finally:
+        gc.collect()
 
 
 def timeout(item):
