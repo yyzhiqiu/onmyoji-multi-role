@@ -376,6 +376,36 @@ class TestShrineAndAffairsRefresh(unittest.TestCase):
             (635, 525),
         )
 
+    def test_ppocr_safe_det_pad_prevents_thin_crop_oom_and_global_summon_has_no_ocr(self):
+        # 1. Extreme thin crops like 1280x95 must be padded so min-side 960 resize never explodes to 12928x960
+        ppocr_src = (ROOT / "module/ocr/ppocr.py").read_text(encoding="utf-8")
+        start = ppocr_src.index("def compute_safe_det_pad(")
+        end = ppocr_src.index("\n\nclass TextSystem(")
+        ns = {}
+        exec(ppocr_src[start:end], ns)
+        pad_fn = ns["compute_safe_det_pad"]
+
+        # Normal 16:9 frame needs zero padding
+        self.assertEqual(pad_fn(720, 1280), (0, 0))
+        # Wide thin strip (1280x95) pads bottom up to >= 640 (aspect <= 2.0) -> prevents 4GB OOM!
+        pb, pr = pad_fn(95, 1280)
+        self.assertEqual(pr, 0)
+        self.assertGreaterEqual(95 + pb, 640)
+        self.assertLessEqual(1280 / (95 + pb), 2.0)
+        # Tall thin strip (600x80) pads right up to >= 300
+        pb2, pr2 = pad_fn(600, 80)
+        self.assertEqual(pb2, 0)
+        self.assertGreaterEqual(80 + pr2, 300)
+        # Top-right shrine balance bar (68x200) pads bottom cleanly
+        pb3, pr3 = pad_fn(68, 200)
+        self.assertEqual(pr3, 0)
+        self.assertGreaterEqual(68 + pb3, 100)
+
+        # 2. Global page_summon recognizer must stay pure fast template (no OCR on global page scans!)
+        dp_src = (ROOT / "tasks/GameUi/default_pages.py").read_text(encoding="utf-8")
+        self.assertIn('page_summon = Page(GameUiAssets.I_CHECK_SUMMON, category="global")', dp_src)
+        self.assertNotIn("def check_summon_page", dp_src)
+
     def test_kekkai_utilize_affairs_refresh_slot_boundaries(self):
         src = (ROOT / "tasks/KekkaiUtilize/script_task.py").read_text(encoding="utf-8")
         start = src.index("    @staticmethod\n    def _affairs_refresh_slot(")

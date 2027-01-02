@@ -438,55 +438,27 @@ page_act_list.add_enter_success_hooks(GameUiAssets.I_PAPER_DOLL_CLOSE)
 page_main.connect(page_act_list, GameUiAssets.I_ACT_LIST_EXPAND, key="page_main->page_act_list")
 page_act_list.connect(page_main, GlobalGameAssets.I_UI_BACK_YELLOW, key="page_act_list->page_main")
 
-# 召唤页（兼容带皮肤召唤屋与联动活动召唤屋：模板匹配优先，OCR 兜底识别/进入/退出）。
-def _ocr_summon_tokens(task, roi=None):
-    try:
-        from module.ocr.models import get_ocr_model
-        from module.ocr.vision_ocr import prepare_bgr_crop
-        from tasks.RichMan.shrine_logic import extract_shrine_tokens
-
-        img = getattr(getattr(task, "device", None), "image", None)
-        if img is None:
-            return []
-        crop = prepare_bgr_crop(img, roi=roi, color="rgb")
-        if crop is None:
-            return []
-        ox, oy = (float(roi[0]), float(roi[1])) if roi is not None else (0.0, 0.0)
-        words = get_ocr_model().detect_and_ocr(crop) or []
-        return extract_shrine_tokens(words, min_score=0.5, offset=(ox, oy))
-    except Exception:
-        return []
-
-
-def check_summon_page(task) -> bool:
-    if task.appear(GameUiAssets.I_CHECK_SUMMON):
-        return True
-    # Only run lightweight OCR fallback when not clearly in courtyard (saves OCR latency on every other page)
-    if task.appear(GameUiAssets.I_CHECK_MAIN):
-        return False
-    from tasks.RichMan.shrine_logic import is_summon_room_tokens
-
-    # Check bottom summon bar + top-left title + right-side shrine/store area
-    tokens = _ocr_summon_tokens(task, roi=(0, 625, 1280, 720))
-    if is_summon_room_tokens(tokens):
-        return True
-    top_tokens = _ocr_summon_tokens(task, roi=(0, 0, 320, 95))
-    if any("召唤" in t.text for t in top_tokens):
-        full_tokens = top_tokens + tokens + _ocr_summon_tokens(task, roi=(700, 110, 1280, 720))
-        return is_summon_room_tokens(full_tokens)
-    return False
-
-
+# 召唤页（保持全局页面识别零 OCR 开销；带皮肤召唤屋的 OCR 兜底只在 Shrine 显式进入时触发）。
 def open_summon(task) -> bool:
     if click_courtyard_sign(task, GameUiAssets.I_MAIN_GOTO_SUMMON):
         return True
-    from tasks.RichMan.shrine_logic import find_yard_summon_lantern
+    try:
+        from module.ocr.models import get_ocr_model
+        from module.ocr.vision_ocr import prepare_bgr_crop
+        from tasks.RichMan.shrine_logic import extract_shrine_tokens, find_yard_summon_lantern
 
-    tokens = _ocr_summon_tokens(task, roi=(580, 80, 1240, 470))
-    pt = find_yard_summon_lantern(tokens)
-    if pt is not None:
-        task.device.click(x=pt[0], y=pt[1], control_name="yard_ocr_summon")
-        return True
+        img = getattr(getattr(task, "device", None), "image", None)
+        if img is not None:
+            crop = prepare_bgr_crop(img, roi=(580, 80, 1240, 470), color="rgb")
+            if crop is not None:
+                words = get_ocr_model().detect_and_ocr(crop) or []
+                tokens = extract_shrine_tokens(words, min_score=0.5, offset=(580.0, 80.0))
+                pt = find_yard_summon_lantern(tokens)
+                if pt is not None:
+                    task.device.click(x=pt[0], y=pt[1], control_name="yard_ocr_summon")
+                    return True
+    except Exception:
+        pass
     return False
 
 
@@ -497,12 +469,11 @@ def exit_summon(task) -> bool:
         return True
     if task.appear_then_click(GameUiAssets.I_SUMMON_GOTO_MAIN, interval=1.5):
         return True
-    # Skinned summon rooms may replace the top-left back arrow art while keeping its position
     task.device.click(x=50, y=42, control_name="summon_back_fallback")
     return True
 
 
-page_summon = Page(any_of(GameUiAssets.I_CHECK_SUMMON, check_summon_page), category="global")
+page_summon = Page(GameUiAssets.I_CHECK_SUMMON, category="global")
 page_summon.connect(page_main, exit_summon, key="page_summon->page_main")
 page_main.connect(page_summon, open_summon, key="page_main->page_summon", arrival_timeout=25.0)
 

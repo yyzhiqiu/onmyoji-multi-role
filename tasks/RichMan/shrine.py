@@ -22,9 +22,11 @@ try:
         find_shrine_buy_button,
         find_shrine_confirm_button,
         find_summon_shrine_entry,
+        find_yard_summon_lantern,
         inspect_shrine_slot,
         is_shrine_page_tokens,
         is_shrine_slot_bought_text as _logic_is_shrine_slot_bought_text,
+        is_summon_room_tokens,
         parse_shrine_balance,
     )
 except Exception:
@@ -37,9 +39,11 @@ except Exception:
     find_shrine_buy_button = _sl_mod.find_shrine_buy_button
     find_shrine_confirm_button = _sl_mod.find_shrine_confirm_button
     find_summon_shrine_entry = _sl_mod.find_summon_shrine_entry
+    find_yard_summon_lantern = _sl_mod.find_yard_summon_lantern
     inspect_shrine_slot = _sl_mod.inspect_shrine_slot
     is_shrine_page_tokens = _sl_mod.is_shrine_page_tokens
     _logic_is_shrine_slot_bought_text = _sl_mod.is_shrine_slot_bought_text
+    is_summon_room_tokens = _sl_mod.is_summon_room_tokens
     parse_shrine_balance = _sl_mod.parse_shrine_balance
 
 
@@ -97,6 +101,60 @@ class Shrine(GameUi, RichManAssets):
                 return True
         return bool(self.click(self.C_C_SHRINE, interval=2))
 
+    def _in_summon_room(self) -> bool:
+        if hasattr(self, 'I_CHECK_SUMMON') and self.appear(self.I_CHECK_SUMMON):
+            return True
+        if hasattr(self, 'I_CHECK_MAIN') and self.appear(self.I_CHECK_MAIN):
+            return False
+        return is_summon_room_tokens(self._ocr_tokens())
+
+    def _enter_summon_room(self) -> bool:
+        """Navigate from anywhere to Summon Room with full support for custom Summon Room skins."""
+        self.screenshot()
+        if self._in_shrine_page() or self._in_summon_room():
+            return True
+        self.goto_page(page_main)
+        enter_timer = Timer(25).start()
+        last_click = 0.0
+        while not enter_timer.reached():
+            self.screenshot()
+            if self._in_shrine_page() or self._in_summon_room():
+                return True
+            now = time.monotonic()
+            if now - last_click >= 2.5:
+                clicked = False
+                if hasattr(self, 'I_MAIN_GOTO_SUMMON') and self.appear_then_click(self.I_MAIN_GOTO_SUMMON, interval=2.0):
+                    clicked = True
+                if not clicked:
+                    yard_tokens = self._ocr_tokens(roi=(580, 80, 1240, 470))
+                    pt = find_yard_summon_lantern(yard_tokens)
+                    if pt is not None:
+                        logger.info(f'庭院 OCR 定位召唤灯笼: {pt}')
+                        self.device.click(x=pt[0], y=pt[1], control_name='shrine_yard_ocr_summon')
+                last_click = now
+            time.sleep(0.4)
+        return False
+
+    def _exit_to_main(self) -> None:
+        """Exit Shrine and any skinned Summon Room cleanly back to courtyard."""
+        self._exit_shrine()
+        back_timer = Timer(18).start()
+        last_click = 0.0
+        while not back_timer.reached():
+            self.screenshot()
+            if hasattr(self, 'I_CHECK_MAIN') and self.appear(self.I_CHECK_MAIN):
+                break
+            if self.appear_then_click(self.I_UI_BACK_YELLOW, interval=1.5):
+                last_click = time.monotonic()
+                continue
+            if hasattr(self, 'I_UI_BACK_BLUE') and self.appear_then_click(self.I_UI_BACK_BLUE, interval=1.5):
+                last_click = time.monotonic()
+                continue
+            if time.monotonic() - last_click >= 2.0:
+                self.device.click(x=50, y=42, control_name='shrine_summon_back_fallback')
+                last_click = time.monotonic()
+            time.sleep(0.4)
+
     def execute_shrine(self, con: ConfigShrine):
         if not con or not con.enable:
             logger.info('Shrine is disabled')
@@ -106,7 +164,10 @@ class Shrine(GameUi, RichManAssets):
             return
 
         logger.hr('Start Shrine')
-        self.goto_page(page_summon)
+        if not self._enter_summon_room():
+            logger.warning('进入召唤屋超时，跳过本轮神龛')
+            self._record_shrine_note('召唤屋进入超时')
+            return
 
         enter_timer = Timer(24).start()
         entered = False
@@ -128,6 +189,7 @@ class Shrine(GameUi, RichManAssets):
         if not entered:
             logger.warning('进入神龛超时，跳过本轮')
             self._record_shrine_note('神龛进入超时')
+            self._exit_to_main()
             return
 
         logger.info('Enter Shrine')
@@ -154,7 +216,7 @@ class Shrine(GameUi, RichManAssets):
                 elif res:
                     skipped.append(f'四星白蛋({res})')
         finally:
-            self._exit_shrine()
+            self._exit_to_main()
 
         if bought:
             self._record_shrine_note('神龛买' + '、'.join(bought))
