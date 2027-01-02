@@ -10,6 +10,11 @@ import {
   renderDailyYieldCard,
   renderProgressPanel,
 } from "./features/overview-widgets.js";
+import {
+  initResourceTrends,
+  refreshResourceTrends,
+  renderResourceTrends,
+} from "./features/resource-trends.js";
 import { initPreview, openPreviewAndScroll, setPreviewOpen } from "./features/preview.js";
 import { renderQueue } from "./features/queue-pane.js";
 import {
@@ -124,7 +129,10 @@ function wireModuleCallbacks() {
     },
     renderQueue,
     renderActivity,
-    renderYield: renderDailyYieldCard,
+    renderYield: () => {
+      renderDailyYieldCard();
+      renderResourceTrends();
+    },
     syncScanFromText,
     tickRvCountdowns,
   });
@@ -688,7 +696,11 @@ function bindGlobalKeyboardAndToolbar() {
       btnRefresh.disabled = true;
       btnRefresh.classList.add("spinning");
       try {
-        await Promise.all([refreshAll(false), refreshDailyYieldCard(true)]);
+        await Promise.all([
+          refreshAll(false),
+          refreshDailyYieldCard(true),
+          refreshResourceTrends(true),
+        ]);
         toast("已同步最新状态");
       } catch (_) {
       } finally {
@@ -791,6 +803,7 @@ async function boot() {
   initQuietSheet();
   initNotifySheet();
   initDokanSheet();
+  initResourceTrends();
   initLogSheet();
   initMatrixSheet();
   initRenameModal();

@@ -793,6 +793,25 @@ def build_daily_digest_message(
         lines.append(f'- {head}')
         lines.append(f'  蹭卡：{u_desc} | 结界卡库存：{stock_desc}')
         lines.append(f'  道馆：{dk_desc}')
+        res = row.get('resources')
+        if isinstance(res, dict):
+            d1 = res.get('delta_1d') if isinstance(res.get('delta_1d'), dict) else {}
+            r_parts = []
+            if res.get('jade') is not None:
+                dj = d1.get('jade')
+                r_parts.append(f'勾玉 {res["jade"]:,}' + (f' ({dj:+d})' if dj is not None else ''))
+            if res.get('ap') is not None:
+                da = d1.get('ap')
+                r_parts.append(f'体力 {res["ap"]:,}' + (f' ({da:+d})' if da is not None else ''))
+            if res.get('blue_tickets') is not None:
+                db_t = d1.get('blue_tickets')
+                r_parts.append(f'蓝票 {res["blue_tickets"]}' + (f' ({db_t:+d})' if db_t is not None else ''))
+            if res.get('gold') is not None:
+                gv = int(res['gold'])
+                g_str = f'{gv / 100_000_000:.2f}亿' if gv >= 100_000_000 else (f'{round(gv / 10_000)}万' if gv >= 10_000 else str(gv))
+                r_parts.append(f'金币 {g_str}')
+            if r_parts:
+                lines.append(f'  资源：{" | ".join(r_parts)}')
 
     sender_addr = cfg['username']
     sender_name = str(cfg.get('sender_name') or '').strip()

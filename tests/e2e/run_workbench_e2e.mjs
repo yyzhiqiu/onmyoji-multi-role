@@ -387,7 +387,7 @@ async function run() {
     await clickSelector('#abnToggle');
 
     await clickSelector('#tabYield');
-    await waitFor(`() => document.getElementById('tabYield').classList.contains('on') && !!document.querySelector('#yieldSummaryCard .ys-alert-strip')`, 5000, "Yield tab active and rendered");
+    await waitFor(`() => document.getElementById('tabYield').classList.contains('on') && !!document.querySelector('#yieldSummaryCard .ys-alert-strip') && !!document.querySelector('#resourceTrendCard .rt-svg')`, 5000, "Yield tab & resource trend SVG rendered");
     const alertStripText = await evalJs(
       `document.querySelector('#yieldSummaryCard .ys-alert-strip')?.textContent || ''`,
     );
@@ -399,6 +399,15 @@ async function run() {
       !alertStripText.includes("undefined"),
       `#yieldSummaryCard .ys-alert-strip must not render 'undefined', got: ${JSON.stringify(alertStripText)}`,
     );
+    // Test Resource Trends interactions: switch metric (蓝票 & 金币), period (30天), role filter, point click
+    await clickSelector('[data-rt-metric="blue_tickets"]');
+    await waitFor(`() => (document.querySelector('#resourceTrendCard .rt-readout-val')?.textContent || '').includes('蓝票')`, 3000, "Resource chart switched to 蓝票");
+    await clickSelector('[data-rt-metric="gold"]');
+    await waitFor(`() => (document.querySelector('#resourceTrendCard .rt-readout-val')?.textContent || '').includes('亿')`, 3000, "Resource chart formatted gold in 亿");
+    await clickSelector('[data-rt-days="30"]');
+    await waitFor(`() => document.querySelector('[data-rt-days="30"]').classList.contains('on')`, 3000, "Resource chart switched to 30d");
+    await evalJs(`document.querySelector('#resourceTrendCard .rt-pt[data-rt-idx="0"]').dispatchEvent(new MouseEvent('click', { bubbles: true }))`);
+    await waitFor(`() => document.querySelector('#resourceTrendCard .rt-pt[data-rt-idx="0"]').classList.contains('on')`, 3000, "Resource chart point click selected");
     await assertNoHorizontalOverflow("desktop-light-yield");
     await auditTouchTargets("desktop-light-yield");
 

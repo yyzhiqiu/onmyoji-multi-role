@@ -686,6 +686,12 @@ def build_daily_yield_digest(
     meta_inv, meta_yield, depleted_notices, history_status = _read_sqlite_digest_context(
         pids, role_rows, target_date
     )
+    resources_by_pid: dict[str, dict[str, Any]] = {}
+    try:
+        from module.role_resources import latest_resources_by_pid
+        resources_by_pid = latest_resources_by_pid(pids, target_date=target_date, now_dt=sh_now)
+    except Exception:
+        resources_by_pid = {}
 
     role_entries: list[dict[str, Any]] = []
     alerts: list[dict[str, Any]] = []
@@ -813,6 +819,7 @@ def build_daily_yield_digest(
             "enabled": enabled,
             "utilize": utilize_info,
             "activation": activation_info,
+            "resources": resources_by_pid.get(rpid),
             "dokan_today": {
                 "rounds": r_dokan,
                 "round_count": len(r_dokan),

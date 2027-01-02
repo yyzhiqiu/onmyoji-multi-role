@@ -7,6 +7,7 @@ import { hasOpenSheet } from "../ui/overlay.js";
 import { toast } from "../ui/toast.js";
 import { fitMid } from "./ctrl-card.js";
 import { refreshDailyYieldCard, renderSideFeed } from "./overview-widgets.js";
+import { refreshResourceTrends } from "./resource-trends.js";
 
 export function tabIndex(t) {
   const i = TABS.indexOf(t);
@@ -131,6 +132,7 @@ export function setTab(t, opts = {}) {
   }
   if (nextTab === "yield") {
     refreshDailyYieldCard(false);
+    refreshResourceTrends(false);
   }
 }
 

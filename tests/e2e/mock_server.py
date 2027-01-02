@@ -610,6 +610,55 @@ def _build_initial_state() -> dict[str, Any]:
         for pid in (PID_A, PID_B, PID_C, PID_D)
     }
 
+    trend_dates = [
+        (now_dt - timedelta(days=offset)).strftime("%Y-%m-%d")
+        for offset in (6, 5, 4, 3, 2, 1, 0)
+    ]
+    series_a = [
+        {"date": trend_dates[0], "jade": 9520, "ap": 18900, "blue_tickets": 36, "gold": 48_200_000},
+        {"date": trend_dates[1], "jade": 9680, "ap": 19180, "blue_tickets": 37, "gold": 49_100_000},
+        {"date": trend_dates[2], "jade": 9790, "ap": 19450, "blue_tickets": 39, "gold": 49_950_000},
+        {"date": trend_dates[3], "jade": 9910, "ap": 19720, "blue_tickets": 40, "gold": 50_400_000},
+        {"date": trend_dates[4], "jade": 10020, "ap": 19980, "blue_tickets": 41, "gold": 51_050_000},
+        {"date": trend_dates[5], "jade": 10110, "ap": 20150, "blue_tickets": 42, "gold": 51_600_000},
+        {"date": trend_dates[6], "jade": 10251, "ap": 20367, "blue_tickets": 43, "gold": 52_130_000},
+    ]
+    series_b = [
+        {"date": trend_dates[0], "jade": 4100, "ap": 11200, "blue_tickets": 18, "gold": 120_000_000},
+        {"date": trend_dates[2], "jade": 4260, "ap": 11540, "blue_tickets": 19, "gold": 122_000_000},
+        {"date": trend_dates[4], "jade": 4380, "ap": 11890, "blue_tickets": 20, "gold": 123_500_000},
+        {"date": trend_dates[6], "jade": 4510, "ap": 12180, "blue_tickets": 22, "gold": 125_000_000},
+    ]
+    agg_series = []
+    last_b = series_b[0]
+    b_by_d = {r["date"]: r for r in series_b}
+    for row_a in series_a:
+        d = row_a["date"]
+        if d in b_by_d:
+            last_b = b_by_d[d]
+        agg_series.append({
+            "date": d,
+            "jade": row_a["jade"] + last_b["jade"],
+            "ap": row_a["ap"] + last_b["ap"],
+            "blue_tickets": row_a["blue_tickets"] + last_b["blue_tickets"],
+            "gold": row_a["gold"] + last_b["gold"],
+            "role_count": 2,
+            "captured_roles": 2 if d in b_by_d else 1,
+        })
+    resource_trends = {
+        "days": 30,
+        "dates": trend_dates,
+        "roles": [
+            {"id": PID_A, "name": "role_A", "zone": "区服一"},
+            {"id": PID_B, "name": "role_B", "zone": "区服一"},
+        ],
+        "by_role": {
+            PID_A: {"pid": PID_A, "role_name": "role_A", "zone": "区服一", "latest": series_a[-1], "series": series_a},
+            PID_B: {"pid": PID_B, "role_name": "role_B", "zone": "区服一", "latest": series_b[-1], "series": series_b},
+        },
+        "aggregate": {"latest": agg_series[-1], "series": agg_series},
+    }
+
     return {
         "roles": roles,
         "recycled": recycled,
@@ -620,6 +669,7 @@ def _build_initial_state() -> dict[str, Any]:
         "notify": notify_cfg,
         "dokan_report": dokan_report,
         "daily_digest": daily_digest,
+        "resource_trends": resource_trends,
         "reauth": reauth_by_pid,
         "fault": "none",
         "scan": "",
@@ -1003,6 +1053,22 @@ def make_handler(state: MockState) -> type[BaseHTTPRequestHandler]:
                         }
                     else:
                         payload = copy.deepcopy(state.data["daily_digest"])
+                self._send_json(HTTPStatus.OK, payload)
+                return
+
+            if path == "/role-catalog/resource-trends":
+                with state.lock:
+                    fault = (qs.get("fault") or [state.data["fault"]])[0]
+                    if fault == "empty_dokan":
+                        payload = {
+                            "days": 30,
+                            "dates": [],
+                            "roles": [],
+                            "by_role": {},
+                            "aggregate": {"latest": None, "series": []},
+                        }
+                    else:
+                        payload = copy.deepcopy(state.data["resource_trends"])
                 self._send_json(HTTPStatus.OK, payload)
                 return
 

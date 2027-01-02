@@ -69,6 +69,18 @@ CREATE TABLE IF NOT EXISTS history(
     PRIMARY KEY(task,due,a,zone)
 );
 CREATE INDEX IF NOT EXISTS history_role_task ON history(a,zone,task);
+CREATE TABLE IF NOT EXISTS resource_snapshots(
+    date TEXT NOT NULL,
+    pid TEXT NOT NULL,
+    jade INTEGER,
+    ap INTEGER,
+    blue_tickets INTEGER,
+    gold INTEGER,
+    captured_at TEXT NOT NULL,
+    source TEXT NOT NULL DEFAULT 'bag',
+    PRIMARY KEY(date, pid)
+);
+CREATE INDEX IF NOT EXISTS resource_snapshots_pid_date ON resource_snapshots(pid, date DESC);
 CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);
 """
 

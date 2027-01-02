@@ -134,6 +134,7 @@ jobs:
             tests/test_r3_kekkai_and_tasks.py
             tests/test_r5_workbench_e2e_contracts.py
             tests/test_reauth.py
+            tests/test_resource_trends.py
             tests/test_role_idle_stop_game.py
             tests/test_role_quiet.py
             tests/test_role_routes_workbench.py

@@ -251,6 +251,16 @@ def get_daily_digest(date: str = ''):
     return role_digest.build_daily_yield_digest(date=clean_date)
 
 
+@router.get('/role-catalog/resource-trends')
+def get_resource_trends(days: int = 30, pid: str = ''):
+    from module import role_resources
+    clean_pid = str(pid or '').strip()
+    if clean_pid and not profiles.PATTERN.fullmatch(clean_pid):
+        raise HTTPException(400, '无效角色')
+    eff_days = max(1, min(90, int(days or 30)))
+    return role_resources.build_resource_trends(days=eff_days, pid=clean_pid)
+
+
 @router.get('/role-catalog/dokan-shot/{filename}')
 def get_dokan_shot(filename: str):
     from module import role_digest

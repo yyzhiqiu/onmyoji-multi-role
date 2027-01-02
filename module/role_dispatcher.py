@@ -1583,6 +1583,20 @@ def run_job(pid, command, due):
                 else:
                     raise
 
+        if (
+            final_in_yard
+            and not force_quit_handoff
+            and not preflight_recheck
+            and not soft_deferred
+            and not cleanup_errors
+            and passthrough_exc is None
+        ):
+            try:
+                from module.role_resource_collector import maybe_capture_daily_resources
+                maybe_capture_daily_resources(pid, config, device, row=row)
+            except Exception as exc:
+                logger.warning(f"资源盘点 | 顺路采集调用异常: {exc}")
+
         if cleanup_errors:
             result += '；收尾未完成：' + '，'.join(dict.fromkeys(cleanup_errors))
             logger.warning(result)
