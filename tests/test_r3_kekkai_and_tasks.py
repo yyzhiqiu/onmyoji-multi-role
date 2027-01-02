@@ -673,8 +673,7 @@ class TestR3ExclusionAndContracts(unittest.TestCase):
                         self.assertNotIn(alias.name, ("role_profiles", "role_store"))
 
     def test_zh_cn_i18n_contains_new_kekkai_keys(self):
-        data = json.loads(repo_path("module", "config", "i18n", "zh-CN.json").read_text(encoding="utf-8"))
-        for key in (
+        required_keys = (
             "protect_star_threshold",
             "protect_moon_high_star",
             "low_stock_threshold",
@@ -682,9 +681,17 @@ class TestR3ExclusionAndContracts(unittest.TestCase):
             "role_priority",
             "reserve_top_for_priority",
             "reserve_window_minutes",
-        ):
-            self.assertIn(key, data)
-            self.assertIn(f"{key}_help", data)
+        )
+        i18n_js = repo_path("workbench", "js", "core", "i18n.js").read_text(encoding="utf-8")
+        for key in required_keys:
+            self.assertIn(f"{key}:", i18n_js)
+            self.assertIn(f"{key}_help:", i18n_js)
+        zh_path = repo_path("module", "config", "i18n", "zh-CN.json")
+        if zh_path.is_file():
+            data = json.loads(zh_path.read_text(encoding="utf-8"))
+            for key in required_keys:
+                self.assertIn(key, data)
+                self.assertIn(f"{key}_help", data)
 
     def test_strict_r3_exclusion_zero_changes_to_exclusive_tasks(self):
         git_dir = REPO_ROOT / ".git"
