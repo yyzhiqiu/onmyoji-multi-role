@@ -21,6 +21,11 @@ from module.base.utils import point2str
 from module.base.timer import Timer
 from module.exception import GamePageUnknownError
 
+try:
+    from module.exception import CRITICAL_TASK_EXCEPTIONS
+except ImportError:
+    CRITICAL_TASK_EXCEPTIONS = (TaskEnd,)
+
 
 
 area_map = (
@@ -133,22 +138,30 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, RyouToppaAssets):
 
         logger.attr('ryou_toppa_start_flag', ryou_toppa_start_flag)
         logger.attr('ryou_toppa_success_penetration', ryou_toppa_success_penetration)
-        # 寮突未开 并且有权限， 开开寮突，没有权限则标记失败
+        # 寮突未开 并且有权限，开启今天的寮突；没有权限则按时段重排
         if not ryou_toppa_start_flag:
             if ryou_config.raid_config.ryou_access and ryou_toppa_admin_flag:
-                # 作为寮管理，开启今天的寮突
                 logger.info("As the manager of the ryou, try to start ryou toppa.")
-                self.start_ryou_toppa()
+                if not self.start_ryou_toppa():
+                    logger.warning('自动开启寮突破未确认生效，稍后重试')
+                    self.result_message = '寮突破尚未开启（自动开寮未确认），稍后重试'
+                    self._safe_return_main()
+                    self._schedule_retry_or_tomorrow(no_ticket=False)
+                    raise TaskEnd('RyouToppa')
             else:
                 logger.info("The ryou toppa is not open and you are a ryou member.")
-                self.set_next_run(task='RyouToppa', finish=True, server=True, success=False)
-                raise TaskEnd
+                self.result_message = '今日寮突破尚未开启，稍后复查'
+                self._safe_return_main()
+                self._schedule_retry_or_tomorrow(no_ticket=False)
+                raise TaskEnd('RyouToppa')
 
         # 100% 攻破, 第二天再执行
         if ryou_toppa_success_penetration:
             logger.info('RyouToppa is 100%')
+            self.result_message = '今日寮突破已 100% 攻破，预约明日继续'
+            self._safe_return_main()
             self.plan_tomorrow_ryoutoppa()
-            raise TaskEnd
+            raise TaskEnd('RyouToppa')
         if self.config.ryou_toppa.general_battle_config.lock_team_enable:
             logger.info("Lock team.")
             self.ui_click(self.I_TOPPA_UNLOCK_TEAM, self.I_TOPPA_LOCK_TEAM)
@@ -159,45 +172,164 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, RyouToppaAssets):
         # 开始突破
         # --------------------------------------------------------------------------------------------------------------
         area_index = 0
-        success = True
-        while 1:
+        exit_reason = 'completed'
+        missing_record_since = None
+        last_flush_snap = None
+        same_flush_count = 0
+        sweep_finished_count = 0
+        while True:
             if datetime.now() >= self.start_time + time_delta:
                 logger.warning("We have attacked the limit time.")
+                exit_reason = 'limit_time'
                 break
             self.screenshot()
+            if self.appear(self.I_SUCCESS_PENETRATION, threshold=0.8):
+                logger.info('RyouToppa reached 100% during battle loop')
+                exit_reason = 'penetrated'
+                break
             if not self.appear(self.I_TOPPA_RECORD, threshold=0.6):
+                now_mono = time.monotonic()
+                if missing_record_since is None:
+                    missing_record_since = now_mono
+                else:
+                    elapsed_missing = now_mono - missing_record_since
+                    if elapsed_missing >= 45.0:
+                        logger.warning('等待返回寮突破界面超时（45s），提前结束本轮')
+                        exit_reason = 'ui_lost'
+                        break
+                    if elapsed_missing >= 4.0:
+                        if not self.ui_reward_appear_click(screenshot=False):
+                            self.click(self.C_SAFE_AREA, interval=3)
+                time.sleep(0.5)
                 continue
+            missing_record_since = None
+
             # 设置长任务标志,用来寻找寮突可进攻的目标
             self.device.stuck_record_add('PREPARE_BEFORE_BATTLE')
             if not self.has_ticket():
                 logger.info("We have no chance to attack. Try again after 1 hour.")
-                success = False
+                exit_reason = 'no_ticket'
                 break
             if self.current_count >= ryou_config.raid_config.limit_count:
                 logger.warning("We have attacked the limit count.")
+                exit_reason = 'limit_count'
                 break
             if datetime.now() >= self.start_time + time_delta:
                 logger.warning("We have attacked the limit time.")
+                exit_reason = 'limit_time'
                 break
+
             # 进攻
-            res = self.attack_area(area_index)
-            # 如果战斗失败或区域不可用，则弹出当前区域索引，开始进攻下一个
-            if not res:
-                area_index += 1
-                if area_index >= len(area_map):
-                    logger.warning('All areas are not available, it will flush the area cache')
-                    area_index = 0
-                    self.flush_area_cache()
+            area_state = self._check_area_state(area_index)
+            if area_state == 'finished':
+                sweep_finished_count += 1
+                res = False
+            elif area_state == 'failed':
+                res = False
+            else:
+                res = self.attack_area(area_index, skip_check=True)
+
+            if res:
+                # 胜场后目标移出列表，重置底部滑屏计数并从当前或首个可用位继续
+                same_flush_count = 0
+                last_flush_snap = None
+                sweep_finished_count = 0
                 continue
 
+            # 战斗失败或区域不可用，尝试下一个位置
+            area_index += 1
+            if area_index >= len(area_map):
+                if sweep_finished_count >= len(area_map):
+                    logger.info('当前屏全部结界均已攻破，本轮寮突破结束')
+                    exit_reason = 'all_finished'
+                    break
+                cur_snap = self._area_grid_snapshot()
+                if self._snapshots_similar(cur_snap, last_flush_snap):
+                    same_flush_count += 1
+                    if same_flush_count >= 2:
+                        logger.info('寮突破列表已滑到底部且无可进攻目标，结束本轮')
+                        exit_reason = 'exhausted'
+                        break
+                else:
+                    same_flush_count = 0
+                last_flush_snap = cur_snap
+                logger.warning('All areas are not available, it will flush the area cache')
+                area_index = 0
+                sweep_finished_count = 0
+                self.flush_area_cache()
+                continue
 
         # 回 page_main
-        self.goto_page(page_main)
-        if success:
-            self.set_next_run(task='RyouToppa', finish=True, server=True, success=True)
+        self._safe_return_main()
+        if exit_reason in ('penetrated', 'all_finished'):
+            self.result_message = f'寮突破已攻破（本轮出刀 {self.current_count} 次），预约明日继续'
+            self.plan_tomorrow_ryoutoppa()
+        elif exit_reason == 'no_ticket':
+            self.result_message = f'寮突破完成 {self.current_count} 次，当前无进攻机会，1 小时后复查'
+            self._schedule_retry_or_tomorrow(no_ticket=True)
+        elif exit_reason == 'exhausted':
+            self.result_message = f'寮突破完成 {self.current_count} 次，当前列表无可攻破结界'
+            self._schedule_retry_or_tomorrow(no_ticket=False)
+        elif exit_reason == 'limit_count':
+            self.result_message = f'寮突破已达单轮上限（{self.current_count} 次）'
+            self.plan_tomorrow_ryoutoppa()
+        elif exit_reason == 'limit_time':
+            self.result_message = f'寮突破已达时长上限（本轮出刀 {self.current_count} 次）'
+            self._schedule_retry_or_tomorrow(no_ticket=False)
         else:
-            self.set_next_run(task='RyouToppa', finish=True, server=True, success=False)
-        raise TaskEnd
+            self.result_message = f'寮突破异常中断（本轮出刀 {self.current_count} 次），1 小时后重试'
+            self._schedule_retry_or_tomorrow(no_ticket=False)
+        logger.info(self.result_message)
+        raise TaskEnd('RyouToppa')
+
+    def _safe_return_main(self):
+        try:
+            self.goto_page(page_main)
+        except CRITICAL_TASK_EXCEPTIONS:
+            raise
+        except Exception as exc:
+            logger.warning(f'寮突破返回庭院失败（忽略继续收尾）: {exc}')
+
+    def _schedule_retry_or_tomorrow(self, *, no_ticket: bool = False):
+        """白天没票或暂未开寮时 1 小时后重试（跨 21:00 直接预约 21:01）；晚间无可打则约明日。"""
+        now = datetime.now()
+        if no_ticket:
+            target = now + timedelta(hours=1)
+            if now.hour < 21 and target.hour >= 21:
+                target = now.replace(hour=21, minute=1, second=0, microsecond=0)
+            self.set_next_run(task='RyouToppa', target=target, server=False)
+            return
+        if 5 <= now.hour < 21:
+            target = now + timedelta(hours=1)
+            self.set_next_run(task='RyouToppa', target=target, server=False)
+            return
+        self.plan_tomorrow_ryoutoppa()
+
+    def _area_grid_snapshot(self):
+        img = getattr(getattr(self, 'device', None), 'image', None)
+        if img is None:
+            return None
+        try:
+            import cv2
+            return cv2.cvtColor(img[130:640, 420:1100], cv2.COLOR_RGB2GRAY)
+        except CRITICAL_TASK_EXCEPTIONS:
+            raise
+        except Exception:
+            return None
+
+    @staticmethod
+    def _snapshots_similar(snap, prev_snap) -> bool:
+        if snap is None or prev_snap is None:
+            return False
+        if snap is prev_snap:
+            return True
+        try:
+            import cv2
+            return float(cv2.absdiff(snap, prev_snap).mean()) < 2.0
+        except CRITICAL_TASK_EXCEPTIONS:
+            raise
+        except Exception:
+            return snap == prev_snap
 
     def plan_tomorrow_ryoutoppa(self):
         # 安排下次寮突破，便于复用
@@ -231,15 +363,18 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, RyouToppaAssets):
         logger.info(f'Click {self.C_SELECT_FIRST_RYOU.name}')
 
         # 点击开始突入
+        started = False
         d3 = time.monotonic() + 30.0
         while time.monotonic() < d3:
             self.screenshot()
             if self.appear_then_click(self.I_START_TOPPA_BUTTON, interval=1):
                 continue
             # 出现寮奖励， 说明寮突已开
-            if self.appear(self.I_RYOU_REWARD, threshold=0.8):
+            if self.appear(self.I_RYOU_REWARD, threshold=0.8) or self.appear(self.I_RYOU_REWARD_90, threshold=0.8):
+                started = True
                 break
-        logger.info(f'Click {self.I_START_TOPPA_BUTTON.name}')
+        logger.info(f'Click {self.I_START_TOPPA_BUTTON.name} (started={started})')
+        return started
 
     def has_ticket(self) -> bool:
         """
@@ -257,25 +392,25 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, RyouToppaAssets):
             return False
         return True
 
-    def check_area(self, index: int) -> bool:
-        """
-        检查该区域是否攻略失败
-        :return:
-        """
+    def _check_area_state(self, index: int) -> str:
+        """检查目标区域状态：'available' / 'failed' / 'finished'。"""
         f1, f2 = area_map[index].get("fail_sign")
         f3, f4 = area_map[index].get("finished_sign")
         self.screenshot()
-        # 如果该区域已经被攻破则退出
-        # Ps: 这时候能打过的都打过了，没有能攻打的结界了, 代表任务已经完成，set_next_run time=1d
         if self.appear(f3, threshold=0.8) or self.appear(f4, threshold=0.8):
-            logger.info('RyouToppa has tried to attack')
-            self.plan_tomorrow_ryoutoppa()
-            raise TaskEnd
-        # 如果该区域攻略失败返回 False
+            logger.info('Area [%s] is already finished, skip.' % str(index + 1))
+            return 'finished'
         if self.appear(f1, threshold=0.8) or self.appear(f2, threshold=0.8):
             logger.info('Area [%s] is futile attack, skip.' % str(index + 1))
-            return False
-        return True
+            return 'failed'
+        return 'available'
+
+    def check_area(self, index: int) -> bool:
+        """
+        检查该区域是否可进攻（兼容旧调用方）
+        :return:
+        """
+        return self._check_area_state(index) == 'available'
 
     def flush_area_cache(self):
         time.sleep(2)
@@ -293,29 +428,28 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, RyouToppaAssets):
             self.device.swipe_adb(p1, p2, duration=duration)
             time.sleep(2)
 
-    def attack_area(self, index: int):
+    def attack_area(self, index: int, *, skip_check: bool = False):
         """
-        :return: 战斗成功(True) or 战斗失败(False) or 区域不可用（False） or 没有进攻机会（设定下次运行并退出）
+        :return: 战斗成功(True) or 战斗失败(False) or 区域不可用（False）
         """
         # 每次进攻前检查区域可用性
-        if not self.check_area(index):
+        if not skip_check and not self.check_area(index):
             return False
 
-        # 正式进攻会设定 2s - 10s 的随机延迟，避免攻击间隔及其相近被检测为脚本。
+        # 正式进攻会设定随机延迟，避免攻击间隔极其相近。
         if self.config.ryou_toppa.raid_config.random_delay:
             delay = random_delay()
             time.sleep(delay)
 
-
         rcl = area_map[index].get("rule_click")
-        # # 点击攻击区域，等待攻击按钮出现。
-        # self.ui_click(rcl, stop=RealmRaidAssets.I_FIRE, interval=2)
-        # 塔塔开！
         click_failure_count = 0
-        while True:
+        attack_deadline = time.monotonic() + 45.0
+        while time.monotonic() < attack_deadline:
             self.screenshot()
             if click_failure_count >= 5:
-                logger.warning("Click failure, check your click position")
+                logger.warning("Click failure, dismiss popup and skip area [%s]" % str(index + 1))
+                self.click(self.C_SAFE_AREA)
+                time.sleep(0.5)
                 return False
             if not self.appear(self.I_TOPPA_RECORD, threshold=0.85):
                 time.sleep(1)
@@ -333,6 +467,11 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, RyouToppaAssets):
                 time.sleep(random.uniform(0, 0.3))
                 click_failure_count += 1
                 continue
+
+        logger.warning("Attack area [%s] timed out (45s), dismiss popup and skip" % str(index + 1))
+        self.click(self.C_SAFE_AREA)
+        time.sleep(0.5)
+        return False
 
     @battle_wait_strategy()
     def battle_wait(self, *args, **kwargs):
