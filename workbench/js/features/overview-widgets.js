@@ -164,7 +164,7 @@ export function renderDailyYieldCard() {
         `<div class="ys-kekkai-strip">` +
         `<div class="ys-kk-item"><span class="ys-kk-k">蹭卡</span><span class="ys-kk-v ${esc(r.utilizeTone)}" title="${esc(r.utilizeLabel)}">${esc(r.utilizeLabel)}</span></div>` +
         `<span class="ys-kk-sep" aria-hidden="true"></span>` +
-        `<div class="ys-kk-item"><span class="ys-kk-k">挂卡</span><span class="ys-kk-v ${esc(r.stockTone)}" title="${esc(r.stockLabel)}">${esc(r.stockLabel)}</span></div>` +
+        `<div class="ys-kk-item"><span class="ys-kk-k">挂卡</span><span class="ys-kk-v ${esc(r.stockTone)}" title="${esc(r.stockDetail || r.stockLabel)}">${esc(r.stockLabel)}</span></div>` +
         `</div>` +
         resHtml +
         dkHtml +

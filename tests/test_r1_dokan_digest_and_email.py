@@ -417,6 +417,83 @@ class TestDokanDigestAndReport(unittest.TestCase):
             self.assertEqual(totals["total_medals_today"], 170)
             self.assertEqual(totals["total_gold_today"], 100000)
 
+    def test_daily_yield_digest_neutralizes_unscanned_fast_path_and_computes_live_remaining(self):
+        with tempfile.TemporaryDirectory() as td:
+            cfg_dir = Path(td)
+            rot_dir = cfg_dir / "rotation"
+            rot_dir.mkdir(parents=True, exist_ok=True)
+            db_path = rot_dir / "accounts.sqlite"
+            _create_sqlite_db(db_path)
+
+            # Role D has KekkaiActivation disabled in config
+            (cfg_dir / f"{PID_D}.json").write_text(
+                json.dumps({"kekkai_activation": {"scheduler": {"enable": False}}}),
+                encoding="utf-8",
+            )
+            (cfg_dir / f"{PID_A}.json").write_text(
+                json.dumps({"kekkai_activation": {"scheduler": {"enable": True}}}),
+                encoding="utf-8",
+            )
+
+            db_ctx = _db_ctx_factory(db_path)
+            with db_ctx() as db:
+                # Legacy corrupted fast-path record (already active, cards=[], fake 0/0 low_stock=True)
+                db.execute(
+                    "INSERT INTO meta VALUES(?, ?)",
+                    (
+                        f"kekkai_inventory:{PID_A}",
+                        json.dumps({
+                            "kind": "activation",
+                            "pid": PID_A,
+                            "date": "2027-01-02",
+                            "at": "2027-01-02 21:00:00",
+                            "card_type": "太鼓",
+                            "active_card": {
+                                "card_type": "未知",
+                                "star": 0,
+                                "hourly_rate": 0,
+                                "status": "active",
+                                "newly_activated": False,
+                                "remaining_seconds": 9420,
+                            },
+                            "high_star_taiko": 0,
+                            "high_star_fish": 0,
+                            "high_star_total": 0,
+                            "low_stock": True,
+                            "alert_message": "高星结界卡库存不足（5★+ 太鼓 0 张，斗鱼 0 张，低于预警阈值 2 张）",
+                            "cards": [],
+                        }, ensure_ascii=False),
+                    ),
+                )
+
+            stubs = {
+                "module": _stub_mod("module", __path__=[str(REPO_ROOT / "module")]),
+                "module.role_clock": load_module_from_path("module.role_clock", REPO_ROOT / "module" / "role_clock.py"),
+                "module.role_store": _stub_mod("module.role_store", D=rot_dir, database=db_ctx),
+                "module.role_profiles": _stub_mod("module.role_profiles", available=_roles_fixture),
+            }
+            with isolated_modules(stubs):
+                rd = load_module_from_path("module.role_digest", REPO_ROOT / "module" / "role_digest.py")
+                digest = rd.build_daily_yield_digest(
+                    date="2027-01-02",
+                    rotation_dir=rot_dir,
+                    roles=_roles_fixture(),
+                    now_dt=datetime(2027, 1, 2, 21, 30, 0),
+                )
+
+            by_pid = {r["pid"]: r for r in digest["roles"]}
+            act_a = by_pid[PID_A]["activation"]
+            self.assertFalse(act_a["low_stock"])
+            self.assertFalse(act_a["has_alert"])
+            self.assertIsNone(act_a["high_star_taiko"])
+            self.assertIsNone(act_a["high_star_fish"])
+            self.assertEqual(act_a["remaining_seconds"], 9420 - 1800)
+            self.assertIn("剩余 2:07:00", act_a["status"])
+            self.assertTrue(act_a["enabled"])
+            self.assertFalse(by_pid[PID_D]["activation"]["enabled"])
+            self.assertEqual(digest["totals"]["card_alert_count"], 0)
+            self.assertEqual(digest["alerts"], [])
+
 
 class TestDailyDigestEmailAndScheduler(unittest.TestCase):
     def test_daily_digest_settings_message_atomic_dedup_and_cooldown(self):

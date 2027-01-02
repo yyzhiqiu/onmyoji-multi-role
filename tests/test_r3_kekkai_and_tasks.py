@@ -193,6 +193,103 @@ class TestR3KekkaiInventoryAndProtection(unittest.TestCase):
                 self.assertEqual(meta_obj["high_star_taiko"], 1)
                 self.assertEqual(meta_obj["active_card"]["star"], 6)
 
+    def test_fast_path_and_partial_scan_never_raise_false_low_stock(self):
+        with isolated_modules():
+            inv = load_module_from_path(
+                "tasks.KekkaiActivation.inventory",
+                repo_path("tasks", "KekkaiActivation", "inventory.py"),
+            )
+
+            # 1) Fast-path already-active card (never opened card list): never 0/0 low_stock
+            snap_fast = inv.build_inventory_snapshot(
+                pid="r000000000000000000000001",
+                date_str="2027-01-02",
+                at_str="2027-01-02 21:54:28",
+                card_type="太鼓",
+                cards=[],
+                active_card={"card_type": "", "star": 0, "status": "active", "newly_activated": False, "remaining_seconds": 9420},
+                inventory_scanned=False,
+                scan_complete=False,
+                previous_snapshot={
+                    "kind": "activation",
+                    "inventory_scanned": False,
+                    "high_star_taiko": 0,
+                    "high_star_fish": 0,
+                    "low_stock": True,
+                    "cards": [],
+                },
+            )
+            self.assertFalse(snap_fast["low_stock"])
+            self.assertFalse(snap_fast["inventory_scanned"])
+            self.assertIsNone(snap_fast["high_star_taiko"])
+            self.assertIsNone(snap_fast["high_star_fish"])
+            self.assertEqual(snap_fast["alert_message"], "")
+
+            # 2) Fast-path preserves previous valid card identity & real scanned stock
+            prev_valid = inv.build_inventory_snapshot(
+                pid="r000000000000000000000002",
+                date_str="2027-01-02",
+                at_str="2027-01-02 19:15:03",
+                card_type="太鼓",
+                cards=[inv.CardEntry("太鼓", 6, 9, count=4), inv.CardEntry("太鼓", 5, 8, count=2)],
+                active_card={"card_type": "太鼓", "star": 5, "hourly_rate": 8, "status": "active", "newly_activated": True, "remaining_seconds": 75595},
+                inventory_scanned=True,
+                scan_complete=False,
+                scanned_types=["太鼓"],
+            )
+            self.assertEqual(prev_valid["high_star_taiko"], 6)
+            self.assertIsNone(prev_valid["high_star_fish"])
+            self.assertFalse(prev_valid["low_stock"])
+
+            snap_followup = inv.build_inventory_snapshot(
+                pid="r000000000000000000000002",
+                date_str="2027-01-02",
+                at_str="2027-01-02 22:15:03",
+                card_type="太鼓",
+                cards=[],
+                active_card={"card_type": "", "star": 0, "hourly_rate": 0, "status": "active", "newly_activated": False, "remaining_seconds": 64795},
+                inventory_scanned=False,
+                scan_complete=False,
+                previous_snapshot=prev_valid,
+            )
+            self.assertFalse(snap_followup["low_stock"])
+            self.assertEqual(snap_followup["active_card"]["card_type"], "太鼓")
+            self.assertEqual(snap_followup["active_card"]["star"], 5)
+            self.assertEqual(snap_followup["high_star_taiko"], 6)
+            self.assertIsNone(snap_followup["high_star_fish"])
+
+            # 3) Partial scan that stopped early on page 1 must NOT falsely alert low_stock
+            snap_partial = inv.build_inventory_snapshot(
+                pid="r000000000000000000000003",
+                date_str="2027-01-02",
+                at_str="2027-01-02 22:20:00",
+                card_type="太鼓",
+                cards=[inv.CardEntry("太鼓", 6, 9, count=1)],
+                inventory_scanned=True,
+                scan_complete=False,
+                scanned_types=["太鼓"],
+            )
+            self.assertFalse(snap_partial["low_stock"])
+            self.assertEqual(snap_partial["high_star_taiko"], 1)
+            self.assertIsNone(snap_partial["high_star_fish"])
+
+            # 4) Complete single-tab scan with < min_reserve DOES alert accurately without fake 斗鱼 0 张
+            snap_complete_low = inv.build_inventory_snapshot(
+                pid="r000000000000000000000004",
+                date_str="2027-01-02",
+                at_str="2027-01-02 22:25:00",
+                card_type="太鼓",
+                cards=[inv.CardEntry("太鼓", 5, 7, count=1)],
+                inventory_scanned=True,
+                scan_complete=True,
+                scanned_types=["太鼓"],
+            )
+            self.assertTrue(snap_complete_low["low_stock"])
+            self.assertEqual(snap_complete_low["high_star_taiko"], 1)
+            self.assertIsNone(snap_complete_low["high_star_fish"])
+            self.assertIn("高星太鼓库存不足", snap_complete_low["alert_message"])
+            self.assertNotIn("斗鱼", snap_complete_low["alert_message"])
+
 
 class TestR3KekkaiUtilizeCrossRole(unittest.TestCase):
     def test_cross_role_reservation_and_claim_exclusion(self):

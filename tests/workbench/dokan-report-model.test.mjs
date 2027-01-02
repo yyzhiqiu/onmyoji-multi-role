@@ -328,3 +328,94 @@ test("buildDailyYieldView avoids null->0 bug on activation stock and formats per
   assert.equal(view.roles[1].stockTone, "muted");
   assert.equal(view.roles[1].resources.hasResources, false);
 });
+
+test("buildDailyYieldView prioritizes live active card status, avoids fake 鱼0, and labels disabled activation", () => {
+  const view = buildDailyYieldView({
+    date: "2027-01-02",
+    roles: [
+      {
+        pid: PID_A,
+        role_name: "role_A",
+        zone: "一区",
+        utilize: {},
+        activation: {
+          enabled: true,
+          card_type: "taiko",
+          card_type_cn: "太鼓",
+          star: 5,
+          remaining_seconds: 64800,
+          status: "已有结界卡生效，剩余 18:00:00",
+          high_star_taiko: 11,
+          high_star_fish: null,
+          high_star_total: 11,
+          low_stock: false,
+          depleted: false,
+        },
+        dokan_today: { rounds: [] },
+      },
+      {
+        pid: PID_B,
+        role_name: "role_B",
+        zone: "一区",
+        utilize: {},
+        activation: {
+          enabled: true,
+          star: 0,
+          remaining_seconds: 9420,
+          status: "已有结界卡生效，剩余 2:37:00",
+          high_star_taiko: null,
+          high_star_fish: null,
+          low_stock: false,
+          depleted: false,
+        },
+        dokan_today: { rounds: [] },
+      },
+      {
+        pid: PID_C,
+        role_name: "role_C",
+        zone: "二区",
+        utilize: {},
+        activation: {
+          enabled: false,
+          high_star_taiko: null,
+          high_star_fish: null,
+          low_stock: false,
+          depleted: false,
+          status: "",
+        },
+        dokan_today: { rounds: [] },
+      },
+      {
+        pid: PID_D,
+        role_name: "role_D",
+        zone: "二区",
+        utilize: {},
+        activation: {
+          enabled: true,
+          high_star_taiko: 1,
+          high_star_fish: null,
+          high_star_total: 1,
+          low_stock: true,
+          depleted: false,
+        },
+        dokan_today: { rounds: [] },
+      },
+    ],
+    alerts: [{ pid: PID_D, role_name: "role_D", kind: "low_stock", message: "高星太鼓库存不足" }],
+    totals: { role_count: 4, taiko_roles: 0, fish_roles: 0, card_alert_count: 1, dokan_rounds_today: 0 },
+  });
+
+  assert.equal(view.roles[0].stockLabel, "5★太鼓 · 余 18h");
+  assert.equal(view.roles[0].stockTone, "ok");
+  assert.match(view.roles[0].stockDetail, /已见高星太鼓 11 张/);
+  assert.doesNotMatch(view.roles[0].stockDetail, /斗鱼/);
+
+  assert.equal(view.roles[1].stockLabel, "生效中 · 余 2h37m");
+  assert.equal(view.roles[1].stockTone, "ok");
+
+  assert.equal(view.roles[2].stockLabel, "未开启");
+  assert.equal(view.roles[2].stockTone, "muted");
+
+  assert.equal(view.roles[3].stockLabel, "高星鼓 1 张 (偏低)");
+  assert.equal(view.roles[3].stockTone, "warn");
+});

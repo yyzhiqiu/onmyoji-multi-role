@@ -168,20 +168,46 @@ def evaluate_inventory_alert(
     *,
     min_reserve: int = 2,
     min_protect_star: int = 5,
+    scanned_types: Iterable[str] | None = None,
+    scan_complete: bool = True,
 ) -> dict[str, Any]:
-    """Compute high-star Taiko/Fish counts and low-stock warning metadata."""
+    """Compute high-star Taiko/Fish counts and low-stock warning metadata.
+
+    When ``scanned_types`` is provided (e.g. ``["太鼓"]``), uninspected card tabs
+    are reported as ``None`` instead of a misleading ``0``. When ``scan_complete``
+    is False (e.g. card selection stopped early on page 1), ``low_stock`` is never
+    raised from a partial lower-bound count.
+    """
     normalized = normalize_card_entries(cards, min_protect_star=min_protect_star)
     star_floor = max(1, int(min_protect_star))
-    high_taiko = sum(c.count for c in normalized if c.card_type == "太鼓" and c.star >= star_floor)
-    high_fish = sum(c.count for c in normalized if c.card_type == "斗鱼" and c.star >= star_floor)
-    total = high_taiko + high_fish
+    scanned_set = {
+        normalize_card_type(t)
+        for t in (scanned_types or ())
+        if normalize_card_type(t) in ("太鼓", "斗鱼")
+    }
+    raw_taiko = sum(c.count for c in normalized if c.card_type == "太鼓" and c.star >= star_floor)
+    raw_fish = sum(c.count for c in normalized if c.card_type == "斗鱼" and c.star >= star_floor)
+    if scanned_set:
+        high_taiko: int | None = raw_taiko if "太鼓" in scanned_set else None
+        high_fish: int | None = raw_fish if "斗鱼" in scanned_set else None
+    else:
+        high_taiko = raw_taiko
+        high_fish = raw_fish
+    total = (high_taiko or 0) + (high_fish or 0)
     reserve = max(0, int(min_reserve))
-    low_stock = total < reserve
-    message = (
-        f"高星结界卡库存不足（{star_floor}★+ 太鼓 {high_taiko} 张，斗鱼 {high_fish} 张，低于预警阈值 {reserve} 张）"
-        if low_stock
-        else ""
-    )
+    low_stock = bool(scan_complete) and reserve > 0 and total < reserve
+    if low_stock:
+        if high_taiko is not None and high_fish is not None:
+            message = (
+                f"高星结界卡库存不足（{star_floor}★+ 太鼓 {high_taiko} 张，"
+                f"斗鱼 {high_fish} 张，低于预警阈值 {reserve} 张）"
+            )
+        elif high_taiko is not None:
+            message = f"高星太鼓库存不足（{star_floor}★+ 太鼓 {high_taiko} 张，低于预警阈值 {reserve} 张）"
+        else:
+            message = f"高星斗鱼库存不足（{star_floor}★+ 斗鱼 {high_fish or 0} 张，低于预警阈值 {reserve} 张）"
+    else:
+        message = ""
     return {
         "low_stock": low_stock,
         "high_star_taiko": high_taiko,
@@ -318,6 +344,18 @@ def recommend_card_synthesis(
     return recommendations
 
 
+def _is_usable_previous_inventory(prev: Mapping[str, Any] | None) -> bool:
+    """Return True if a prior snapshot carries real scanned stock rather than legacy fast-path fake zeros."""
+    if not isinstance(prev, Mapping):
+        return False
+    if prev.get("inventory_scanned") is False:
+        return False
+    cards = prev.get("cards")
+    if isinstance(cards, list) and len(cards) > 0:
+        return True
+    return False
+
+
 def build_inventory_snapshot(
     *,
     pid: str,
@@ -331,6 +369,10 @@ def build_inventory_snapshot(
     protect_moon_high_star: bool = False,
     target_preference: str = "taiko",
     depleted: bool = False,
+    inventory_scanned: bool = True,
+    scan_complete: bool = True,
+    scanned_types: Iterable[str] | None = None,
+    previous_snapshot: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build structured inventory/activation payload matching M1 digest contract."""
     entries = normalize_card_entries(
@@ -338,10 +380,58 @@ def build_inventory_snapshot(
         min_protect_star=min_protect_star,
         protect_moon_high_star=protect_moon_high_star,
     )
+    merged_active = dict(active_card) if active_card else None
+    if (
+        merged_active
+        and not depleted
+        and isinstance(previous_snapshot, Mapping)
+        and isinstance(previous_snapshot.get("active_card"), Mapping)
+    ):
+        prev_act = previous_snapshot["active_card"]
+        if str(prev_act.get("status") or "").lower() != "depleted":
+            cur_type = str(merged_active.get("card_type") or "").strip()
+            if cur_type in ("", "未知") and str(prev_act.get("card_type") or "").strip() not in ("", "未知"):
+                merged_active["card_type"] = prev_act["card_type"]
+            if not int(merged_active.get("star") or 0) and int(prev_act.get("star") or 0) > 0:
+                merged_active["star"] = int(prev_act["star"])
+            if not int(merged_active.get("hourly_rate") or 0) and int(prev_act.get("hourly_rate") or 0) > 0:
+                merged_active["hourly_rate"] = int(prev_act["hourly_rate"])
+
+    norm_scanned_types = sorted({
+        normalize_card_type(t)
+        for t in (scanned_types or ())
+        if normalize_card_type(t) in ("太鼓", "斗鱼")
+    })
+
+    if not inventory_scanned and not depleted:
+        prev_ok = _is_usable_previous_inventory(previous_snapshot)
+        prev = previous_snapshot if prev_ok and isinstance(previous_snapshot, Mapping) else {}
+        return {
+            "kind": "activation" if merged_active else "inventory",
+            "pid": str(pid),
+            "date": str(date_str),
+            "at": str(at_str),
+            "card_type": normalize_card_type(card_type),
+            "active_card": merged_active,
+            "inventory_scanned": False,
+            "scan_complete": False,
+            "scanned_types": list(prev.get("scanned_types") or []),
+            "high_star_taiko": prev.get("high_star_taiko") if prev_ok else None,
+            "high_star_fish": prev.get("high_star_fish") if prev_ok else None,
+            "high_star_total": prev.get("high_star_total") if prev_ok else None,
+            "low_stock": bool(prev.get("low_stock")) if prev_ok else False,
+            "alert_message": str(prev.get("alert_message") or "") if prev_ok else "",
+            "cards": list(prev.get("cards") or []) if prev_ok else [],
+            "synthesis_recommendations": list(prev.get("synthesis_recommendations") or []) if prev_ok else [],
+        }
+
+    effective_complete = bool(scan_complete or depleted)
     alert = evaluate_inventory_alert(
         entries,
         min_reserve=min_reserve,
         min_protect_star=min_protect_star,
+        scanned_types=norm_scanned_types or None,
+        scan_complete=effective_complete,
     )
     if depleted and not alert["low_stock"]:
         alert["low_stock"] = True
@@ -353,12 +443,15 @@ def build_inventory_snapshot(
         protect_moon_high_star=protect_moon_high_star,
     )
     return {
-        "kind": "activation" if active_card else "inventory",
+        "kind": "activation" if merged_active else "inventory",
         "pid": str(pid),
         "date": str(date_str),
         "at": str(at_str),
         "card_type": normalize_card_type(card_type),
-        "active_card": dict(active_card) if active_card else None,
+        "active_card": merged_active,
+        "inventory_scanned": bool(inventory_scanned),
+        "scan_complete": effective_complete,
+        "scanned_types": norm_scanned_types,
         "high_star_taiko": alert["high_star_taiko"],
         "high_star_fish": alert["high_star_fish"],
         "high_star_total": alert["high_star_total"],

@@ -280,6 +280,9 @@ class ScriptTask(KU, KekkaiActivationAssets):
         time.sleep(0.5)
         self._observed_screen_cards = {}
         self._last_selected_card = None
+        self._inventory_scanned = False
+        self._inventory_scan_complete = False
+        self._scanned_card_types = set()
         selection_verified = False
         outer_deadline = time.monotonic() + 180
         for _ in range(60):
@@ -400,10 +403,11 @@ class ScriptTask(KU, KekkaiActivationAssets):
         logger.info(self.result_message)
         selected_meta = getattr(self, '_last_selected_card', None) or {}
         active_card = {
-            'card_type': selected_meta.get('card_type', '未知'),
+            'card_type': selected_meta.get('card_type', ''),
             'star': int(selected_meta.get('star', 0) or 0),
             'hourly_rate': int(selected_meta.get('hourly_rate', 0) or 0),
             'status': 'active',
+            'status_text': self.result_message,
             'newly_activated': bool(newly_activated),
             'remaining_seconds': remaining_seconds,
         }
@@ -718,9 +722,13 @@ class ScriptTask(KU, KekkaiActivationAssets):
             self.O_CHECK_CARD_NUMBER.roi[1],
             star_icons,
         )
+        type_label = '太鼓' if (single_type == CardType.TAIKO or str(getattr(single_type, 'value', single_type)) == '太鼓') else '斗鱼'
+        self._inventory_scanned = True
+        scanned_types = getattr(self, '_scanned_card_types', None)
+        if isinstance(scanned_types, set):
+            scanned_types.add(type_label)
         observed = getattr(self, '_observed_screen_cards', None)
         if isinstance(observed, dict):
-            type_label = '太鼓' if (single_type == CardType.TAIKO or str(getattr(single_type, 'value', single_type)) == '太鼓') else '斗鱼'
             roi_y = self.O_CHECK_CARD_NUMBER.roi[1]
             for star, rate, res in paired:
                 bounds = box_bounds(getattr(res, 'box', None))
@@ -752,6 +760,8 @@ class ScriptTask(KU, KekkaiActivationAssets):
         """在当前筛选列表下按星级和收益顺序查找目标卡，返回 (selection_or_None, did_swipe)。"""
         check_card = '勾玉' if single_type == CardType.TAIKO else '体力'
         is_lowest = (order == CardOrder.LOWEST or str(getattr(order, 'value', order)) == 'lowest')
+        act_cfg = getattr(getattr(getattr(self, 'config', None), 'kekkai_activation', None), 'activation_config', None)
+        protect_floor = max(1, int(getattr(act_cfg, 'protect_star_threshold', 5) or 5))
         MAX_SWIPES = 15
         seen_target = False
         did_swipe = False
@@ -765,6 +775,8 @@ class ScriptTask(KU, KekkaiActivationAssets):
             has_higher_star = any(s > target_star for s in all_stars)
             snap = self._list_snapshot()
             at_bottom = self._snapshots_similar(snap, prev_snap)
+            if at_bottom or any(s < protect_floor for s in all_stars):
+                self._inventory_scan_complete = True
 
             if eligible:
                 seen_target = True
@@ -845,6 +857,31 @@ class ScriptTask(KU, KekkaiActivationAssets):
 
         observed = getattr(self, '_observed_screen_cards', None)
         cards_list = list(observed.values()) if isinstance(observed, dict) else []
+        raw_scanned = getattr(self, '_inventory_scanned', None)
+        if raw_scanned is None:
+            inventory_scanned = bool(cards_list) or bool(depleted)
+        else:
+            inventory_scanned = bool(raw_scanned) or bool(cards_list)
+        raw_complete = getattr(self, '_inventory_scan_complete', None)
+        scan_complete = True if raw_complete is None else bool(raw_complete)
+        raw_types = getattr(self, '_scanned_card_types', None)
+        scanned_types = sorted(raw_types) if isinstance(raw_types, (set, list, tuple)) and raw_types else None
+
+        previous_snapshot = None
+        meta_key = f'kekkai_inventory:{pid}'
+        try:
+            from module import role_store
+            with role_store.database() as db:
+                row = db.execute('SELECT v FROM meta WHERE k=?', (meta_key,)).fetchone()
+                if row and row[0]:
+                    parsed_prev = json.loads(row[0])
+                    if isinstance(parsed_prev, dict):
+                        previous_snapshot = parsed_prev
+        except CRITICAL_TASK_EXCEPTIONS:
+            raise
+        except Exception:
+            previous_snapshot = None
+
         now_sh = now_naive_shanghai()
         snapshot = _build_inventory_snapshot(
             pid=pid,
@@ -858,6 +895,10 @@ class ScriptTask(KU, KekkaiActivationAssets):
             protect_moon_high_star=protect_moon,
             target_preference=pref,
             depleted=depleted,
+            inventory_scanned=inventory_scanned,
+            scan_complete=scan_complete,
+            scanned_types=scanned_types,
+            previous_snapshot=previous_snapshot,
         )
 
         if base_dir is None:

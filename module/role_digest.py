@@ -631,6 +631,86 @@ def _read_sqlite_digest_context(
     return meta_inv, meta_yield, depleted_notices, history_status
 
 
+def _read_kekkai_activation_enabled(
+    pids: list[str],
+    rotation_dir: Path | None = None,
+) -> dict[str, bool]:
+    """Read per-role KekkaiActivation scheduler.enable from config/{pid}.json when available."""
+    cfg_root = _rotation_root(rotation_dir).parent
+    out: dict[str, bool] = {}
+    for rpid in pids:
+        cfg_file = cfg_root / f"{rpid}.json"
+        if not cfg_file.is_file():
+            continue
+        try:
+            data = json.loads(cfg_file.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        if not isinstance(data, dict):
+            continue
+        sch = (data.get("kekkai_activation") or {}).get("scheduler")
+        if isinstance(sch, dict) and "enable" in sch:
+            out[rpid] = bool(sch.get("enable"))
+    return out
+
+
+def _is_unscanned_inventory_record(i_src: dict[str, Any], active_card: dict[str, Any], depleted: bool) -> bool:
+    """Detect unscanned fast-path records (including legacy pre-fix fake-zero records)."""
+    if depleted or not i_src:
+        return False
+    if i_src.get("inventory_scanned") is False:
+        return True
+    if i_src.get("inventory_scanned") is True:
+        return False
+    # Legacy pre-fix fast-path record: already-active check wrote cards=[] -> fake 0/0 low_stock
+    if (
+        str(i_src.get("kind") or "").lower() == "activation"
+        and active_card.get("newly_activated") is False
+        and isinstance(i_src.get("cards"), list)
+        and len(i_src["cards"]) == 0
+    ):
+        return True
+    return False
+
+
+def _format_live_activation_status(
+    i_src: dict[str, Any],
+    active_card: dict[str, Any],
+    history_text: str,
+    now_sh: datetime,
+) -> tuple[str, int | None]:
+    """Return human-readable activation status and live remaining seconds (when active)."""
+    raw_status = str(active_card.get("status") or "").strip()
+    status_text = str(active_card.get("status_text") or "").strip()
+    rem = _safe_int(active_card.get("remaining_seconds"))
+    if rem is not None and rem > 0 and raw_status.lower() in ("active", ""):
+        live_rem = rem
+        at_str = str(i_src.get("at") or "").strip()
+        if at_str:
+            try:
+                at_dt = datetime.strptime(at_str[:19], "%Y-%m-%d %H:%M:%S")
+                now_naive = now_sh.replace(tzinfo=None)
+                elapsed = max(0, int((now_naive - at_dt).total_seconds()))
+                live_rem = max(0, rem - elapsed)
+            except Exception:
+                pass
+        if live_rem > 0:
+            hh, tail = divmod(live_rem, 3600)
+            mm = tail // 60
+            return f"已有结界卡生效，剩余 {hh}:{mm:02d}:00", live_rem
+        return history_text or "待续卡", 0
+
+    if status_text:
+        return status_text, rem
+    if raw_status and raw_status.lower() not in ("active", "depleted"):
+        return raw_status, rem
+    if history_text:
+        return history_text, rem
+    if raw_status.lower() == "active":
+        return "已有结界卡生效", rem
+    return "", rem
+
+
 def _parse_utilize_fallback(status_text: str) -> dict[str, Any]:
     if not status_text:
         return {}
@@ -686,6 +766,7 @@ def build_daily_yield_digest(
     meta_inv, meta_yield, depleted_notices, history_status = _read_sqlite_digest_context(
         pids, role_rows, target_date
     )
+    ka_enabled_by_pid = _read_kekkai_activation_enabled(pids, rotation_dir=rotation_dir)
     resources_by_pid: dict[str, dict[str, Any]] = {}
     try:
         from module.role_resources import latest_resources_by_pid
@@ -753,18 +834,30 @@ def build_daily_yield_digest(
         act_type, act_type_cn = _normalize_card_type(
             active_card.get("card_type") or i_src.get("card_type") or ""
         )
-        hs_taiko = _safe_int(i_src.get("high_star_taiko"))
-        hs_fish = _safe_int(i_src.get("high_star_fish"))
-        hs_total = _safe_int(i_src.get("high_star_total"))
-        if hs_total is None and hs_taiko is not None and hs_fish is not None:
-            hs_total = hs_taiko + hs_fish
 
         role_depleted = depleted_notices.get(rpid, [])
         depleted = bool(role_depleted) or (
             str(active_card.get("status") or "").lower() == "depleted"
         )
-        low_stock = bool(i_src.get("low_stock")) or (hs_total is not None and hs_total < 2)
-        alert_msg = str(i_src.get("alert_message") or "").strip()
+        unscanned = _is_unscanned_inventory_record(i_src, active_card, depleted)
+        if unscanned and not (isinstance(i_src.get("cards"), list) and len(i_src["cards"]) > 0):
+            hs_taiko = None
+            hs_fish = None
+            hs_total = None
+            low_stock = False
+            alert_msg = ""
+        else:
+            hs_taiko = _safe_int(i_src.get("high_star_taiko"))
+            hs_fish = _safe_int(i_src.get("high_star_fish"))
+            hs_total = _safe_int(i_src.get("high_star_total"))
+            if hs_total is None and hs_taiko is not None and hs_fish is not None:
+                hs_total = hs_taiko + hs_fish
+            if "low_stock" in i_src:
+                low_stock = bool(i_src.get("low_stock"))
+            else:
+                low_stock = hs_total is not None and hs_total < 2
+            alert_msg = str(i_src.get("alert_message") or "").strip()
+
         if not alert_msg and role_depleted:
             alert_msg = str(role_depleted[0].get("reason") or "结界卡已耗尽").strip()
         if not alert_msg and low_stock:
@@ -780,12 +873,21 @@ def build_daily_yield_digest(
                 "message": alert_msg,
             })
 
+        act_status_text, live_rem_sec = _format_live_activation_status(
+            i_src,
+            active_card,
+            history_status.get((rpid, "KekkaiActivation"), ""),
+            sh_now,
+        )
         activation_info = {
+            "enabled": ka_enabled_by_pid.get(rpid),
             "card_type": act_type,
             "card_type_cn": act_type_cn,
             "star": _safe_int(active_card.get("star")),
             "hourly_rate": _safe_int(active_card.get("hourly_rate")),
-            "status": str(active_card.get("status") or history_status.get((rpid, "KekkaiActivation"), "")),
+            "status": act_status_text,
+            "remaining_seconds": live_rem_sec,
+            "inventory_scanned": not unscanned and bool(i_src),
             "high_star_taiko": hs_taiko,
             "high_star_fish": hs_fish,
             "high_star_total": hs_total,

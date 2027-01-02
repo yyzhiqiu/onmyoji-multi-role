@@ -14,18 +14,35 @@ function parseOptionalNum(val) {
   return Number.isFinite(n) ? n : null;
 }
 
-function formatRemainingActivationStatus(statusText) {
+function formatRemainingActivationStatus(statusText, act = null) {
   const s = String(statusText || "").trim();
+  const aStar = act && Number.isFinite(Number(act.star)) && Number(act.star) > 0 ? Number(act.star) : null;
+  const aTypeCn = act ? String(act.card_type_cn || "").trim() : "";
+  const prefix = aStar && aTypeCn ? `${aStar}★${aTypeCn}` : "生效中";
+  const remSec = act ? parseOptionalNum(act.remaining_seconds) : null;
+
+  if (remSec !== null && remSec > 0) {
+    const totalMin = Math.floor(remSec / 60);
+    const hh = Math.floor(totalMin / 60);
+    const mm = totalMin % 60;
+    if (hh > 0 && mm > 0) return `${prefix} · 余 ${hh}h${mm}m`;
+    if (hh > 0) return `${prefix} · 余 ${hh}h`;
+    if (mm > 0) return `${prefix} · 余 ${mm}m`;
+    return `${prefix} · 余 <1m`;
+  }
+
   if (!s) return "";
   const m = s.match(/剩余\s*(\d{1,2}):(\d{2})/);
   if (m) {
     const hh = Number(m[1]);
     const mm = Number(m[2]);
-    if (hh > 0 && mm > 0) return `生效中 · 余 ${hh}h${mm}m`;
-    if (hh > 0) return `生效中 · 余 ${hh}h`;
-    if (mm > 0) return `生效中 · 余 ${mm}m`;
+    if (hh > 0 && mm > 0) return `${prefix} · 余 ${hh}h${mm}m`;
+    if (hh > 0) return `${prefix} · 余 ${hh}h`;
+    if (mm > 0) return `${prefix} · 余 ${mm}m`;
   }
-  if (/生效|激活|上卡成功/.test(s)) return "结界卡生效中";
+  if (s.toLowerCase() === "active") return aStar && aTypeCn ? `${aStar}★${aTypeCn}生效中` : "结界卡生效中";
+  if (/生效|激活|上卡成功/.test(s)) return aStar && aTypeCn ? `${aStar}★${aTypeCn}生效中` : "结界卡生效中";
+  if (s === "待续卡") return "待续卡";
   return s.length > 16 ? s.slice(0, 16) + "…" : s;
 }
 
@@ -204,28 +221,51 @@ export function buildDailyYieldView(digest, roles = []) {
     const hsTaiko = parseOptionalNum(act.high_star_taiko);
     const hsFish = parseOptionalNum(act.high_star_fish);
     const hsTotal = parseOptionalNum(act.high_star_total);
+    const conciseAct = formatRemainingActivationStatus(act.status, act);
     let stockLabel = "待盘点";
     let stockTone = "muted";
     if (depleted) {
       stockLabel = "结界卡耗尽";
       stockTone = "err";
-    } else if (hsTaiko !== null || hsFish !== null) {
-      stockLabel = `高星鼓${hsTaiko ?? 0} / 鱼${hsFish ?? 0}`;
-      if (lowStock) stockLabel += " (偏低)";
-      stockTone = lowStock ? "warn" : "ok";
-    } else if (hsTotal !== null) {
-      stockLabel = `高星余 ${hsTotal} 张${lowStock ? " (偏低)" : ""}`;
-      stockTone = lowStock ? "warn" : "ok";
     } else if (lowStock) {
-      stockLabel = "高星库存偏低";
-      stockTone = "warn";
-    } else {
-      const conciseAct = formatRemainingActivationStatus(act.status);
-      if (conciseAct) {
-        stockLabel = conciseAct;
-        stockTone = "ok";
+      if (hsTaiko !== null && hsFish !== null) {
+        stockLabel = `高星鼓${hsTaiko} / 鱼${hsFish} (偏低)`;
+      } else if (hsTaiko !== null) {
+        stockLabel = `高星鼓 ${hsTaiko} 张 (偏低)`;
+      } else if (hsFish !== null) {
+        stockLabel = `高星鱼 ${hsFish} 张 (偏低)`;
+      } else if (hsTotal !== null) {
+        stockLabel = `高星余 ${hsTotal} 张 (偏低)`;
+      } else {
+        stockLabel = "高星库存偏低";
       }
+      stockTone = "warn";
+    } else if (conciseAct) {
+      stockLabel = conciseAct;
+      stockTone = conciseAct === "待续卡" ? "muted" : "ok";
+    } else if (hsTaiko !== null && hsFish !== null) {
+      stockLabel = `高星鼓${hsTaiko} / 鱼${hsFish}`;
+      stockTone = "ok";
+    } else if (hsTaiko !== null) {
+      stockLabel = `高星鼓 ${hsTaiko} 张`;
+      stockTone = "ok";
+    } else if (hsFish !== null) {
+      stockLabel = `高星鱼 ${hsFish} 张`;
+      stockTone = "ok";
+    } else if (hsTotal !== null) {
+      stockLabel = `高星余 ${hsTotal} 张`;
+      stockTone = "ok";
+    } else if (act.enabled === false) {
+      stockLabel = "未开启";
+      stockTone = "muted";
     }
+
+    const stockHintParts = [];
+    if (hsTaiko !== null) stockHintParts.push(`已见高星太鼓 ${hsTaiko} 张`);
+    if (hsFish !== null) stockHintParts.push(`已见高星斗鱼 ${hsFish} 张`);
+    const stockDetail = stockHintParts.length
+      ? `${stockLabel}（${stockHintParts.join("，")}）`
+      : stockLabel;
 
     const resRaw = row.resources && typeof row.resources === "object" ? row.resources : null;
     const resDelta = resRaw && resRaw.delta_1d && typeof resRaw.delta_1d === "object" ? resRaw.delta_1d : {};
@@ -280,6 +320,7 @@ export function buildDailyYieldView(digest, roles = []) {
       star: uStar,
       hourlyRate: uRate,
       stockLabel,
+      stockDetail,
       stockTone,
       stockAlert: depleted || lowStock,
       alertMessage: String(act.alert_message || ""),
