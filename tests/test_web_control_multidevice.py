@@ -712,11 +712,13 @@ class TestWebControlMultiDevice(unittest.TestCase):
             )
             self.assertEqual(st_remote_again.status, 429)
 
-            # Routes /stop and /api/stop are registered and unauthenticated POST /stop returns 401 JSON
+            # Routes /stop, /api/stop, /wake, /api/wake are registered and unauthenticated POST returns 401 JSON
             app_obj = self.wc.create_app()
             post_paths = {p for m, p, _ in app_obj.router.routes if m == "POST"}
             self.assertIn("/stop", post_paths)
             self.assertIn("/api/stop", post_paths)
+            self.assertIn("/wake", post_paths)
+            self.assertIn("/api/wake", post_paths)
             unauth_stop = asyncio.run(
                 self.wc.security(
                     _make_request(
@@ -728,6 +730,28 @@ class TestWebControlMultiDevice(unittest.TestCase):
                 )
             )
             self.assertEqual(unauth_stop.status, 401)
+            unauth_wake = asyncio.run(
+                self.wc.security(
+                    _make_request(
+                        method="POST",
+                        path="/wake",
+                        headers={"Origin": "https://panel.example.com"},
+                    ),
+                    self.wc.wake_device,
+                )
+            )
+            self.assertEqual(unauth_wake.status, 401)
+
+            adb_calls.clear()
+            wk_remote = asyncio.run(
+                self.wc.wake_device(_make_request(method="POST", path="/api/wake", query={"device": "phone-1"}))
+            )
+            self.assertEqual(wk_remote.status, 200)
+            self.assertTrue(any(a[:2] == ("-s", "127.0.0.1:15556") and "dismiss-keyguard" in " ".join(a) for a in adb_calls))
+            wk_again = asyncio.run(
+                self.wc.wake_device(_make_request(method="POST", path="/api/wake", query={"device": "phone-1"}))
+            )
+            self.assertEqual(wk_again.status, 429)
 
         # scrcpy-server.jar command profiles for local vs remote (+ fallback without codec_options)
         local_cmd = self.wc.build_scrcpy_command("android:5555", "01020304", kind="local")
@@ -894,6 +918,7 @@ async function runScenario({ initialHref, deviceResponses }) {
     '#stage': makeEl('stage'),
     '#back': makeEl('back'),
     '#home': makeEl('home'),
+    '#wakeBtn': makeEl('wakeBtn', { hidden: true }),
     '#full': makeEl('full'),
     '#launch': makeEl('launch'),
     '#stopGame': makeEl('stopGame'),
@@ -1074,14 +1099,21 @@ async function runScenario({ initialHref, deviceResponses }) {
     'Expected POST api/stop?device=phone-mi10 after confirm'
   );
 
-  // Segmented display switcher toggles ?display=main on remote WS
+  // Segmented display switcher & wake button on remote
   assert.strictEqual(s1.elements['#displaySwitch'].hidden, false);
+  assert.strictEqual(s1.elements['#wakeBtn'].hidden, false);
+  s1.elements['#wakeBtn'].click();
+  await s1.flushMicrotasks();
+  assert.ok(
+    s1.fetchCalls.some((c) => c.url === 'api/wake?device=phone-mi10' && c.method === 'POST'),
+    'Expected POST api/wake?device=phone-mi10'
+  );
   s1.elements['#displayModeMain'].click();
   assert.strictEqual(s1.sockets[s1.sockets.length - 1].url, 'wss://panel.example.com/android/ws?device=phone-mi10&display=main');
   s1.elements['#displayModeGame'].click();
   assert.strictEqual(s1.sockets[s1.sockets.length - 1].url, 'wss://panel.example.com/android/ws?device=phone-mi10');
 
-  // Changing #deviceSelect to 'local' closes old WS and reconnects to /ws (no ?device) and hides #displaySwitch
+  // Changing #deviceSelect to 'local' closes old WS and reconnects to /ws (no ?device) and hides #displaySwitch + #wakeBtn
   const prevSocketCount = s1.sockets.length;
   sel.value = 'local';
   sel.dispatch('change', { target: sel });
@@ -1089,6 +1121,7 @@ async function runScenario({ initialHref, deviceResponses }) {
   assert.strictEqual(s1.sockets.length, prevSocketCount + 1);
   assert.strictEqual(s1.sockets[s1.sockets.length - 1].url, 'wss://panel.example.com/android/ws');
   assert.strictEqual(s1.elements['#displaySwitch'].hidden, true);
+  assert.strictEqual(s1.elements['#wakeBtn'].hidden, true);
 
   // Launch on local uses plain api/launch
   s1.elements['#launch'].click();

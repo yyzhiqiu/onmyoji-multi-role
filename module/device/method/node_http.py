@@ -274,6 +274,10 @@ class NodeHttp(Adb):
     def app_start_node_http(self, package_name: str | None = None) -> bool:
         """Launch target package onto the CloudPhoneNode virtual display when active."""
         pkg = (package_name or getattr(self, 'package', '') or 'com.netease.onmyoji').strip()
+        try:
+            self.adb_shell(['input keyevent 224; wm dismiss-keyguard'])
+        except Exception:
+            pass
         vd_id = self.node_http_virtual_display_id()
         if vd_id <= 0:
             return self.app_start_adb(package_name=pkg)

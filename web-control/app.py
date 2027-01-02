@@ -70,6 +70,7 @@ STREAM_PREEMPT_WAIT_TIMEOUT = 12.0
 STATUS_CACHE_TTL = 2.0
 LAUNCH_COOLDOWN_SECONDS = 3.0
 STOP_COOLDOWN_SECONDS = 2.0
+WAKE_COOLDOWN_SECONDS = 2.0
 ONMYOJI_PACKAGE = 'com.netease.onmyoji'
 MAX_INPUT_TEXT_BYTES = 4096
 
@@ -536,6 +537,8 @@ _launch_locks: dict[str, asyncio.Lock] = {}
 _last_launch_by_device: dict[str, float] = {}
 _stop_locks: dict[str, asyncio.Lock] = {}
 _last_stop_by_device: dict[str, float] = {}
+_wake_locks: dict[str, asyncio.Lock] = {}
+_last_wake_by_device: dict[str, float] = {}
 
 
 def get_stream_manager(device_id: str = 'local') -> StreamSessionManager:
@@ -893,7 +896,7 @@ async def security(request, handler):
     )
     if not is_public and not await valid_session_async(request):
         base_devices_path = (BASE.rstrip('/') + '/devices') if BASE.rstrip('/') else ''
-        api_json_paths = {'/ws', '/devices', '/status', '/launch', '/stop'}
+        api_json_paths = {'/ws', '/devices', '/status', '/launch', '/stop', '/wake'}
         if base_devices_path:
             api_json_paths.add(base_devices_path)
         if request.path in api_json_paths or request.path.startswith('/api/'):
@@ -1158,6 +1161,9 @@ async def launch(request):
             return web.json_response({'error': '正在启动游戏，请稍候'}, status=429)
         try:
             await connect_device(serial)
+            if device['kind'] == 'remote':
+                with contextlib.suppress(Exception):
+                    await adb('-s', serial, 'shell', 'input keyevent 224; wm dismiss-keyguard', timeout=8)
             target_display_id = 0
             if device['kind'] == 'remote' and _parse_display_mode(request) != 'main':
                 target_display_id = await detect_virtual_game_display_id(serial) or 0
@@ -1202,6 +1208,33 @@ async def stop_game(request):
         except Exception as exc:
             log.warning('stop_game_failed device=%s err=%s: %s', device_id, type(exc).__name__, str(exc)[:200])
             return web.json_response({'error': '关闭游戏失败，请稍后再试'}, status=503)
+
+
+async def wake_device(request):
+    try:
+        device = await resolve_device_serial(request)
+    except Exception as exc:
+        status_code = getattr(exc, 'status', None)
+        if status_code in (400, 404):
+            return web.json_response({'error': getattr(exc, 'text', '') or '目标设备不可用'}, status=status_code)
+        raise
+
+    device_id = device['id']
+    serial = device['serial']
+    lock = _wake_locks.setdefault(device_id, asyncio.Lock())
+    async with lock:
+        now = time.monotonic()
+        last_ts = _last_wake_by_device.get(device_id, 0.0)
+        if (now - last_ts) < WAKE_COOLDOWN_SECONDS:
+            return web.json_response({'error': '正在唤醒解锁，请稍候'}, status=429)
+        try:
+            await connect_device(serial)
+            await adb('-s', serial, 'shell', 'input keyevent 224; sleep 0.25; wm dismiss-keyguard', timeout=12)
+            _last_wake_by_device[device_id] = time.monotonic()
+            return web.json_response({'ok': True, 'device': device_id})
+        except Exception as exc:
+            log.warning('wake_device_failed device=%s err=%s: %s', device_id, type(exc).__name__, str(exc)[:200])
+            return web.json_response({'error': '唤醒解锁失败，请稍后再试'}, status=503)
 
 
 def key_packet(code: int, action: int) -> bytes:
@@ -1585,6 +1618,8 @@ def create_app() -> web.Application:
     application.router.add_post('/api/launch', launch)
     application.router.add_post('/stop', stop_game)
     application.router.add_post('/api/stop', stop_game)
+    application.router.add_post('/wake', wake_device)
+    application.router.add_post('/api/wake', wake_device)
     application.router.add_get('/ws', stream)
     application.router.add_get('/healthz', healthz)
     application.on_cleanup.append(_on_cleanup)

@@ -113,9 +113,13 @@ function syncDisplaySwitch() {
   const wrap = $('#displaySwitch');
   const gameBtn = $('#displayModeGame');
   const mainBtn = $('#displayModeMain');
+  const wakeBtn = $('#wakeBtn');
   const isRemote = Boolean(activeDeviceId && activeDeviceId !== 'local');
   if (wrap) {
     wrap.hidden = !isRemote;
+  }
+  if (wakeBtn) {
+    wakeBtn.hidden = !isRemote;
   }
   const isMain = activeDisplayMode === 'main';
   if (gameBtn) {
@@ -186,7 +190,7 @@ function formatDeviceLabel(dev) {
 }
 
 function formatDeviceSubText(dev) {
-  if (!dev || dev.kind === 'local') return '云端';
+  if (!dev || dev.kind === 'local') return '';
   if (dev.online === false) return '离线';
   const parts = [];
   if (typeof dev.battery_pct === 'number' && Number.isFinite(dev.battery_pct) && dev.battery_pct >= 0) {
@@ -882,6 +886,26 @@ canvas.addEventListener('paste', (e) => {
 
 $('#back').addEventListener('click', () => sendKey(4));
 $('#home').addEventListener('click', () => sendKey(3));
+const wakeBtnEl = $('#wakeBtn');
+if (wakeBtnEl) {
+  wakeBtnEl.addEventListener('click', async () => {
+    wakeBtnEl.disabled = true;
+    try {
+      const r = await fetch(withDeviceQuery('api/wake'), { method: 'POST' });
+      if (r.status === 401) {
+        redirectToLogin();
+        return;
+      }
+      const j = await r.json();
+      if (!r.ok) throw new Error(j.error || '唤醒解锁失败');
+      showToast('已唤醒并尝试解锁屏幕');
+    } catch (err) {
+      showToast(err.message);
+    } finally {
+      wakeBtnEl.disabled = false;
+    }
+  });
+}
 $('#connBtn').addEventListener('click', () => {
   if (connected || (socket && socket.readyState !== WebSocket.CLOSED)) {
     disconnect();

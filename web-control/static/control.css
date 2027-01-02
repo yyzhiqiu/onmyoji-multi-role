@@ -212,6 +212,7 @@ main {
   font-variant-numeric: tabular-nums;
 }
 #stage {
+  width: 100%;
   background: #000;
   display: flex;
   align-items: center;
@@ -223,6 +224,7 @@ main {
 }
 canvas {
   display: block;
+  margin: 0 auto;
   max-width: 100%;
   max-height: calc(100svh - 240px);
   object-fit: contain;
@@ -260,13 +262,14 @@ canvas {
   display: none;
 }
 .navBar {
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  display: flex;
   height: 46px;
   border-top: 1px solid rgba(255, 255, 255, .08);
   background: #131822;
 }
 .navBar button {
+  flex: 1;
+  min-width: 0;
   background: none;
   border: 0;
   border-right: 1px solid rgba(255, 255, 255, .05);
@@ -280,6 +283,8 @@ canvas {
   justify-content: center;
   gap: 2px;
 }
+.navBar button[hidden] { display: none; }
+.navBar button:disabled { opacity: .45; cursor: wait; }
 .navBar button:last-child { border-right: 0; }
 .navBar button:hover { background: rgba(255, 255, 255, .04); }
 .navBar button:active { background: #1c2434; }
@@ -472,6 +477,9 @@ button:focus-visible, input:focus-visible, canvas:focus-visible, summary:focus-v
 @media (max-width: 600px) {
   .metaHead { padding: 10px 12px 6px; }
   main { padding: 0 10px 22px; }
+  .deviceTabs { gap: 6px; }
+  .device-pill { height: 32px; padding: 0 9px; gap: 5px; font-size: 12px; }
+  .device-pill .pill-sub { font-size: 10.5px; }
   .device-select { max-width: 155px; }
   .display-seg { padding: 0 7px; font-size: 10.5px; }
   .bizRow { gap: 7px; }
