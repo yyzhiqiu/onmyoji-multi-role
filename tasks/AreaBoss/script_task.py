@@ -20,6 +20,10 @@ from tasks.AreaBoss.assets import AreaBossAssets
 from tasks.AreaBoss.config_boss import AreaBossFloor
 from module.logger import logger
 from module.exception import TaskEnd, GameStuckError
+try:
+    from module.exception import CRITICAL_TASK_EXCEPTIONS
+except ImportError:
+    CRITICAL_TASK_EXCEPTIONS = (TaskEnd,)
 from module.atom.image import RuleImage
 from typing import List
 
@@ -92,13 +96,39 @@ class ScriptTask(Battle, GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
             elif slot_idx < len(candidates):
                 logger.warning(f'地域鬼王：候选位 {slot_idx} 未能完成挑战（可能声望不足/未解锁），尝试下一位')
 
-        self.finish_area_boss(completed, limit, completed >= limit)
+        share_note = ''
+        if completed > 0:
+            share_note = self._try_weekly_share_area_boss()
 
-    def finish_area_boss(self, completed: int, limit: int, success: bool):
+        self.finish_area_boss(completed, limit, completed >= limit, share_note=share_note)
+
+    def _try_weekly_share_area_boss(self) -> str:
+        """打完地鬼后顺手完成每周一次的地鬼分享（仅本周首次，后续日期零点击跳过）。"""
+        try:
+            from module.weekly_share import has_shared_this_week, resolve_task_pid
+            from tasks.WeeklyTrifles.share_actions import share_area_boss_inline
+
+            pid = resolve_task_pid(self)
+            if pid and has_shared_this_week(pid, 'area_boss'):
+                return ''
+            claimed, status = share_area_boss_inline(self, pid=pid, force_goto=False)
+            if claimed:
+                return '地鬼每周分享已领'
+            logger.info(f'地域鬼王：每周分享检查结果 -> {status}')
+            return ''
+        except CRITICAL_TASK_EXCEPTIONS:
+            raise
+        except Exception as exc:
+            logger.warning(f'地域鬼王：顺手执行每周分享失败（不影响地鬼结果）：{exc}')
+            return ''
+
+    def finish_area_boss(self, completed: int, limit: int, success: bool, *, share_note: str = ''):
         result = '已确认胜利' if success else '本轮结束，已确认胜利'
         self.result_message = f'地域鬼王 {self.config.area_boss.boss.reward_floor.value}，{result} {completed}/{limit}'
         if not success:
             self.result_message += '；其余挑战未完成'
+        if share_note:
+            self.result_message += f' · {share_note}'
         (logger.info if success else logger.warning)(self.result_message)
         # 先保存已经核验的结果与下轮时间，再退出地图，收尾失败不能重复挑战。
         self.set_next_run(task='AreaBoss', success=success, finish=False)

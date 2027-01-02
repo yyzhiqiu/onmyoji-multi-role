@@ -48,6 +48,7 @@ SOFT_DEFER_MINUTES = {
     'Dokan': 15,
     'WeeklyTrifles': 30,
     'RichMan': 30,
+    'Secret': 30,
 }
 _NARROW_WINDOW_TASKS = frozenset({'DemonEncounter', 'Hunt', 'Dokan'})
 _NON_PREEMPTABLE_TASKS = frozenset({'Dokan', 'KekkaiActivation', 'RichMan', 'Hunt', 'DemonEncounter'})
