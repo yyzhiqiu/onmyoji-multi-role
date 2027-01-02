@@ -152,6 +152,7 @@ jobs:
             tests/test_title_16plus_crop.py
             tests/test_utilize_rule.py
             tests/test_vision_and_tasks_hardening.py
+            tests/test_web_control_multidevice.py
             tests/test_web_control_security.py
             tests/test_weekly_and_richman.py
             tests/test_weekly_share_and_secret.py

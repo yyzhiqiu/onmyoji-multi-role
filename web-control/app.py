@@ -1,4 +1,4 @@
-"""单设备网页控制：官方 scrcpy 负责采集/输入，本站只转发并验证身份。"""
+"""多设备网页控制：官方 scrcpy 负责采集/输入，支持本地云手机与 ExitGate 远端设备节点。"""
 from __future__ import annotations
 
 import asyncio
@@ -9,6 +9,7 @@ import ipaddress
 import json
 import logging
 import os
+import re
 import secrets
 import sqlite3
 import struct
@@ -18,6 +19,7 @@ from collections import OrderedDict, deque
 from pathlib import Path
 from typing import Any
 
+import aiohttp
 from aiohttp import WSMsgType, web
 
 ROOT = Path(__file__).parent
@@ -51,6 +53,11 @@ def _parse_bounded_int_env(name: str, default: int, *, low: int, high: int) -> i
 
 SESSION_SECONDS = _parse_bounded_int_env('SESSION_TTL_SECONDS', 24 * 3600, low=3600, high=7 * 86400)
 REMEMBER_SESSION_SECONDS = _parse_bounded_int_env('REMEMBER_SESSION_TTL_SECONDS', 30 * 86400, low=86400, high=90 * 86400)
+LISTEN_HOST = os.environ.get('LISTEN_HOST', '0.0.0.0').strip() or '0.0.0.0'
+LISTEN_PORT = _parse_bounded_int_env('LISTEN_PORT', 8080, low=1, high=65535)
+EXITGATE_HUB_URL = os.environ.get('EXITGATE_HUB_URL', '').strip().rstrip('/')
+LOCAL_DEVICE_NAME = os.environ.get('LOCAL_DEVICE_NAME', '云端云手机').strip() or '云端云手机'
+DEVICES_CACHE_TTL = 3.0
 MAX_ACTIVE_SESSIONS = 64
 MAX_TRACKED_IPS = 2048
 RATE_WINDOW_SECONDS = 300.0
@@ -509,13 +516,221 @@ SESSIONS: SessionStore | None = None
 RATE_LIMITER = RateLimiter()
 SCRYPT_SEM = asyncio.Semaphore(SCRYPT_CONCURRENCY)
 STREAM_MANAGER = StreamSessionManager()
+STREAM_MANAGERS: dict[str, StreamSessionManager] = {'local': STREAM_MANAGER}
+stream_managers = STREAM_MANAGERS
 STATIC_ASSETS = load_static_assets()
 HTML_TEMPLATES = load_html_templates()
 
-_status_lock = asyncio.Lock()
-_status_cache: tuple[float, dict[str, Any]] | None = None
-_launch_lock = asyncio.Lock()
-_last_launch_ts: float = 0.0
+_DEVICE_ID_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$')
+_LOOPBACK_ADDR_RE = re.compile(r'^127\.0\.0\.1:(\d{1,5})$')
+
+_devices_lock = asyncio.Lock()
+_devices_cache: tuple[float, tuple[str, str, str], list[dict[str, Any]]] | None = None
+_status_locks: dict[str, asyncio.Lock] = {}
+_status_caches: dict[str, tuple[float, dict[str, Any]]] = {}
+_launch_locks: dict[str, asyncio.Lock] = {}
+_last_launch_by_device: dict[str, float] = {}
+
+
+def get_stream_manager(device_id: str = 'local') -> StreamSessionManager:
+    key = (device_id or 'local').strip() or 'local'
+    if key == 'local':
+        STREAM_MANAGERS['local'] = STREAM_MANAGER
+        return STREAM_MANAGER
+    mgr = STREAM_MANAGERS.get(key)
+    if mgr is None:
+        mgr = StreamSessionManager()
+        STREAM_MANAGERS[key] = mgr
+    return mgr
+
+
+def is_valid_loopback_listen_addr(addr: Any) -> bool:
+    if not isinstance(addr, str) or addr != addr.strip():
+        return False
+    m = _LOOPBACK_ADDR_RE.fullmatch(addr)
+    if not m:
+        return False
+    port = int(m.group(1))
+    return 1 <= port <= 65535
+
+
+def _local_device_descriptor() -> dict[str, Any]:
+    return {
+        'id': 'local',
+        'name': LOCAL_DEVICE_NAME,
+        'serial': SERIAL,
+        'kind': 'local',
+        'online': True,
+        'adb_ready': True,
+    }
+
+
+def _bad_request_exc(text: str):
+    exc_cls = getattr(web, 'HTTPBadRequest', web.HTTPNotFound)
+    return exc_cls(text=text)
+
+
+async def _fetch_exitgate_overview(hub_url: str) -> dict[str, Any] | None:
+    url = f'{hub_url}/api/overview?lite=1'
+    client_session_cls = getattr(aiohttp, 'ClientSession', None)
+    if client_session_cls is None:
+        return None
+    timeout_cls = getattr(aiohttp, 'ClientTimeout', None)
+    session_kwargs: dict[str, Any] = {}
+    if timeout_cls is not None:
+        session_kwargs['timeout'] = timeout_cls(total=2.0)
+
+    async def _do_get() -> dict[str, Any] | None:
+        async with client_session_cls(**session_kwargs) as session:
+            async with session.get(url) as resp:
+                if getattr(resp, 'status', 0) != 200:
+                    return None
+                data = await resp.json()
+                return data if isinstance(data, dict) else None
+
+    try:
+        return await asyncio.wait_for(_do_get(), timeout=2.5)
+    except Exception as exc:
+        log.warning('exitgate_overview_failed url=%s err=%s: %s', url, type(exc).__name__, str(exc)[:200])
+        return None
+
+
+async def list_available_devices(*, force_refresh: bool = False) -> list[dict[str, Any]]:
+    global _devices_cache
+    async with _devices_lock:
+        now = time.monotonic()
+        cache_key = (EXITGATE_HUB_URL, LOCAL_DEVICE_NAME, SERIAL)
+        if (
+            not force_refresh
+            and _devices_cache is not None
+            and _devices_cache[1] == cache_key
+            and (now - _devices_cache[0]) < DEVICES_CACHE_TTL
+        ):
+            return [dict(item) for item in _devices_cache[2]]
+
+        result: list[dict[str, Any]] = [_local_device_descriptor()]
+        seen_ids = {'local'}
+
+        if EXITGATE_HUB_URL:
+            payload = await _fetch_exitgate_overview(EXITGATE_HUB_URL)
+            raw_devices = payload.get('devices') if isinstance(payload, dict) else None
+            if isinstance(raw_devices, list):
+                for item in raw_devices:
+                    if not isinstance(item, dict):
+                        continue
+                    node_name = str(item.get('node_name') or '').strip()
+                    if not node_name or node_name in seen_ids or not _DEVICE_ID_RE.fullmatch(node_name):
+                        continue
+                    listen_addr = item.get('listen_addr')
+                    if not is_valid_loopback_listen_addr(listen_addr):
+                        log.warning(
+                            'exitgate_device_rejected_non_loopback node=%s listen_addr=%s',
+                            node_name,
+                            str(listen_addr)[:64],
+                        )
+                        continue
+                    model = str(item.get('model') or '').strip()
+                    raw_batt = item.get('battery_pct')
+                    battery_pct = (
+                        int(raw_batt)
+                        if isinstance(raw_batt, (int, float)) and not isinstance(raw_batt, bool)
+                        else None
+                    )
+                    raw_rtt = item.get('rtt_ms')
+                    rtt_ms = (
+                        int(raw_rtt)
+                        if isinstance(raw_rtt, (int, float)) and not isinstance(raw_rtt, bool)
+                        else None
+                    )
+                    screen_size = str(item.get('screen_size') or '').strip()
+                    seen_ids.add(node_name)
+                    result.append({
+                        'id': node_name,
+                        'name': model or node_name,
+                        'serial': listen_addr,
+                        'kind': 'remote',
+                        'online': bool(item.get('online', False)),
+                        'adb_ready': bool(item.get('adb_ready', False)),
+                        'battery_pct': battery_pct,
+                        'battery_charging': bool(item.get('battery_charging', False)),
+                        'screen_size': screen_size,
+                        'rtt_ms': rtt_ms,
+                    })
+
+        _devices_cache = (time.monotonic(), cache_key, [dict(item) for item in result])
+        return result
+
+
+async def resolve_device_serial(request, *, body: dict[str, Any] | None = None) -> dict[str, Any]:
+    raw_device: Any = ''
+    query = getattr(request, 'query', None)
+    if query is not None:
+        raw_device = query.get('device', '')
+        if isinstance(raw_device, str):
+            raw_device = raw_device.strip()
+    if (raw_device is None or raw_device == '') and body is not None:
+        if isinstance(body, dict) and 'device' in body:
+            raw_device = body.get('device')
+    elif (raw_device is None or raw_device == '') and getattr(request, 'method', 'GET') not in ('GET', 'HEAD'):
+        json_fn = getattr(request, 'json', None)
+        if callable(json_fn) and getattr(request, 'can_read_body', True):
+            try:
+                parsed = await json_fn()
+            except Exception:
+                parsed = None
+            if isinstance(parsed, dict) and 'device' in parsed:
+                raw_device = parsed.get('device')
+
+    if raw_device is None:
+        device_id = ''
+    elif isinstance(raw_device, str):
+        device_id = raw_device.strip()
+    else:
+        raise _bad_request_exc('无效的设备标识')
+
+    if not device_id or device_id == 'local':
+        return _local_device_descriptor()
+
+    if not _DEVICE_ID_RE.fullmatch(device_id):
+        raise _bad_request_exc('无效的设备标识')
+
+    available = await list_available_devices()
+    for dev in available:
+        if dev.get('id') == device_id:
+            if not dev.get('online', False):
+                raise _bad_request_exc('目标设备当前离线')
+            if dev.get('kind') == 'remote' and not is_valid_loopback_listen_addr(dev.get('serial')):
+                raise _bad_request_exc('目标设备地址无效')
+            return dict(dev)
+
+    raise web.HTTPNotFound(text='未找到指定设备')
+
+
+def _parse_screen_size(raw: Any) -> tuple[int, int]:
+    if isinstance(raw, str):
+        m = re.fullmatch(r'\s*(\d{2,5})\s*[xX×]\s*(\d{2,5})\s*', raw)
+        if m:
+            return int(m.group(1)), int(m.group(2))
+    return 1280, 720
+
+
+def build_scrcpy_command(serial: str, scid_hex: str, *, kind: str = 'local') -> list[str]:
+    is_remote = kind == 'remote'
+    args = [
+        'adb', '-s', serial, 'shell', f'CLASSPATH={REMOTE_SCRCPY_JAR}',
+        'app_process', '/', 'com.genymobile.scrcpy.Server', '3.3.4',
+        f'scid={scid_hex}', 'tunnel_forward=true', 'audio=false', 'control=true',
+        'cleanup=true',
+        'send_device_meta=false', 'send_codec_meta=true', 'send_frame_meta=true',
+        'video_codec=h264', 'video_codec_options=profile=1', 'max_size=1280',
+        f'video_bit_rate={"800000" if is_remote else "1500000"}',
+        f'max_fps={"12" if is_remote else "15"}',
+        'stay_awake=true',
+        'clipboard_autosync=false', 'log_level=warn',
+    ]
+    if is_remote:
+        args.append('power_off_on_close=false')
+    return args
 
 
 def _default_state_dir() -> Path:
@@ -524,7 +739,7 @@ def _default_state_dir() -> Path:
 
 
 def init_runtime(*, auth_file: str | Path | None = None, state_dir: str | Path | None = None) -> None:
-    global AUTH, SESSIONS, STATIC_ASSETS, HTML_TEMPLATES
+    global AUTH, SESSIONS, STATIC_ASSETS, HTML_TEMPLATES, _devices_cache
     AUTH = load_auth(auth_file)
     sdir = Path(state_dir) if state_dir is not None else _default_state_dir()
     if SESSIONS is not None:
@@ -532,6 +747,9 @@ def init_runtime(*, auth_file: str | Path | None = None, state_dir: str | Path |
     SESSIONS = SessionStore(sdir / 'sessions.sqlite')
     STATIC_ASSETS = load_static_assets()
     HTML_TEMPLATES = load_html_templates()
+    _devices_cache = None
+    _status_caches.clear()
+    _last_launch_by_device.clear()
 
 
 def valid_session(request) -> bool:
@@ -614,7 +832,11 @@ async def security(request, handler):
         or request.path.startswith('/static/')
     )
     if not is_public and not await valid_session_async(request):
-        if request.path == '/ws' or request.path.startswith('/api/'):
+        base_devices_path = (BASE.rstrip('/') + '/devices') if BASE.rstrip('/') else ''
+        api_json_paths = {'/ws', '/devices', '/status', '/launch'}
+        if base_devices_path:
+            api_json_paths.add(base_devices_path)
+        if request.path in api_json_paths or request.path.startswith('/api/'):
             return web.json_response(
                 {'code': 'unauthorized', 'detail': '登录已过期，请重新登录'},
                 status=401,
@@ -740,7 +962,11 @@ async def logout(request):
     token = request.cookies.get(COOKIE, '')
     token_hash = SessionStore._hash_token(token) if token else None
     revoked = SESSIONS.revoke(token) if SESSIONS is not None else False
-    await STREAM_MANAGER.preempt_token(token_hash)
+    STREAM_MANAGERS['local'] = STREAM_MANAGER
+    await asyncio.gather(
+        *(mgr.preempt_token(token_hash) for mgr in list(STREAM_MANAGERS.values())),
+        return_exceptions=True,
+    )
     log.info('auth_logout ip=%s revoked=%s', ip, revoked)
     response = web.json_response({'ok': True})
     append_clear_session_cookies(response)
@@ -750,7 +976,11 @@ async def logout(request):
 async def logout_all(request):
     ip = get_client_ip(request)
     count = SESSIONS.revoke_all() if SESSIONS is not None else 0
-    await STREAM_MANAGER.preempt_all()
+    STREAM_MANAGERS['local'] = STREAM_MANAGER
+    await asyncio.gather(
+        *(mgr.preempt_all() for mgr in list(STREAM_MANAGERS.values())),
+        return_exceptions=True,
+    )
     log.info('auth_logout_all ip=%s count=%d', ip, count)
     response = web.json_response({'ok': True, 'revoked': count})
     append_clear_session_cookies(response)
@@ -785,56 +1015,94 @@ async def adb(*args, timeout=20):
     return stdout.decode(errors='replace').strip()
 
 
-async def connect_device():
-    await adb('connect', SERIAL)
-    if await adb('-s', SERIAL, 'get-state') != 'device':
+async def connect_device(serial: str | None = None):
+    target = serial or SERIAL
+    await adb('connect', target)
+    if await adb('-s', target, 'get-state') != 'device':
         raise RuntimeError('安卓暂未就绪，请稍后重新连接')
 
 
-async def ensure_scrcpy_jar() -> None:
+async def ensure_scrcpy_jar(serial: str | None = None) -> None:
     """Push scrcpy-server.jar only if missing or size differs on Android."""
+    target = serial or SERIAL
     local_size = SCRCPY_JAR.stat().st_size
     try:
-        remote_raw = await adb('-s', SERIAL, 'shell', 'stat', '-c', '%s', REMOTE_SCRCPY_JAR, timeout=10)
+        remote_raw = await adb('-s', target, 'shell', 'stat', '-c', '%s', REMOTE_SCRCPY_JAR, timeout=10)
         if remote_raw.strip().isdigit() and int(remote_raw.strip()) == local_size:
             return
     except Exception:
         pass
-    await adb('-s', SERIAL, 'push', str(SCRCPY_JAR), REMOTE_SCRCPY_JAR, timeout=30)
+    await adb('-s', target, 'push', str(SCRCPY_JAR), REMOTE_SCRCPY_JAR, timeout=30)
+
+
+async def devices(request):
+    available = await list_available_devices()
+    return web.json_response({'devices': available, 'default': 'local'})
 
 
 async def status(request):
-    global _status_cache
-    async with _status_lock:
+    try:
+        device = await resolve_device_serial(request)
+    except Exception as exc:
+        status_code = getattr(exc, 'status', None)
+        if status_code in (400, 404):
+            return web.json_response({'error': getattr(exc, 'text', '') or '目标设备不可用'}, status=status_code)
+        raise
+
+    device_id = device['id']
+    serial = device['serial']
+    mgr = get_stream_manager(device_id)
+    lock = _status_locks.setdefault(device_id, asyncio.Lock())
+    async with lock:
         now = time.monotonic()
-        if _status_cache is not None and (now - _status_cache[0]) < STATUS_CACHE_TTL:
-            payload = dict(_status_cache[1])
-            payload['streaming'] = STREAM_MANAGER.is_streaming
+        cached = _status_caches.get(device_id)
+        if cached is not None and (now - cached[0]) < STATUS_CACHE_TTL:
+            payload = dict(cached[1])
+            payload['streaming'] = mgr.is_streaming
             return web.json_response(payload)
         try:
-            await connect_device()
-            boot = await adb('-s', SERIAL, 'shell', 'getprop', 'sys.boot_completed', timeout=10)
-            payload = {'online': boot == '1', 'streaming': STREAM_MANAGER.is_streaming, 'width': 1280, 'height': 720}
+            await connect_device(serial)
+            boot = await adb('-s', serial, 'shell', 'getprop', 'sys.boot_completed', timeout=10)
+            width, height = _parse_screen_size(device.get('screen_size'))
+            payload = {
+                'online': boot == '1',
+                'streaming': mgr.is_streaming,
+                'device': device_id,
+                'kind': device['kind'],
+                'width': width,
+                'height': height,
+            }
         except Exception as exc:
-            log.warning('status_check_failed err=%s: %s', type(exc).__name__, str(exc)[:200])
-            payload = {'online': False, 'streaming': STREAM_MANAGER.is_streaming}
-        _status_cache = (time.monotonic(), dict(payload))
+            log.warning('status_check_failed device=%s err=%s: %s', device_id, type(exc).__name__, str(exc)[:200])
+            payload = {'online': False, 'streaming': mgr.is_streaming, 'device': device_id, 'kind': device['kind']}
+        _status_caches[device_id] = (time.monotonic(), dict(payload))
         return web.json_response(payload)
 
 
 async def launch(request):
-    global _last_launch_ts
-    async with _launch_lock:
+    try:
+        device = await resolve_device_serial(request)
+    except Exception as exc:
+        status_code = getattr(exc, 'status', None)
+        if status_code in (400, 404):
+            return web.json_response({'error': getattr(exc, 'text', '') or '目标设备不可用'}, status=status_code)
+        raise
+
+    device_id = device['id']
+    serial = device['serial']
+    lock = _launch_locks.setdefault(device_id, asyncio.Lock())
+    async with lock:
         now = time.monotonic()
-        if (now - _last_launch_ts) < LAUNCH_COOLDOWN_SECONDS:
+        last_ts = _last_launch_by_device.get(device_id, 0.0)
+        if (now - last_ts) < LAUNCH_COOLDOWN_SECONDS:
             return web.json_response({'error': '正在启动游戏，请稍候'}, status=429)
         try:
-            await connect_device()
-            await adb('-s', SERIAL, 'shell', 'am', 'start', '-n', 'com.netease.onmyoji/.tag0', timeout=30)
-            _last_launch_ts = time.monotonic()
-            return web.json_response({'ok': True})
+            await connect_device(serial)
+            await adb('-s', serial, 'shell', 'am', 'start', '-n', 'com.netease.onmyoji/.tag0', timeout=30)
+            _last_launch_by_device[device_id] = time.monotonic()
+            return web.json_response({'ok': True, 'device': device_id})
         except Exception as exc:
-            log.warning('launch_failed err=%s: %s', type(exc).__name__, str(exc)[:200])
+            log.warning('launch_failed device=%s err=%s: %s', device_id, type(exc).__name__, str(exc)[:200])
             return web.json_response({'error': '游戏启动失败，请稍后再试'}, status=503)
 
 
@@ -936,11 +1204,25 @@ async def _close_writer(writer, *, timeout: float = 1.5) -> None:
 
 
 async def stream(request):
+    try:
+        device = await resolve_device_serial(request)
+    except Exception as exc:
+        status_code = getattr(exc, 'status', None)
+        if status_code in (400, 404):
+            return web.json_response({'error': getattr(exc, 'text', '') or '目标设备不可用'}, status=status_code)
+        raise
+
+    device_id = device['id']
+    serial = device['serial']
+    device_kind = device['kind']
+    device_name = device.get('name') or device_id
+    stream_mgr = get_stream_manager(device_id)
+
     ws = web.WebSocketResponse(heartbeat=20, max_msg_size=8192)
     await ws.prepare(request)
     raw_token = request.cookies.get(COOKIE, '')
     token_hash = SessionStore._hash_token(raw_token) if raw_token else None
-    gen, cancel_ev, done_ev = await STREAM_MANAGER.acquire(ws, token_hash=token_hash)
+    gen, cancel_ev, done_ev = await stream_mgr.acquire(ws, token_hash=token_hash)
 
     process = None
     writers: list[Any] = []
@@ -950,24 +1232,19 @@ async def stream(request):
     abnormal_exit = False
 
     try:
-        log.info('stream_start gen=%d ip=%s', gen, get_client_ip(request))
-        await ws.send_json({'type': 'status', 'message': '正在连接安卓…'})
-        await connect_device()
-        await ensure_scrcpy_jar()
+        log.info('stream_start device=%s gen=%d ip=%s', device_id, gen, get_client_ip(request))
+        connect_msg = '正在连接安卓…' if device_kind == 'local' else f'正在连接 {device_name}…'
+        await ws.send_json({'type': 'status', 'message': connect_msg})
+        await connect_device(serial)
+        await ensure_scrcpy_jar(serial)
 
         scid = secrets.randbelow(0x7FFFFFFF)
         scid_hex = f'{scid:08x}'
         socket_name = f'scrcpy_{scid_hex}'
-        port = int(await adb('-s', SERIAL, 'forward', 'tcp:0', 'localabstract:' + socket_name))
+        port = int(await adb('-s', serial, 'forward', 'tcp:0', 'localabstract:' + socket_name))
+        scrcpy_cmd = build_scrcpy_command(serial, scid_hex, kind=device_kind)
         process = await asyncio.create_subprocess_exec(
-            'adb', '-s', SERIAL, 'shell', f'CLASSPATH={REMOTE_SCRCPY_JAR}',
-            'app_process', '/', 'com.genymobile.scrcpy.Server', '3.3.4',
-            f'scid={scid_hex}', 'tunnel_forward=true', 'audio=false', 'control=true',
-            'cleanup=true',
-            'send_device_meta=false', 'send_codec_meta=true', 'send_frame_meta=true',
-            'video_codec=h264', 'video_codec_options=profile=1', 'max_size=1280',
-            'video_bit_rate=1500000', 'max_fps=15', 'stay_awake=true',
-            'clipboard_autosync=false', 'log_level=warn',
+            *scrcpy_cmd,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,
         )
@@ -1096,21 +1373,21 @@ async def stream(request):
         if scid_hex:
             adb_cleanups.append(
                 adb(
-                    '-s', SERIAL, 'shell',
+                    '-s', serial, 'shell',
                     'pkill', '-f', f'com.genymobile.scrcpy.Server.*scid={scid_hex}',
                     timeout=STREAM_CLEANUP_STEP_TIMEOUT,
                 )
             )
         if port:
             adb_cleanups.append(
-                adb('-s', SERIAL, 'forward', '--remove', f'tcp:{port}', timeout=STREAM_CLEANUP_STEP_TIMEOUT)
+                adb('-s', serial, 'forward', '--remove', f'tcp:{port}', timeout=STREAM_CLEANUP_STEP_TIMEOUT)
             )
         if adb_cleanups:
             await asyncio.gather(*adb_cleanups, return_exceptions=True)
         with contextlib.suppress(Exception):
             await asyncio.wait_for(ws.close(), timeout=1.5)
-        STREAM_MANAGER.release(gen, done_ev)
-        log.info('stream_end gen=%d', gen)
+        stream_mgr.release(gen, done_ev)
+        log.info('stream_end device=%s gen=%d', device_id, gen)
     return ws
 
 
@@ -1144,7 +1421,14 @@ def create_app() -> web.Application:
     application.router.add_get('/', index)
     application.router.add_get('/preview', index)
     application.router.add_get('/panel-session', panel_session)
+    application.router.add_get('/devices', devices)
+    application.router.add_get('/api/devices', devices)
+    base_prefix = BASE.rstrip('/')
+    if base_prefix:
+        application.router.add_get(base_prefix + '/devices', devices)
+    application.router.add_get('/status', status)
     application.router.add_get('/api/status', status)
+    application.router.add_post('/launch', launch)
     application.router.add_post('/api/launch', launch)
     application.router.add_get('/ws', stream)
     application.router.add_get('/healthz', healthz)
@@ -1162,4 +1446,4 @@ if __name__ == '__main__':
         level=logging.INFO,
         format='%(asctime)s %(levelname)s %(name)s %(message)s',
     )
-    web.run_app(app, host='0.0.0.0', port=8080, access_log=None)
+    web.run_app(app, host=LISTEN_HOST, port=LISTEN_PORT, access_log=None)

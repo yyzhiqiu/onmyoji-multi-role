@@ -6,9 +6,28 @@ if (location.pathname.endsWith('/preview')) {
 
 const MAX_TEXT_BYTES = 4096;
 const VISIBILITY_PAUSE_GRACE_MS = 12000;
+const DEVICES_POLL_MS = 20000;
 const utf8Encoder = new TextEncoder();
 const canvas = document.querySelector('#screen');
 const ctx = canvas.getContext('2d', { alpha: false });
+
+function readInitialDeviceId() {
+  try {
+    const loc = (typeof window !== 'undefined' && window.location) || location;
+    if (loc && typeof loc.search === 'string' && loc.search) {
+      const u = new URL('http://local/' + (loc.search.startsWith('?') ? loc.search : '?' + loc.search));
+      const dev = (u.searchParams.get('device') || '').trim();
+      return dev || 'local';
+    }
+    if (loc && typeof loc.href === 'string') {
+      const dev = (new URL(loc.href).searchParams.get('device') || '').trim();
+      return dev || 'local';
+    }
+  } catch (_) {
+    // Fallback to default local device.
+  }
+  return 'local';
+}
 
 let socket = null;
 let decoder = null;
@@ -26,8 +45,169 @@ let pausedByVisibility = false;
 let manuallyDisconnected = false;
 let disconnectedWhileHidden = false;
 let visibilityPauseTimer = null;
+let activeDeviceId = readInitialDeviceId();
+let availableDevices = [];
+let devicesPollTimer = null;
 
 const $ = (selector) => document.querySelector(selector);
+
+function withDeviceQuery(path) {
+  if (!activeDeviceId || activeDeviceId === 'local') {
+    return path;
+  }
+  const sep = path.includes('?') ? '&' : '?';
+  return path + sep + 'device=' + encodeURIComponent(activeDeviceId);
+}
+
+function getActiveDeviceName() {
+  for (const dev of availableDevices) {
+    if (dev && dev.id === activeDeviceId) {
+      return String(dev.name || dev.id);
+    }
+  }
+  return activeDeviceId === 'local' ? '安卓' : activeDeviceId;
+}
+
+function formatDeviceLabel(dev) {
+  const baseName = dev && (dev.name || dev.id) ? String(dev.name || dev.id) : '未知设备';
+  if (!dev || dev.kind === 'local') {
+    return baseName;
+  }
+  const parts = [baseName];
+  if (dev.online === false) {
+    parts.push('离线');
+  } else {
+    if (typeof dev.battery_pct === 'number' && Number.isFinite(dev.battery_pct) && dev.battery_pct >= 0) {
+      parts.push(String(Math.round(dev.battery_pct)) + '%' + (dev.battery_charging ? '⚡' : ''));
+    }
+    if (typeof dev.rtt_ms === 'number' && Number.isFinite(dev.rtt_ms) && dev.rtt_ms >= 0) {
+      parts.push(String(Math.round(dev.rtt_ms)) + 'ms');
+    }
+    if (dev.adb_ready === false) {
+      parts.push('ADB未就绪');
+    }
+  }
+  return parts.join(' · ');
+}
+
+function renderDeviceSelector(devices) {
+  const sel = $('#deviceSelect');
+  if (!sel) return;
+  if (!Array.isArray(devices) || devices.length <= 1) {
+    sel.hidden = true;
+    return;
+  }
+  if (typeof document.createElement !== 'function') return;
+  const frag = typeof document.createDocumentFragment === 'function'
+    ? document.createDocumentFragment()
+    : null;
+  const opts = [];
+  let matchedActive = false;
+  for (const dev of devices) {
+    if (!dev || typeof dev.id !== 'string' || !dev.id) continue;
+    const opt = document.createElement('option');
+    opt.value = dev.id;
+    opt.textContent = formatDeviceLabel(dev);
+    if (dev.kind === 'remote' && dev.online === false && dev.id !== activeDeviceId) {
+      opt.disabled = true;
+    }
+    if (dev.id === activeDeviceId) {
+      matchedActive = true;
+    }
+    if (frag) frag.appendChild(opt);
+    else opts.push(opt);
+  }
+  if (!matchedActive && activeDeviceId && activeDeviceId !== 'local') {
+    const missingOpt = document.createElement('option');
+    missingOpt.value = activeDeviceId;
+    missingOpt.textContent = activeDeviceId + ' · 离线';
+    if (frag) frag.appendChild(missingOpt);
+    else opts.push(missingOpt);
+  }
+  if (typeof sel.replaceChildren === 'function') {
+    if (frag) sel.replaceChildren(frag);
+    else sel.replaceChildren(...opts);
+  } else {
+    sel.options = opts;
+  }
+  sel.value = activeDeviceId;
+  sel.hidden = false;
+}
+
+async function refreshDevices() {
+  try {
+    const resp = await fetch('devices', { cache: 'no-store' });
+    if (resp.status === 401) {
+      redirectToLogin();
+      return;
+    }
+    if (!resp.ok) return;
+    const data = await resp.json();
+    if (!data || !Array.isArray(data.devices)) return;
+    availableDevices = data.devices;
+    renderDeviceSelector(availableDevices);
+  } catch (_) {
+    // Non-fatal: keep existing selector state and retry on next poll.
+  }
+}
+
+function clearDevicesPollTimer() {
+  if (devicesPollTimer !== null) {
+    clearTimeout(devicesPollTimer);
+    devicesPollTimer = null;
+  }
+}
+
+function scheduleDevicesPoll() {
+  clearDevicesPollTimer();
+  if (!isViewportVisible()) return;
+  devicesPollTimer = setTimeout(() => {
+    devicesPollTimer = null;
+    if (!isViewportVisible()) return;
+    void refreshDevices();
+    scheduleDevicesPoll();
+  }, DEVICES_POLL_MS);
+}
+
+function selectDevice(rawDeviceId) {
+  const nextId = (typeof rawDeviceId === 'string' && rawDeviceId.trim()) ? rawDeviceId.trim() : 'local';
+  const changed = nextId !== activeDeviceId;
+  activeDeviceId = nextId;
+  if (availableDevices.length > 1) {
+    renderDeviceSelector(availableDevices);
+  } else {
+    const sel = $('#deviceSelect');
+    if (sel) sel.value = activeDeviceId;
+  }
+  if (!changed && hasActiveOrConnectingSocket()) {
+    return;
+  }
+  if (isViewportVisible()) {
+    connect();
+  } else {
+    connectGeneration += 1;
+    if (socket) {
+      const ws = socket;
+      socket = null;
+      ws.onmessage = null;
+      ws.onerror = null;
+      ws.onclose = null;
+      try {
+        ws.close();
+      } catch (_) {
+        // Ignore close errors.
+      }
+    }
+    closeDecoder();
+    frames = 0;
+    touchActive = false;
+    connected = false;
+    manuallyDisconnected = false;
+    pausedByVisibility = true;
+    disconnectedWhileHidden = false;
+    setConnUI();
+  }
+}
 
 function setStatus(message, kind = '') {
   $('#status .txt').textContent = message;
@@ -59,7 +239,7 @@ function redirectToLogin() {
 
 async function checkAuthAfterDisconnect(generation) {
   try {
-    const resp = await fetch('api/status', { cache: 'no-store' });
+    const resp = await fetch(withDeviceQuery('api/status'), { cache: 'no-store' });
     if (generation !== connectGeneration) return;
     if (resp.status === 401) {
       redirectToLogin();
@@ -158,6 +338,10 @@ function pauseForVisibility() {
 function handleVisibilityChange() {
   if (isViewportVisible()) {
     clearVisibilityPauseTimer();
+    if (devicesPollTimer === null) {
+      void refreshDevices();
+      scheduleDevicesPoll();
+    }
     if (
       !manuallyDisconnected &&
       (pausedByVisibility || disconnectedWhileHidden) &&
@@ -166,6 +350,7 @@ function handleVisibilityChange() {
       connect();
     }
   } else {
+    clearDevicesPollTimer();
     if (manuallyDisconnected || pausedByVisibility) return;
     if (visibilityPauseTimer !== null) return;
     if (!hasActiveOrConnectingSocket() && !disconnectedWhileHidden) return;
@@ -308,7 +493,7 @@ async function connect() {
   setConnUI();
   $('#placeholder').style.display = 'grid';
   $('#placeholder').textContent = '正在加载安卓画面…';
-  setStatus('正在连接安卓…');
+  setStatus(activeDeviceId === 'local' ? '正在连接安卓…' : '正在连接 ' + getActiveDeviceName() + '…');
 
   decoder = new VideoDecoder({
     output: (frame) => {
@@ -325,7 +510,8 @@ async function connect() {
         if (frames === 1) {
           connected = true;
           setConnUI();
-          setStatus('已连接 · ' + canvas.width + ' × ' + canvas.height + ' · 可点击操作', 'ok');
+          const prefix = activeDeviceId === 'local' ? '已连接' : getActiveDeviceName();
+          setStatus(prefix + ' · ' + canvas.width + ' × ' + canvas.height + ' · 可点击操作', 'ok');
         }
       } finally {
         frame.close();
@@ -341,7 +527,11 @@ async function connect() {
   });
 
   if (generation !== connectGeneration) return;
-  const ws = new WebSocket(new URL('ws', location.href).href.replace(/^http/, 'ws'));
+  const wsUrl = new URL('ws', location.href);
+  if (activeDeviceId && activeDeviceId !== 'local') {
+    wsUrl.searchParams.set('device', activeDeviceId);
+  }
+  const ws = new WebSocket(wsUrl.href.replace(/^http/, 'ws'));
   ws.binaryType = 'arraybuffer';
   socket = ws;
   setConnUI();
@@ -498,7 +688,7 @@ $('#launch').addEventListener('click', async () => {
   const b = $('#launch');
   b.disabled = true;
   try {
-    const r = await fetch('api/launch', { method: 'POST' });
+    const r = await fetch(withDeviceQuery('api/launch'), { method: 'POST' });
     if (r.status === 401) {
       redirectToLogin();
       return;
@@ -557,13 +747,27 @@ $('#inputText').addEventListener('keydown', (e) => {
   }
 });
 
+const deviceSelectEl = $('#deviceSelect');
+if (deviceSelectEl) {
+  deviceSelectEl.addEventListener('change', (e) => {
+    selectDevice(e && e.target ? e.target.value : deviceSelectEl.value);
+  });
+}
+
 window.addEventListener('message', (ev) => {
   if (ev.origin !== location.origin) return;
   if (!ev.data || typeof ev.data !== 'object') return;
-  if (ev.data.type !== 'ops-pane-visibility') return;
-  if (typeof ev.data.active !== 'boolean') return;
-  paneActive = ev.data.active;
-  handleVisibilityChange();
+  if (ev.data.type === 'ops-pane-visibility') {
+    if (typeof ev.data.active !== 'boolean') return;
+    paneActive = ev.data.active;
+    handleVisibilityChange();
+    return;
+  }
+  if (ev.data.type === 'ops-select-device') {
+    if (typeof ev.data.deviceId !== 'string') return;
+    selectDevice(ev.data.deviceId);
+    void refreshDevices();
+  }
 });
 
 document.addEventListener('visibilitychange', handleVisibilityChange);
@@ -588,6 +792,7 @@ if (document.documentElement.classList.contains('embedded-preview') && parent !=
 
 window.addEventListener('pagehide', () => {
   clearVisibilityPauseTimer();
+  clearDevicesPollTimer();
   if (socket) {
     try {
       socket.close();
@@ -600,6 +805,8 @@ window.addEventListener('pagehide', () => {
 });
 
 if (isViewportVisible()) {
+  void refreshDevices();
+  scheduleDevicesPoll();
   connect();
 } else {
   pausedByVisibility = true;

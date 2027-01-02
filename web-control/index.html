@@ -15,9 +15,12 @@
   </header>
   <main>
     <div class="viewportCard">
-      <div class="statusBar status" id="status" role="status">
-        <i class="dot"></i>
-        <span class="txt">正在连接…</span>
+      <div class="topBar">
+        <div class="statusBar status" id="status" role="status">
+          <i class="dot"></i>
+          <span class="txt">正在连接…</span>
+        </div>
+        <select id="deviceSelect" class="device-select" aria-label="切换设备" hidden></select>
       </div>
       <div id="stage">
         <canvas id="screen" tabindex="0" aria-label="安卓屏幕，可点击和拖动操作" width="1280" height="720"></canvas>
