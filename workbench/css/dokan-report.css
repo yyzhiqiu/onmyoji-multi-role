@@ -1223,6 +1223,8 @@
   .rt-svg.is-anim .rt-line,
   .rt-svg.is-anim .rt-area,
   .rt-svg.is-anim .rt-pt-dot,
+  .rt-svg.is-anim .rt-end-lbl,
+  .rt-svg.is-anim .rt-end-leader,
   .rt-pt-halo,
   .rt-chart-wrap.is-date-bump .rt-leg-val,
   .rt-chart-wrap.is-date-bump .rt-readout-val {
@@ -1257,6 +1259,32 @@
   stroke: var(--line-strong);
   stroke-width: 1;
   stroke-dasharray: 2 3;
+}
+
+.rt-end-lbl {
+  font-size: 9.5px;
+  font-weight: 600;
+  fill: var(--rt-color);
+  paint-order: stroke;
+  stroke: var(--card);
+  stroke-width: 2.5px;
+  stroke-linejoin: round;
+  pointer-events: none;
+  user-select: none;
+}
+
+.rt-end-leader {
+  fill: none;
+  stroke: var(--rt-color);
+  stroke-width: 0.9;
+  stroke-opacity: 0.45;
+  stroke-linecap: round;
+  pointer-events: none;
+}
+
+.rt-svg.is-anim .rt-end-lbl,
+.rt-svg.is-anim .rt-end-leader {
+  animation: rtAreaFade 260ms ease 200ms both;
 }
 
 .rt-hit-col {

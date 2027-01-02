@@ -108,7 +108,7 @@ test("buildDailyYieldView formats 4-role Taiko/Fish yields, card stock alerts, a
   assert.equal(view.roles.length, 4);
   assert.equal(view.roles[0].pid, PID_B);
   assert.equal(view.roles[0].stockTone, "warn");
-  assert.equal(view.roles[1].utilizeLabel, "6★太鼓 · 84/h");
+  assert.equal(view.roles[1].utilizeLabel, "6★太鼓 · 84勾/次");
   assert.equal(view.roles[1].roundChips.length, 2);
   assert.equal(view.roles[2].stockTone, "err");
   assert.equal(view.totals.hitRateText, "50%");
@@ -329,7 +329,7 @@ test("buildDailyYieldView avoids null->0 bug on activation stock and formats per
   assert.equal(view.roles[1].resources.hasResources, false);
 });
 
-test("buildDailyYieldView prioritizes live active card status, avoids fake 鱼0, and labels disabled activation", () => {
+test("buildDailyYieldView shows active card hourly rate, per-session utilize yield, and disabled activation", () => {
   const view = buildDailyYieldView({
     date: "2027-01-02",
     roles: [
@@ -337,12 +337,13 @@ test("buildDailyYieldView prioritizes live active card status, avoids fake 鱼0,
         pid: PID_A,
         role_name: "role_A",
         zone: "一区",
-        utilize: {},
+        utilize: { card_type: "fish", card_type_cn: "斗鱼", star: 6, hourly_rate: 151 },
         activation: {
           enabled: true,
           card_type: "taiko",
           card_type_cn: "太鼓",
           star: 5,
+          hourly_rate: 8,
           remaining_seconds: 64800,
           status: "已有结界卡生效，剩余 18:00:00",
           high_star_taiko: 11,
@@ -357,7 +358,7 @@ test("buildDailyYieldView prioritizes live active card status, avoids fake 鱼0,
         pid: PID_B,
         role_name: "role_B",
         zone: "一区",
-        utilize: {},
+        utilize: { card_type: "taiko", card_type_cn: "太鼓", star: 6, hourly_rate: 67 },
         activation: {
           enabled: true,
           star: 0,
@@ -392,6 +393,10 @@ test("buildDailyYieldView prioritizes live active card status, avoids fake 鱼0,
         utilize: {},
         activation: {
           enabled: true,
+          card_type: "fish",
+          card_type_cn: "斗鱼",
+          star: 6,
+          hourly_rate: 18,
           high_star_taiko: 1,
           high_star_fish: null,
           high_star_total: 1,
@@ -402,14 +407,15 @@ test("buildDailyYieldView prioritizes live active card status, avoids fake 鱼0,
       },
     ],
     alerts: [{ pid: PID_D, role_name: "role_D", kind: "low_stock", message: "高星太鼓库存不足" }],
-    totals: { role_count: 4, taiko_roles: 0, fish_roles: 0, card_alert_count: 1, dokan_rounds_today: 0 },
+    totals: { role_count: 4, taiko_roles: 1, fish_roles: 1, card_alert_count: 1, dokan_rounds_today: 0 },
   });
 
-  assert.equal(view.roles[0].stockLabel, "5★太鼓 · 余 18h");
+  assert.equal(view.roles[0].utilizeLabel, "6★斗鱼 · 151体/次");
+  assert.equal(view.roles[0].stockLabel, "5★太鼓 · 8勾/h");
   assert.equal(view.roles[0].stockTone, "ok");
-  assert.match(view.roles[0].stockDetail, /已见高星太鼓 11 张/);
-  assert.doesNotMatch(view.roles[0].stockDetail, /斗鱼/);
+  assert.equal(view.roles[0].stockDetail, "5★太鼓 · 8勾/h（余 18h）");
 
+  assert.equal(view.roles[1].utilizeLabel, "6★太鼓 · 67勾/次");
   assert.equal(view.roles[1].stockLabel, "生效中 · 余 2h37m");
   assert.equal(view.roles[1].stockTone, "ok");
 

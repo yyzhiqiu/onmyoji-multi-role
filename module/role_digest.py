@@ -114,7 +114,7 @@ _GOLD_PATTERNS = (
     re.compile(r"(\d+(?:\.\d+)?)\s*(万)?\s*金币"),
 )
 _STAR_RE = re.compile(r"([1-6])\s*[★星]")
-_RATE_RE = re.compile(r"(\d+)\s*/\s*h", re.IGNORECASE)
+_RATE_RE = re.compile(r"(\d+)\s*(?:[勾体]?\s*/\s*(?:h|次)|[勾体])", re.IGNORECASE)
 
 
 def _rotation_root(rotation_dir: Path | None = None) -> Path:

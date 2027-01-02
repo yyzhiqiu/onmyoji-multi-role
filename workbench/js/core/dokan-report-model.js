@@ -14,34 +14,60 @@ function parseOptionalNum(val) {
   return Number.isFinite(n) ? n : null;
 }
 
-function formatRemainingActivationStatus(statusText, act = null) {
-  const s = String(statusText || "").trim();
-  const aStar = act && Number.isFinite(Number(act.star)) && Number(act.star) > 0 ? Number(act.star) : null;
-  const aTypeCn = act ? String(act.card_type_cn || "").trim() : "";
-  const prefix = aStar && aTypeCn ? `${aStar}★${aTypeCn}` : "生效中";
-  const remSec = act ? parseOptionalNum(act.remaining_seconds) : null;
+function cardResourceUnit(cardType, cardTypeCn) {
+  const t = String(cardType || "").toLowerCase();
+  const cn = String(cardTypeCn || "");
+  if (t === "taiko" || cn.includes("太鼓")) return "勾";
+  if (t === "fish" || cn.includes("斗鱼")) return "体";
+  return "";
+}
 
+function formatRemainingShort(statusText, act = null) {
+  const remSec = act ? parseOptionalNum(act.remaining_seconds) : null;
   if (remSec !== null && remSec > 0) {
     const totalMin = Math.floor(remSec / 60);
     const hh = Math.floor(totalMin / 60);
     const mm = totalMin % 60;
-    if (hh > 0 && mm > 0) return `${prefix} · 余 ${hh}h${mm}m`;
-    if (hh > 0) return `${prefix} · 余 ${hh}h`;
-    if (mm > 0) return `${prefix} · 余 ${mm}m`;
-    return `${prefix} · 余 <1m`;
+    if (hh > 0 && mm > 0) return `余 ${hh}h${mm}m`;
+    if (hh > 0) return `余 ${hh}h`;
+    if (mm > 0) return `余 ${mm}m`;
+    return "余 <1m";
   }
-
-  if (!s) return "";
+  const s = String(statusText || "").trim();
   const m = s.match(/剩余\s*(\d{1,2}):(\d{2})/);
   if (m) {
     const hh = Number(m[1]);
     const mm = Number(m[2]);
-    if (hh > 0 && mm > 0) return `${prefix} · 余 ${hh}h${mm}m`;
-    if (hh > 0) return `${prefix} · 余 ${hh}h`;
-    if (mm > 0) return `${prefix} · 余 ${mm}m`;
+    if (hh > 0 && mm > 0) return `余 ${hh}h${mm}m`;
+    if (hh > 0) return `余 ${hh}h`;
+    if (mm > 0) return `余 ${mm}m`;
   }
-  if (s.toLowerCase() === "active") return aStar && aTypeCn ? `${aStar}★${aTypeCn}生效中` : "结界卡生效中";
-  if (/生效|激活|上卡成功/.test(s)) return aStar && aTypeCn ? `${aStar}★${aTypeCn}生效中` : "结界卡生效中";
+  return "";
+}
+
+function formatRemainingActivationStatus(statusText, act = null) {
+  const s = String(statusText || "").trim();
+  const aStar = act && Number.isFinite(Number(act.star)) && Number(act.star) > 0 ? Number(act.star) : null;
+  const aType = act ? String(act.card_type || "") : "";
+  const aTypeCn = act
+    ? String(act.card_type_cn || (aType === "taiko" ? "太鼓" : aType === "fish" ? "斗鱼" : "")).trim()
+    : "";
+  const aRate = act && Number.isFinite(Number(act.hourly_rate)) && Number(act.hourly_rate) > 0 ? Number(act.hourly_rate) : null;
+  const aUnit = cardResourceUnit(aType, aTypeCn);
+  const remShort = formatRemainingShort(s, act);
+
+  if (aTypeCn && aRate && aTypeCn !== "未知") {
+    return `${aStar ? `${aStar}★` : ""}${aTypeCn} · ${aRate}${aUnit}/h`;
+  }
+
+  const prefix = aStar && aTypeCn && aTypeCn !== "未知" ? `${aStar}★${aTypeCn}` : "生效中";
+  if (remShort) {
+    return `${prefix} · ${remShort}`;
+  }
+
+  if (!s) return "";
+  if (s.toLowerCase() === "active") return aStar && aTypeCn && aTypeCn !== "未知" ? `${aStar}★${aTypeCn}生效中` : "结界卡生效中";
+  if (/生效|激活|上卡成功/.test(s)) return aStar && aTypeCn && aTypeCn !== "未知" ? `${aStar}★${aTypeCn}生效中` : "结界卡生效中";
   if (s === "待续卡") return "待续卡";
   return s.length > 16 ? s.slice(0, 16) + "…" : s;
 }
@@ -206,11 +232,12 @@ export function buildDailyYieldView(digest, roles = []) {
     const u = row.utilize && typeof row.utilize === "object" ? row.utilize : {};
     const uType = String(u.card_type || "");
     const uTypeCn = String(u.card_type_cn || (uType === "taiko" ? "太鼓" : uType === "fish" ? "斗鱼" : ""));
+    const uUnit = cardResourceUnit(uType, uTypeCn);
     const uStar = Number.isFinite(Number(u.star)) && Number(u.star) > 0 ? Number(u.star) : null;
     const uRate = Number.isFinite(Number(u.hourly_rate)) && Number(u.hourly_rate) > 0 ? Number(u.hourly_rate) : null;
     let utilizeLabel = "暂无蹭卡记录";
     if (uTypeCn) {
-      utilizeLabel = `${uStar ? `${uStar}★` : ""}${uTypeCn}${uRate ? ` · ${uRate}/h` : ""}`;
+      utilizeLabel = `${uStar ? `${uStar}★` : ""}${uTypeCn}${uRate ? ` · ${uRate}${uUnit}/次` : ""}`;
     } else if (u.status) {
       utilizeLabel = String(u.status);
     }
@@ -260,12 +287,11 @@ export function buildDailyYieldView(digest, roles = []) {
       stockTone = "muted";
     }
 
-    const stockHintParts = [];
-    if (hsTaiko !== null) stockHintParts.push(`已见高星太鼓 ${hsTaiko} 张`);
-    if (hsFish !== null) stockHintParts.push(`已见高星斗鱼 ${hsFish} 张`);
-    const stockDetail = stockHintParts.length
-      ? `${stockLabel}（${stockHintParts.join("，")}）`
-      : stockLabel;
+    const remShort = formatRemainingShort(act.status, act);
+    const stockDetail =
+      remShort && !stockLabel.includes(remShort)
+        ? `${stockLabel}（${remShort}）`
+        : stockLabel;
 
     const resRaw = row.resources && typeof row.resources === "object" ? row.resources : null;
     const resDelta = resRaw && resRaw.delta_1d && typeof resRaw.delta_1d === "object" ? resRaw.delta_1d : {};

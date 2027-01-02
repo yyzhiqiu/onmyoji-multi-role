@@ -219,6 +219,54 @@ function buildKpis(windowed, latestRow, activeMetric) {
   });
 }
 
+function layoutEndLabels(seriesList, padTop, baseY, minGap = 13.5) {
+  const raw = [];
+  for (const s of seriesList) {
+    if (!s.points || !s.points.length) continue;
+    const lastPt = s.points[s.points.length - 1];
+    const chars = Array.from(String(s.label || ""));
+    const shortLabel = chars.length > 5 ? chars.slice(0, 5).join("") + "…" : chars.join("");
+    raw.push({
+      pid: s.pid,
+      label: shortLabel,
+      fullLabel: String(s.label || ""),
+      colorIndex: s.colorIndex,
+      anchorX: lastPt.x,
+      anchorY: lastPt.y,
+      x: Math.round((lastPt.x + 8) * 10) / 10,
+      y: lastPt.y,
+    });
+  }
+  if (!raw.length) return [];
+  raw.sort((a, b) => a.anchorY - b.anchorY || a.colorIndex - b.colorIndex);
+
+  const minY = padTop - 2;
+  const maxY = baseY - 2;
+  const effGap = raw.length > 1 ? Math.min(minGap, (maxY - minY) / (raw.length - 1)) : minGap;
+
+  raw[0].y = Math.max(minY, Math.min(maxY, raw[0].y));
+  for (let i = 1; i < raw.length; i++) {
+    raw[i].y = Math.max(raw[i].y, raw[i - 1].y + effGap);
+  }
+  if (raw[raw.length - 1].y > maxY) {
+    raw[raw.length - 1].y = maxY;
+    for (let i = raw.length - 2; i >= 0; i--) {
+      raw[i].y = Math.min(raw[i].y, raw[i + 1].y - effGap);
+    }
+  }
+  if (raw[0].y < minY) {
+    raw[0].y = minY;
+    for (let i = 1; i < raw.length; i++) {
+      raw[i].y = Math.max(raw[i].y, raw[i - 1].y + effGap);
+    }
+  }
+  return raw.map((item) => ({
+    ...item,
+    y: Math.round(item.y * 10) / 10,
+    needsLeader: Math.abs(item.y - item.anchorY) >= 2.5,
+  }));
+}
+
 export function buildResourceChartModel(payload, opts = {}) {
   const metric = RESOURCE_METRICS.some((m) => m.key === opts.metric) ? opts.metric : "jade";
   const days = Number(opts.days) === 7 ? 7 : 30;
@@ -227,7 +275,8 @@ export function buildResourceChartModel(payload, opts = {}) {
   const width = 440;
   const height = 246;
   const padLeft = 48;
-  const padRight = 14;
+  const isCompareLayout = pid === "all";
+  const padRight = isCompareLayout ? 64 : 14;
   const padTop = 18;
   const padBottom = 28;
   const plotW = width - padLeft - padRight;
@@ -258,6 +307,7 @@ export function buildResourceChartModel(payload, opts = {}) {
       kpis: emptyKpis,
       points: [],
       seriesList: [],
+      endLabels: [],
       dates: [],
       yTicks: [],
       xLabels: [],
@@ -294,6 +344,7 @@ export function buildResourceChartModel(payload, opts = {}) {
         kpis,
         points: [],
         seriesList: [],
+        endLabels: [],
         dates: [],
         yTicks: [],
         xLabels: [],
@@ -439,6 +490,7 @@ export function buildResourceChartModel(payload, opts = {}) {
       kpis,
       points: [],
       seriesList: [],
+      endLabels: [],
       dates: [],
       yTicks: [],
       xLabels: [],
@@ -520,6 +572,7 @@ export function buildResourceChartModel(payload, opts = {}) {
   });
 
   const yTicks = buildYTicks(metric, yMin, yMax, ySpan, padTop, plotH);
+  const endLabels = layoutEndLabels(seriesList, padTop, baseY);
 
   return {
     mode: "compare",
@@ -532,6 +585,7 @@ export function buildResourceChartModel(payload, opts = {}) {
     kpis,
     points: [],
     seriesList,
+    endLabels,
     dates: dateBuckets,
     yTicks,
     xLabels: buildXLabels(dateBuckets),

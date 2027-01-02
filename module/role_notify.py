@@ -763,17 +763,24 @@ def build_daily_digest_message(
 
         u = row.get('utilize') or {}
         u_type = u.get('card_type_cn') or u.get('card_type') or '未记录'
+        u_unit = '勾' if u_type == '太鼓' else ('体' if u_type == '斗鱼' else '')
         u_star = f'{u["star"]}★' if u.get('star') else ''
-        u_rate = f'{u["hourly_rate"]}/h' if u.get('hourly_rate') else ''
+        u_rate = f'{u["hourly_rate"]}{u_unit}/次' if u.get('hourly_rate') else ''
         u_desc = ' '.join(p for p in (u_star + u_type if u_star and u_type != '未记录' else u_type, u_rate) if p)
 
         act = row.get('activation') or {}
-        hs_parts = []
-        if act.get('high_star_taiko') is not None:
-            hs_parts.append(f'高星太鼓{act["high_star_taiko"]}')
-        if act.get('high_star_fish') is not None:
-            hs_parts.append(f'高星斗鱼{act["high_star_fish"]}')
-        stock_desc = '/'.join(hs_parts) if hs_parts else (act.get('status') or '正常')
+        a_type = act.get('card_type_cn') or ''
+        a_unit = '勾' if a_type == '太鼓' else ('体' if a_type == '斗鱼' else '')
+        a_star = f'{act["star"]}★' if act.get('star') else ''
+        a_rate = f'{act["hourly_rate"]}{a_unit}/h' if act.get('hourly_rate') else ''
+        if a_type and a_type != '未知' and a_rate:
+            stock_desc = f'{a_star}{a_type} {a_rate}'
+        elif act.get('status'):
+            stock_desc = str(act['status'])
+        elif act.get('enabled') is False:
+            stock_desc = '未开启'
+        else:
+            stock_desc = '正常'
         if act.get('depleted'):
             stock_desc += ' [已耗尽]'
         elif act.get('low_stock'):

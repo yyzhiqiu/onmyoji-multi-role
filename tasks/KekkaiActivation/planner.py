@@ -68,6 +68,53 @@ def parse_preview_exp(text: str | None) -> int | None:
     return int(m.group(1)) if m else None
 
 
+def parse_active_card_detail(text: str | None) -> dict[str, object]:
+    """Parse active realm card type, star (via hourly EXP), and hourly rate from detail OCR text."""
+    raw = str(text or "").replace(" ", "")
+    if not raw:
+        return {}
+    card_type = ""
+    rate = 0
+    m_jade = re.search(r"勾玉\D{0,4}(\d{1,2})(?!\d)", raw)
+    m_ap = re.search(r"体力\D{0,4}(\d{1,2})(?!\d)", raw)
+    if "太鼓" in raw or m_jade:
+        card_type = "太鼓"
+        if m_jade:
+            rate = int(m_jade.group(1))
+    elif "斗鱼" in raw or m_ap:
+        card_type = "斗鱼"
+        if m_ap:
+            rate = int(m_ap.group(1))
+    elif "太阴" in raw:
+        card_type = "太阴"
+    elif "伞室内" in raw:
+        card_type = "伞室内"
+    if not card_type:
+        return {}
+
+    star = 0
+    exp = parse_preview_exp(raw)
+    if exp is not None:
+        if exp >= 2200:
+            star = 6
+        elif exp >= 1800:
+            star = 5
+        elif exp >= 1400:
+            star = 4
+        elif exp >= 1000:
+            star = 3
+        elif exp >= 600:
+            star = 2
+        elif exp > 0:
+            star = 1
+
+    return {
+        "card_type": card_type,
+        "star": star,
+        "hourly_rate": rate,
+    }
+
+
 def duration_matches_star(delta: timedelta, target_star: int) -> bool:
     """Verify preview card duration is consistent with ``target_star``."""
     if target_star == 6:

@@ -114,6 +114,14 @@ class TestR3KekkaiInventoryAndProtection(unittest.TestCase):
             self.assertTrue(pl.is_high_star_demount_protected(5, "斗鱼"))
             self.assertFalse(pl.is_high_star_demount_protected(4, "太鼓"))
             self.assertTrue(pl.is_high_star_demount_protected(None, "太鼓"))
+            self.assertEqual(
+                pl.parse_active_card_detail("太鼓17小时式神经验+2000/h勾玉+7/h"),
+                {"card_type": "太鼓", "star": 5, "hourly_rate": 7},
+            )
+            self.assertEqual(
+                pl.parse_active_card_detail("斗鱼26小时式神经验+2400/h体力每小时+18"),
+                {"card_type": "斗鱼", "star": 6, "hourly_rate": 18},
+            )
 
         class _ShikigamiClass(enum.Enum):
             N = "N"

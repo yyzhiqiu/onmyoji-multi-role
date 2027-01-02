@@ -112,4 +112,39 @@ test("buildResourceChartModel builds KPIs, SVG path, and 7d/30d filtering cleanl
   // 3+ point paths use smooth monotone cubic Bezier curves and 4 crisp Y ticks
   assert.ok(cmp.seriesList[0].linePath.includes(" C"));
   assert.equal(cmp.yTicks.length, 4);
+  // End-node role labels exist for every series with non-overlapping Y coordinates
+  assert.equal(cmp.endLabels.length, 2);
+  assert.equal(cmp.viewBox.padRight, 64);
+
+  // Close values (e.g. 35,817 vs 34,882) are automatically separated vertically without overlapping
+  const tightPayload = {
+    days: 7,
+    dates: ["2027-01-01", "2027-01-02"],
+    roles: [
+      { id: PID_A, name: "角色甲", zone: "一区" },
+      { id: PID_B, name: "角色乙名字超长", zone: "一区" },
+    ],
+    by_role: {
+      [PID_A]: {
+        pid: PID_A,
+        role_name: "角色甲",
+        series: [
+          { date: "2027-01-01", ap: 20000 },
+          { date: "2027-01-02", ap: 35817 },
+        ],
+      },
+      [PID_B]: {
+        pid: PID_B,
+        role_name: "角色乙名字超长",
+        series: [
+          { date: "2027-01-01", ap: 20000 },
+          { date: "2027-01-02", ap: 35700 },
+        ],
+      },
+    },
+  };
+  const tight = buildResourceChartModel(tightPayload, { pid: "all", metric: "ap", days: 7 });
+  assert.equal(tight.endLabels.length, 2);
+  assert.ok(Math.abs(tight.endLabels[1].y - tight.endLabels[0].y) >= 13);
+  assert.equal(tight.endLabels.find((l) => l.pid === PID_B).label, "角色乙名字…");
 });

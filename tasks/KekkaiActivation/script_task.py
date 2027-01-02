@@ -54,6 +54,7 @@ try:
         card_search_plan as _plan_cards,
         duration_matches_star as _plan_duration_matches_star,
         exp_matches_star as _plan_exp_matches_star,
+        parse_active_card_detail as _plan_parse_active_card_detail,
         parse_preview_exp as _plan_parse_preview_exp,
         parse_preview_hours as _plan_parse_preview_hours,
         star_rule_label as _plan_star_rule_label,
@@ -70,6 +71,7 @@ except ImportError:
     _plan_cards = _pl_mod.card_search_plan
     _plan_duration_matches_star = _pl_mod.duration_matches_star
     _plan_exp_matches_star = _pl_mod.exp_matches_star
+    _plan_parse_active_card_detail = _pl_mod.parse_active_card_detail
     _plan_parse_preview_exp = _pl_mod.parse_preview_exp
     _plan_parse_preview_hours = _pl_mod.parse_preview_hours
     _plan_star_rule_label = _pl_mod.star_rule_label
@@ -401,7 +403,25 @@ class ScriptTask(KU, KekkaiActivationAssets):
             remaining_seconds = int(delta.total_seconds())
             self.result_message += '，未读到倒计时，5分钟后复查'
         logger.info(self.result_message)
-        selected_meta = getattr(self, '_last_selected_card', None) or {}
+        selected_meta = dict(getattr(self, '_last_selected_card', None) or {})
+        if not newly_activated and not selected_meta.get('hourly_rate'):
+            img = getattr(getattr(self, 'device', None), 'image', None)
+            if img is not None and getattr(img, 'shape', None) is not None:
+                try:
+                    from module.ocr.models import get_ocr_model
+                    mbox = clamp_roi(img.shape, 668, 240, 1050, 397)
+                    if mbox is not None:
+                        x1, y1, x2, y2 = mbox
+                        detail = img[y1:y2, x1:x2]
+                        lines = get_ocr_model().detect_and_ocr(detail[:, :, ::-1].copy())
+                        text = ''.join(getattr(item, 'ocr_text', '').replace(' ', '') for item in lines)
+                        parsed = _plan_parse_active_card_detail(text)
+                        if parsed:
+                            selected_meta.update({k: v for k, v in parsed.items() if v})
+                except CRITICAL_TASK_EXCEPTIONS:
+                    raise
+                except Exception:
+                    pass
         active_card = {
             'card_type': selected_meta.get('card_type', ''),
             'star': int(selected_meta.get('star', 0) or 0),

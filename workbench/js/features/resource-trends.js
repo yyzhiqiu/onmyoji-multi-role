@@ -141,6 +141,20 @@ function buildCompareSvgHtml(model, activeDateIdx, animate) {
     })
     .join("");
 
+  const endLabelsHtml = (Array.isArray(model.endLabels) ? model.endLabels : [])
+    .map((lb) => {
+      const cls = `rt-s${lb.colorIndex}`;
+      const lx = isSingleDay ? lb.anchorX + 11 : lb.x;
+      const leaderHtml = lb.needsLeader
+        ? `<path class="rt-end-leader ${cls}" d="M${(lb.anchorX + 4.5).toFixed(1)} ${lb.anchorY} L${(lx - 2).toFixed(1)} ${lb.y}"/>`
+        : "";
+      return (
+        leaderHtml +
+        `<text class="rt-end-lbl ${cls}" x="${lx.toFixed(1)}" y="${(lb.y + 3.2).toFixed(1)}" text-anchor="start">${esc(lb.label)}</text>`
+      );
+    })
+    .join("");
+
   const colW = dates.length > 1 ? plotW / (dates.length - 1) : plotW;
   const hitColsHtml = dates
     .map((d, idx) => {
@@ -160,6 +174,7 @@ function buildCompareSvgHtml(model, activeDateIdx, animate) {
     gridHtml +
     crosshairHtml +
     linesHtml +
+    endLabelsHtml +
     hitColsHtml +
     xAxisHtml +
     `</svg>`
