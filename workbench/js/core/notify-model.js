@@ -3,6 +3,8 @@ const SPLIT_RE = /[\s,;，；]+/;
 
 export const MAX_RECIPIENTS_PER_LIST = 20;
 export const DEFAULT_BODY_PREFIX = "请立刻在主聊天通知我以下异常，只描述现象：";
+export const DEFAULT_DAILY_DIGEST_TIME = "21:30";
+const HHMM_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
 
 export const NOTIFY_MODES = [
   { key: "inherit", label: "跟随全局" },
@@ -24,6 +26,7 @@ export const DEFAULT_EVENT_CATALOG = [
   { key: "task_skipped", label: "任务异常跳过本轮" },
   { key: "oom_kill", label: "容器内存不足强杀任务" },
   { key: "card_depleted", label: "结界卡耗尽（未找到可用结界卡）" },
+  { key: "daily_digest", label: "每日多号收益汇总日报" },
 ];
 
 export function isValidEmail(addr) {
@@ -158,6 +161,10 @@ export function createDraftFromServer(serverCfg) {
       ? String(src.body_prefix)
       : DEFAULT_BODY_PREFIX,
     cooldown_minutes: Math.round(cooldownSec / 60),
+    daily_digest_enabled: Boolean(src.daily_digest_enabled),
+    daily_digest_time: HHMM_RE.test(String(src.daily_digest_time || "").trim())
+      ? String(src.daily_digest_time).trim()
+      : DEFAULT_DAILY_DIGEST_TIME,
     recipients: parseEmailInput(src.recipients || []).valid,
     events,
     event_catalog: catalog,
@@ -178,6 +185,10 @@ export function validateAndBuildNotifyPayload(draft, roles = []) {
   const cooldownMin = Number(draft.cooldown_minutes);
   if (!Number.isFinite(cooldownMin) || cooldownMin < 0 || cooldownMin > 1440) {
     return { ok: false, error: "冷却时间须在 0–1440 分钟之间" };
+  }
+  const digestTime = String(draft.daily_digest_time || DEFAULT_DAILY_DIGEST_TIME).trim() || DEFAULT_DAILY_DIGEST_TIME;
+  if (!HHMM_RE.test(digestTime)) {
+    return { ok: false, error: "每日汇总时间格式无效，应为 HH:MM（00:00–23:59）" };
   }
 
   const parsedGlobal = parseEmailInput(draft.recipients || []);
@@ -217,15 +228,19 @@ export function validateAndBuildNotifyPayload(draft, roles = []) {
   }
 
   const hasPassword = Boolean(String(draft.password || "").trim() || draft.password_set);
-  if (draft.enabled) {
+  const digestEnabled = Boolean(draft.daily_digest_enabled);
+  if (draft.enabled || digestEnabled) {
     if (!host || !user || !hasPassword) {
-      return { ok: false, error: "启用邮件告警前，请先在下方「发件 SMTP 服务器」填写服务器、发件邮箱与授权码" };
+      return { ok: false, error: "启用邮件告警或每日汇总前，请先在下方「发件 SMTP 服务器」填写服务器、发件邮箱与授权码" };
     }
     const hasAnyRoleRecip = Object.values(cleanOverrides).some(
       (ov) => (ov.mode === "override" || ov.mode === "append") && ov.recipients.length > 0,
     );
     if (!parsedGlobal.valid.length && !hasAnyRoleRecip) {
       return { ok: false, error: "请至少配置 1 个全局收件邮箱或角色专属收件邮箱" };
+    }
+    if (digestEnabled && !parsedGlobal.valid.length) {
+      return { ok: false, error: "启用每日收益汇总邮件前，请至少配置 1 个全局收件邮箱" };
     }
   }
 
@@ -238,6 +253,8 @@ export function validateAndBuildNotifyPayload(draft, roles = []) {
     sender_name: String(draft.sender_name || "").trim(),
     body_prefix: String(draft.body_prefix ?? DEFAULT_BODY_PREFIX).trim(),
     cooldown_seconds: Math.round(cooldownMin * 60),
+    daily_digest_enabled: digestEnabled,
+    daily_digest_time: digestTime,
     recipients: parsedGlobal.valid,
     events: { ...(draft.events || {}) },
     role_overrides: cleanOverrides,

@@ -13,6 +13,7 @@
 <link rel="stylesheet" href="./css/components.css" />
 <link rel="stylesheet" href="./css/picker.css" />
 <link rel="stylesheet" href="./css/roleview.css" />
+<link rel="stylesheet" href="./css/dokan-report.css" />
 </head>
 <body>
 <div class="auth-banner" id="authBanner" role="alert" hidden>
@@ -33,6 +34,7 @@
       <div class="tools-menu-wrap" id="toolsMenuWrap">
         <button type="button" class="tools-btn" id="btnToolsMenu" aria-haspopup="menu" aria-expanded="false" aria-label="更多工具" title="批量矩阵、邮件通知、角色管理"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/></svg></button>
         <div class="tools-menu" id="toolsMenu" role="menu" aria-label="更多工具">
+          <button type="button" class="tm-item" id="btnDokanReport" role="menuitem"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3v18h18"/><path d="M7 14l4-4 3 3 5-6"/></svg><span>道馆战报 &amp; 收益</span></button>
           <button type="button" class="tm-item" id="btnMatrix" role="menuitem"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg><span>批量任务矩阵</span></button>
           <button type="button" class="tm-item" id="btnNotify" role="menuitem"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg><span>邮件告警通知</span></button>
           <button type="button" class="tm-item" id="btnManage" role="menuitem"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7 15 5 5 5-5"/><path d="m7 9 5-5 5 5"/></svg><span id="manageLabel">管理角色排序</span></button>
@@ -77,6 +79,7 @@
       <div class="digest-acc acc-wrap" id="digestAcc"><div class="acc-in">
         <section class="digest-card" id="digestCard" aria-label="任务进度明细" hidden></section>
       </div></div>
+      <section class="yield-summary-card" id="yieldSummaryCard" aria-label="多号日常收益总账" hidden></section>
       <div class="picker-main">
         <div class="work-head">
           <nav class="tabs" id="tabBar" role="tablist" aria-label="调度视图">
@@ -270,6 +273,19 @@
   <div class="sheet-links">
     <span class="sp"></span>
     <button type="button" id="notifyClose">关闭</button>
+  </div>
+</aside>
+
+<aside class="sheet sheet-wide" id="dokanSheet" role="dialog" aria-modal="true" aria-labelledby="dokanTitle" hidden>
+  <div class="grab" aria-hidden="true"></div>
+  <h2 id="dokanTitle">道馆战报 &amp; 收益对比</h2>
+  <div class="who-line" id="dokanSub">按天与角色查看两场道馆、10分钟大退命中率、各阶段截图时间轴与收益对比</div>
+  <p class="sheet-err" id="dokanError" role="alert" hidden></p>
+  <div id="dokanBody"></div>
+  <div class="sheet-links">
+    <button type="button" id="dokanRefresh">刷新战报</button>
+    <span class="sp"></span>
+    <button type="button" id="dokanClose">关闭</button>
   </div>
 </aside>
 

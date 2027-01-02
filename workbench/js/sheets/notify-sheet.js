@@ -22,6 +22,7 @@ const ctx = {
   loading: false,
   saving: false,
   testingKey: "",
+  sendingDigest: false,
   dirty: false,
   smtpOpen: false,
   focusPid: null,
@@ -209,6 +210,21 @@ function renderNotifySheet() {
     `</section>` +
 
     `<section class="nt-sec">` +
+    `<div class="nt-sec-hd"><span>每日收益汇总日报</span><span class="nt-sec-hint">按 Asia/Shanghai 每天定时汇总多号太鼓/斗鱼、库存预警与道馆战报</span></div>` +
+    `<div class="nt-digest-row">` +
+    `<div class="nt-digest-main">` +
+    `<div class="nt-master-t">启用每日定时汇总邮件</div>` +
+    `<div class="nt-master-s">每天到达设定时刻自动发往全局收件邮箱（每日最多自动发 1 封）</div>` +
+    `</div>` +
+    `<button type="button" class="switch" id="ntDailyDigestSw" role="switch" aria-checked="${d.daily_digest_enabled ? "true" : "false"}" aria-label="启用每日定时汇总邮件"><span class="pill"></span></button>` +
+    `</div>` +
+    `<div class="nt-grid-2 nt-digest-controls">` +
+    `<label class="nt-field"><span class="nt-fl">每日发送时间（北京时间）</span><input type="time" class="nt-input" id="ntDailyDigestTime" value="${esc(d.daily_digest_time || "21:30")}" /></label>` +
+    `<div class="nt-digest-act-wrap"><button type="button" class="nt-add-btn" id="ntSendDigestBtn"${ctx.saving || Boolean(ctx.testingKey) || ctx.sendingDigest ? " disabled" : ""}>${ctx.sendingDigest ? "发送中…" : ctx.dirty ? "保存并立即发送今日日报" : "立即发送今日日报"}</button></div>` +
+    `</div>` +
+    `</section>` +
+
+    `<section class="nt-sec">` +
     `<div class="nt-sec-hd"><span>告警类型与防刷屏设置</span></div>` +
     `<div class="nt-ev-list">${eventChipsHtml}</div>` +
     `<div class="nt-grid-2">` +
@@ -232,7 +248,7 @@ function renderNotifySheet() {
     `</div>` +
     `</details>`;
 
-  const busy = ctx.saving || Boolean(ctx.testingKey);
+  const busy = ctx.saving || Boolean(ctx.testingKey) || ctx.sendingDigest;
   const globalTesting = ctx.testingKey === "global";
   acts.innerHTML =
     `<button type="button" class="btn-sub" id="ntTestGlobal"${busy ? " disabled" : ""}>${globalTesting ? "发送中…" : ctx.dirty ? "保存并测全局" : "测试全局发件"}</button>` +
@@ -300,6 +316,30 @@ async function triggerTestEmail(pid = "") {
   }
 }
 
+async function triggerDailyDigestSend() {
+  showErrMsg("");
+  const hasPending = Boolean(
+    ctx.pendingGlobalText.trim() ||
+      Object.values(ctx.pendingRoleText).some((v) => String(v || "").trim()),
+  );
+  if (ctx.dirty || hasPending) {
+    const ok = await persistSettings({ silentToast: true });
+    if (!ok) return;
+  }
+  ctx.sendingDigest = true;
+  renderNotifySheet();
+  try {
+    const res = await api.fetchJSON("/role-catalog/notify/daily-digest", "POST", {});
+    const list = Array.isArray(res && res.recipients) ? res.recipients : [];
+    toast(`今日收益日报已发往 ${list.length} 个邮箱：${list.join("、")}`);
+  } catch (e) {
+    showErrMsg((e && e.message) || "发送今日日报失败");
+  } finally {
+    ctx.sendingDigest = false;
+    renderNotifySheet();
+  }
+}
+
 let notifyOpenSeq = 0;
 
 export async function openNotifySheet(focusPid = null) {
@@ -309,6 +349,7 @@ export async function openNotifySheet(focusPid = null) {
   ctx.loading = true;
   ctx.saving = false;
   ctx.testingKey = "";
+  ctx.sendingDigest = false;
   ctx.dirty = false;
   ctx.pendingGlobalText = "";
   ctx.pendingRoleText = Object.create(null);
@@ -366,6 +407,18 @@ export function initNotifySheet() {
         ctx.draft.enabled = !ctx.draft.enabled;
         ctx.dirty = true;
         renderNotifySheet();
+        return;
+      }
+
+      if (e.target.closest("#ntDailyDigestSw")) {
+        ctx.draft.daily_digest_enabled = !ctx.draft.daily_digest_enabled;
+        ctx.dirty = true;
+        renderNotifySheet();
+        return;
+      }
+
+      if (e.target.closest("#ntSendDigestBtn")) {
+        triggerDailyDigestSend();
         return;
       }
 
@@ -464,6 +517,11 @@ export function initNotifySheet() {
       }
       if (t.id === "ntBodyPrefix") {
         ctx.draft.body_prefix = t.value;
+        ctx.dirty = true;
+        return;
+      }
+      if (t.id === "ntDailyDigestTime") {
+        ctx.draft.daily_digest_time = t.value;
         ctx.dirty = true;
         return;
       }

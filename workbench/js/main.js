@@ -4,7 +4,7 @@ import { findDiagnosticShots, getRoleDiagnostics } from "./core/ops-model.js";
 import { hasNotice } from "./core/selectors.js";
 import { closeFilterMenu, initActivityPane, renderActivity } from "./features/activity-pane.js";
 import { configureCtrlCard, initCtrlCard, renderCtrlCard, renderHeartbeat } from "./features/ctrl-card.js";
-import { initOverviewChrome, renderProgressPanel } from "./features/overview-widgets.js";
+import { initOverviewChrome, refreshDailyYieldCard, renderProgressPanel } from "./features/overview-widgets.js";
 import { initPreview, openPreviewAndScroll, setPreviewOpen } from "./features/preview.js";
 import { renderQueue } from "./features/queue-pane.js";
 import {
@@ -66,6 +66,7 @@ import {
   openShotGallery,
 } from "./sheets/check-sheet.js";
 import { initCopySheet, openCopySheet } from "./sheets/copy-sheet.js";
+import { initDokanSheet, openDokanSheet } from "./sheets/dokan-sheet.js";
 import { initLogSheet, openLogSheet } from "./sheets/log-sheet.js";
 import {
   configureMatrixSheet,
@@ -398,6 +399,12 @@ function bindGlobalClicks() {
       return;
     }
 
+    const dkOpen = e.target.closest("[data-open-dokan-report]");
+    if (dkOpen) {
+      openDokanSheet();
+      return;
+    }
+
     const rfChip = e.target.closest("[data-role-filter]");
     if (rfChip) {
       const nextRf = rfChip.getAttribute("data-role-filter");
@@ -637,6 +644,14 @@ function bindGlobalKeyboardAndToolbar() {
     });
   }
 
+  const btnDokanReport = $("btnDokanReport");
+  if (btnDokanReport) {
+    btnDokanReport.addEventListener("click", () => {
+      closeToolsMenu();
+      openDokanSheet();
+    });
+  }
+
   const btnNotify = $("btnNotify");
   if (btnNotify) {
     btnNotify.addEventListener("click", () => {
@@ -667,7 +682,7 @@ function bindGlobalKeyboardAndToolbar() {
       btnRefresh.disabled = true;
       btnRefresh.classList.add("spinning");
       try {
-        await refreshAll(false);
+        await Promise.all([refreshAll(false), refreshDailyYieldCard(true)]);
         toast("已同步最新状态");
       } catch (_) {
       } finally {
@@ -769,6 +784,7 @@ async function boot() {
   initCopySheet();
   initQuietSheet();
   initNotifySheet();
+  initDokanSheet();
   initLogSheet();
   initMatrixSheet();
   initRenameModal();

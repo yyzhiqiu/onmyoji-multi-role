@@ -170,6 +170,9 @@ export function createApiClient({
     diagShotUrl(pid, task, at) {
       return `${cleanBase}/rp/${encodeURIComponent(pid)}/diagnostic/${encodeURIComponent(task)}?t=${at || Date.now()}`;
     },
+    dokanShotUrl(filename) {
+      return `${cleanBase}/role-catalog/dokan-shot/${encodeURIComponent(filename)}`;
+    },
     reauthQrUrl(pid, seq, full, t) {
       return `${cleanBase}/rp/${encodeURIComponent(pid)}/reauth/qr?seq=${encodeURIComponent(seq || 0)}&full=${full ? "1" : "0"}&t=${t || Date.now()}`;
     },

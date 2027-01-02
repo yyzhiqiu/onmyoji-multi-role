@@ -129,6 +129,8 @@ class NotifySettingsBody(BaseModel):
     sender_name: StrictStr = ''
     body_prefix: StrictStr | None = None
     cooldown_seconds: int = 1800
+    daily_digest_enabled: bool = False
+    daily_digest_time: StrictStr = '21:30'
     recipients: list[StrictStr] = []
     events: dict[StrictStr, bool] = {}
     role_overrides: dict[StrictStr, NotifyRoleOverride] = {}
@@ -136,6 +138,10 @@ class NotifySettingsBody(BaseModel):
 
 class NotifyTestBody(BaseModel):
     pid: StrictStr = ''
+
+
+class DailyDigestSendBody(BaseModel):
+    date: StrictStr = ''
 
 
 @router.get('/role-catalog/notify')
@@ -158,6 +164,8 @@ def put_notify_settings(body: NotifySettingsBody):
         'sender_name': body.sender_name,
         'body_prefix': body.body_prefix,
         'cooldown_seconds': body.cooldown_seconds,
+        'daily_digest_enabled': body.daily_digest_enabled,
+        'daily_digest_time': body.daily_digest_time,
         'recipients': list(body.recipients),
         'events': dict(body.events),
         'role_overrides': {
@@ -170,8 +178,9 @@ def put_notify_settings(body: NotifySettingsBody):
     except ValueError as exc:
         raise HTTPException(400, str(exc))
     _log.info(
-        'notify settings updated: enabled=%s global_recipients=%d role_overrides=%d',
+        'notify settings updated: enabled=%s daily_digest=%s global_recipients=%d role_overrides=%d',
         saved['enabled'],
+        saved.get('daily_digest_enabled'),
         len(saved['recipients']),
         len(saved['role_overrides']),
     )
@@ -199,6 +208,59 @@ async def test_notify_settings(body: NotifyTestBody | None = Body(default=None))
         raise HTTPException(400, str(exc))
     except RuntimeError as exc:
         raise HTTPException(502, str(exc))
+
+
+@router.post('/role-catalog/notify/daily-digest')
+async def trigger_daily_digest_email(body: DailyDigestSendBody | None = Body(default=None)):
+    from module import role_notify
+    target_date = (body.date if body else '').strip()
+    if target_date and not re.fullmatch(r'\d{4}-\d{2}-\d{2}', target_date):
+        raise HTTPException(400, '无效日期格式，应为 YYYY-MM-DD')
+    try:
+        return await asyncio.to_thread(
+            role_notify.send_daily_digest,
+            date=target_date,
+            force=True,
+            sync=True,
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(502, str(exc))
+
+
+@router.get('/role-catalog/dokan-report')
+def get_dokan_report(days: int = 14, pid: str = '', date: str = ''):
+    from module import role_digest
+    clean_pid = str(pid or '').strip()
+    clean_date = str(date or '').strip()
+    if clean_pid and not profiles.PATTERN.fullmatch(clean_pid):
+        raise HTTPException(400, '无效角色')
+    if clean_date and not re.fullmatch(r'\d{4}-\d{2}-\d{2}', clean_date):
+        raise HTTPException(400, '无效日期格式')
+    eff_days = max(1, min(60, int(days or 14)))
+    return role_digest.build_dokan_report(days=eff_days, pid=clean_pid, date=clean_date)
+
+
+@router.get('/role-catalog/daily-digest')
+def get_daily_digest(date: str = ''):
+    from module import role_digest
+    clean_date = str(date or '').strip()
+    if clean_date and not re.fullmatch(r'\d{4}-\d{2}-\d{2}', clean_date):
+        raise HTTPException(400, '无效日期格式')
+    return role_digest.build_daily_yield_digest(date=clean_date)
+
+
+@router.get('/role-catalog/dokan-shot/{filename}')
+def get_dokan_shot(filename: str):
+    from module import role_digest
+    if not re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{6}_[A-Za-z0-9_-]+\.(jpg|png)', filename or ''):
+        raise HTTPException(400, '无效截图文件名')
+    path = role_digest.resolve_dokan_shot_path(filename)
+    if path is None:
+        raise HTTPException(404, '暂无战报截图')
+    media = 'image/jpeg' if path.suffix.lower() == '.jpg' else 'image/png'
+    return FileResponse(path, media_type=media, headers={'Cache-Control': 'private, no-store'})
 
 
 def known(pid: str):

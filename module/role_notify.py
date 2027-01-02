@@ -22,6 +22,7 @@ import threading
 import time
 from typing import Any
 
+from module.role_clock import now_shanghai, to_shanghai
 from module.role_store import D, database
 
 try:
@@ -35,10 +36,13 @@ _MAX_COOLDOWN_SECONDS = 86400
 _MAX_ATTACHMENT_BYTES = 2 * 1024 * 1024
 _MAX_RECIPIENTS_PER_LIST = 20
 _DEFAULT_BODY_PREFIX = '请立刻在主聊天通知我以下异常，只描述现象：'
+_DEFAULT_DAILY_DIGEST_TIME = '21:30'
+_DAILY_DIGEST_RETRY_COOLDOWN_SECONDS = 1200  # 20 minutes on transient SMTP failure
 
 _EMAIL_RE = re.compile(r'^[^@\s<>",;:\r\n]+@[^@\s<>",;:\r\n]+\.[^@\s<>",;:\r\n]{2,}$')
 _PID_RE = re.compile(r'^r[0-9a-f]{24}$')
 _SPLIT_EMAIL_RE = re.compile(r'[\s,;，；]+')
+_HHMM_RE = re.compile(r'^([01]\d|2[0-3]):([0-5]\d)$')
 
 VALID_OVERRIDE_MODES = frozenset({'inherit', 'append', 'override', 'mute'})
 
@@ -49,6 +53,7 @@ ALERT_EVENT_KEYS = (
     'task_skipped',
     'oom_kill',
     'card_depleted',
+    'daily_digest',
 )
 
 EVENT_TITLES = {
@@ -58,6 +63,7 @@ EVENT_TITLES = {
     'task_skipped': '任务异常跳过本轮',
     'oom_kill': '容器内存不足强杀任务',
     'card_depleted': '结界卡耗尽（未找到可用结界卡）',
+    'daily_digest': '每日多号收益汇总日报',
     'test': '模拟告警连通性测试',
 }
 
@@ -246,6 +252,9 @@ def _normalize_loaded_config(cfg: dict[str, Any]) -> dict[str, Any]:
         else _DEFAULT_BODY_PREFIX
     )
 
+    raw_digest_time = str(cfg.get('daily_digest_time') or _DEFAULT_DAILY_DIGEST_TIME).strip()
+    digest_time = raw_digest_time if _HHMM_RE.fullmatch(raw_digest_time) else _DEFAULT_DAILY_DIGEST_TIME
+
     return {
         'enabled': bool(cfg.get('enabled', False)),
         'smtp_host': str(cfg.get('smtp_host') or '').strip(),
@@ -257,6 +266,8 @@ def _normalize_loaded_config(cfg: dict[str, Any]) -> dict[str, Any]:
         'body_prefix': body_prefix,
         'recipients': parse_email_list(cfg.get('recipients'), strict=False),
         'cooldown_seconds': cooldown,
+        'daily_digest_enabled': bool(cfg.get('daily_digest_enabled', False)),
+        'daily_digest_time': digest_time,
         'events': normalize_events(cfg.get('events')),
         'role_overrides': normalize_role_overrides(cfg.get('role_overrides'), strict=False),
     }
@@ -292,6 +303,8 @@ def get_public_notify_settings(roles: list[dict[str, Any]] | None = None) -> dic
         'sender_name': norm['sender_name'],
         'body_prefix': norm['body_prefix'],
         'cooldown_seconds': norm['cooldown_seconds'],
+        'daily_digest_enabled': norm['daily_digest_enabled'],
+        'daily_digest_time': norm['daily_digest_time'],
         'recipients': norm['recipients'],
         'events': norm['events'],
         'role_overrides': norm['role_overrides'],
@@ -371,15 +384,27 @@ def save_notify_settings(
         events = normalize_events(payload.get('events'))
         role_overrides = normalize_role_overrides(payload.get('role_overrides'), strict=True)
 
-        if enabled:
+        daily_digest_enabled = bool(payload.get('daily_digest_enabled', False))
+        raw_digest_time = payload.get('daily_digest_time')
+        daily_digest_time = (
+            _DEFAULT_DAILY_DIGEST_TIME
+            if raw_digest_time is None or str(raw_digest_time).strip() == ''
+            else str(raw_digest_time).strip()
+        )
+        if not _HHMM_RE.fullmatch(daily_digest_time):
+            raise ValueError('每日汇总时间格式无效，应为 HH:MM（00:00–23:59）')
+
+        if enabled or daily_digest_enabled:
             if not (smtp_host and username and effective_password):
-                raise ValueError('启用邮件告警前，请完整填写发件 SMTP 服务器、发件邮箱和授权码')
+                raise ValueError('启用邮件告警或每日汇总前，请完整填写发件 SMTP 服务器、发件邮箱和授权码')
             has_any_recipient = bool(recipients) or any(
                 ov.get('mode') in ('override', 'append') and ov.get('recipients')
                 for ov in role_overrides.values()
             )
             if not has_any_recipient:
                 raise ValueError('请至少配置 1 个全局收件邮箱或角色专属收件邮箱')
+            if daily_digest_enabled and not recipients:
+                raise ValueError('启用每日收益汇总邮件前，请至少配置 1 个全局收件邮箱')
 
         record = {
             'enabled': enabled,
@@ -391,6 +416,8 @@ def save_notify_settings(
             'sender_name': sender_name,
             'body_prefix': body_prefix,
             'cooldown_seconds': cooldown_seconds,
+            'daily_digest_enabled': daily_digest_enabled,
+            'daily_digest_time': daily_digest_time,
             'recipients': recipients,
             'events': events,
             'role_overrides': role_overrides,
@@ -668,3 +695,258 @@ def send_alert(
     t = threading.Thread(target=_run, kwargs={'pre_recorded': True}, name=f'oas-notify-{event_kind}', daemon=True)
     t.start()
     return True
+
+
+def build_daily_digest_message(
+    cfg: dict[str, Any],
+    digest: dict[str, Any],
+    *,
+    now_dt: datetime | None = None,
+    recipients: list[str] | None = None,
+) -> EmailMessage:
+    """Build a UTF-8 daily multi-role yield & Dokan summary EmailMessage."""
+    sh_now = to_shanghai(now_dt) if now_dt is not None else now_shanghai()
+    target_date = str(digest.get('date') or sh_now.strftime('%Y-%m-%d'))
+    totals = digest.get('totals') or {}
+    role_rows = digest.get('roles') or []
+    alerts = digest.get('alerts') or []
+
+    hit_rate = totals.get('force_close_hit_rate_today')
+    hit_rate_str = f'{hit_rate:.1f}%' if isinstance(hit_rate, (int, float)) else '—'
+    role_count = int(totals.get('role_count') or len(role_rows))
+    alert_count = int(totals.get('card_alert_count') or len(alerts))
+    dokan_rounds = int(totals.get('dokan_rounds_today') or 0)
+
+    subject = (
+        f'[OAS日报] {target_date} 多号收益总账 · '
+        f'{role_count}号 / 道馆{dokan_rounds}场 / 预警{alert_count}项'
+    )
+
+    lines = [
+        f'标题：{EVENT_TITLES["daily_digest"]}',
+        f'统计日期：{target_date} (Asia/Shanghai)',
+        f'生成时间：{sh_now.strftime("%Y-%m-%d %H:%M:%S")} (Asia/Shanghai)',
+        '',
+        '【今日汇总】',
+        (
+            f'- 角色数：{role_count} | 太鼓寄养：{totals.get("taiko_roles", 0)} 角色 | '
+            f'斗鱼寄养：{totals.get("fish_roles", 0)} 角色'
+        ),
+        (
+            f'- 道馆战绩：共 {dokan_rounds} 场 | '
+            f'10分钟大退命中率：{hit_rate_str} '
+            f'({totals.get("dokan_hit_count_today", 0)}命中 / {totals.get("dokan_miss_count_today", 0)}续打)'
+        ),
+        (
+            f'- 今日道馆总计：赏金 {totals.get("total_bounty_wan_today", 0)} 万 | '
+            f'勋章 +{totals.get("total_medals_today", 0)} | '
+            f'金币 +{totals.get("total_gold_today", 0)}'
+        ),
+        f'- 结界卡库存预警：{alert_count} 项',
+    ]
+
+    if alerts:
+        lines.append('')
+        lines.append('【结界卡预警明细】')
+        for item in alerts:
+            lines.append(f'- {item.get("role_name", item.get("pid", ""))}：{item.get("message", "库存预警")}')
+
+    lines.append('')
+    lines.append('【分角色收益明细】')
+    for row in role_rows:
+        rname = str(row.get('role_name') or row.get('pid') or '')
+        rzone = str(row.get('zone') or '').strip()
+        head = f'{rname} ({rzone})' if rzone else rname
+
+        u = row.get('utilize') or {}
+        u_type = u.get('card_type_cn') or u.get('card_type') or '未记录'
+        u_star = f'{u["star"]}★' if u.get('star') else ''
+        u_rate = f'{u["hourly_rate"]}/h' if u.get('hourly_rate') else ''
+        u_desc = ' '.join(p for p in (u_star + u_type if u_star and u_type != '未记录' else u_type, u_rate) if p)
+
+        act = row.get('activation') or {}
+        hs_parts = []
+        if act.get('high_star_taiko') is not None:
+            hs_parts.append(f'高星太鼓{act["high_star_taiko"]}')
+        if act.get('high_star_fish') is not None:
+            hs_parts.append(f'高星斗鱼{act["high_star_fish"]}')
+        stock_desc = '/'.join(hs_parts) if hs_parts else (act.get('status') or '正常')
+        if act.get('depleted'):
+            stock_desc += ' [已耗尽]'
+        elif act.get('low_stock'):
+            stock_desc += ' [低库存]'
+
+        dk = row.get('dokan_today') or {}
+        dk_rounds = dk.get('rounds') or []
+        if dk_rounds:
+            dk_parts = []
+            for r in dk_rounds:
+                gname = r.get('guild_name') or f'第{r.get("round", 1)}场'
+                bounty = f'{r["bounty_wan"]}万' if r.get('bounty_wan') is not None else '-'
+                fc = r.get('force_close_status')
+                fc_tag = '大退命中' if fc == 'hit' else ('大退续打' if fc == 'missed' else (r.get('outcome') or ''))
+                dk_parts.append(f'R{r.get("round", 1)} {gname}({bounty}{"," + fc_tag if fc_tag else ""})')
+            dk_desc = ' ; '.join(dk_parts)
+        else:
+            dk_desc = '今日暂无记录'
+
+        lines.append(f'- {head}')
+        lines.append(f'  蹭卡：{u_desc} | 结界卡库存：{stock_desc}')
+        lines.append(f'  道馆：{dk_desc}')
+
+    sender_addr = cfg['username']
+    sender_name = str(cfg.get('sender_name') or '').strip()
+    sender_domain = sender_addr.rsplit('@', 1)[1].strip() if '@' in sender_addr else None
+    to_list = list(recipients if recipients is not None else cfg.get('recipients') or [])
+
+    msg = EmailMessage()
+    msg['Subject'] = subject
+    msg['From'] = formataddr((sender_name, sender_addr)) if sender_name else sender_addr
+    msg['To'] = ', '.join(to_list)
+    msg['Date'] = format_datetime(sh_now)
+    msg['Message-ID'] = make_msgid(domain=sender_domain or None)
+    msg.set_content('\n'.join(lines) + '\n', charset='utf-8')
+    return msg
+
+
+def get_daily_digest_schedule_state(
+    *,
+    now_dt: datetime | None = None,
+    now_ts: float | None = None,
+) -> dict[str, Any]:
+    """Inspect whether the scheduled daily digest should fire now in Asia/Shanghai."""
+    sh_now = to_shanghai(now_dt) if now_dt is not None else now_shanghai()
+    today_str = sh_now.strftime('%Y-%m-%d')
+    now_epoch = float(time.time() if now_ts is None else now_ts)
+
+    cfg = load_notify_config(require_enabled=False)
+    if cfg is None or not cfg.get('daily_digest_enabled') or not _event_enabled(cfg, 'daily_digest'):
+        return {'due': False, 'reason': 'disabled', 'date': today_str}
+    if not resolve_recipients(cfg, ''):
+        return {'due': False, 'reason': 'no_recipients', 'date': today_str}
+
+    target_hm = str(cfg.get('daily_digest_time') or _DEFAULT_DAILY_DIGEST_TIME)
+    if sh_now.strftime('%H:%M') < target_hm:
+        return {'due': False, 'reason': 'before_time', 'date': today_str, 'target_time': target_hm}
+
+    sent_key = f'daily_digest_sent:{today_str}'
+    try:
+        with database() as db:
+            row_sent = db.execute('SELECT v FROM meta WHERE k=?', (sent_key,)).fetchone()
+            if row_sent and row_sent[0]:
+                return {'due': False, 'reason': 'already_sent', 'date': today_str}
+            row_retry = db.execute("SELECT v FROM meta WHERE k='daily_digest_retry_after'").fetchone()
+            if row_retry and row_retry[0]:
+                try:
+                    if now_epoch < float(row_retry[0]):
+                        return {'due': False, 'reason': 'cooldown', 'date': today_str}
+                except (TypeError, ValueError):
+                    pass
+    except Exception:
+        pass
+
+    return {'due': True, 'reason': 'due', 'date': today_str, 'target_time': target_hm}
+
+
+def _claim_daily_digest_slot(sent_key: str, now_epoch: float) -> bool:
+    """Atomically claim ``daily_digest_sent:<YYYY-MM-DD>`` via SQLite BEGIN IMMEDIATE."""
+    with database() as db:
+        if not getattr(db, 'in_transaction', False):
+            db.execute('BEGIN IMMEDIATE')
+        existing = db.execute('SELECT v FROM meta WHERE k=?', (sent_key,)).fetchone()
+        if existing and existing[0]:
+            return False
+        row_retry = db.execute("SELECT v FROM meta WHERE k='daily_digest_retry_after'").fetchone()
+        if row_retry and row_retry[0]:
+            try:
+                if now_epoch < float(row_retry[0]):
+                    return False
+            except (TypeError, ValueError):
+                pass
+        db.execute('INSERT OR REPLACE INTO meta(k,v) VALUES(?,?)', (sent_key, str(int(now_epoch))))
+        return True
+
+
+def send_daily_digest(
+    *,
+    date: str = '',
+    force: bool = False,
+    sync: bool = False,
+    now_dt: datetime | None = None,
+    now_ts: float | None = None,
+    timeout: float = 15.0,
+) -> dict[str, Any]:
+    """Build and send the 4-role daily yield & Dokan digest email."""
+    sh_now = to_shanghai(now_dt) if now_dt is not None else now_shanghai()
+    target_date = str(date or '').strip() or sh_now.strftime('%Y-%m-%d')
+    now_epoch = float(time.time() if now_ts is None else now_ts)
+
+    cfg = load_notify_config(require_enabled=False)
+    if cfg is None:
+        if force:
+            raise ValueError('发件 SMTP 配置不完整，请先填写并保存发件服务器、邮箱和授权码')
+        return {'ok': False, 'sent': False, 'date': target_date, 'reason': 'unconfigured'}
+
+    if not force:
+        if not cfg.get('daily_digest_enabled') or not _event_enabled(cfg, 'daily_digest'):
+            return {'ok': False, 'sent': False, 'date': target_date, 'reason': 'disabled'}
+
+    targets = resolve_recipients(cfg, '')
+    if not targets:
+        if force:
+            raise ValueError('请至少配置 1 个全局收件邮箱并保存')
+        return {'ok': False, 'sent': False, 'date': target_date, 'reason': 'no_recipients'}
+
+    sent_key = f'daily_digest_sent:{target_date}'
+    claimed = False
+    if not force:
+        try:
+            claimed = _claim_daily_digest_slot(sent_key, now_epoch)
+        except Exception:
+            claimed = False
+        if not claimed:
+            return {'ok': True, 'sent': False, 'date': target_date, 'reason': 'already_sent_or_cooldown'}
+
+    from module import role_digest
+    digest = role_digest.build_daily_yield_digest(date=target_date, now_dt=sh_now)
+    msg = build_daily_digest_message(cfg, digest, now_dt=sh_now, recipients=targets)
+
+    try:
+        _deliver_smtp(cfg, msg, recipients=targets, timeout=timeout)
+    except Exception as exc:
+        if claimed:
+            try:
+                with database() as db:
+                    db.execute('DELETE FROM meta WHERE k=?', (sent_key,))
+                    db.execute(
+                        "INSERT OR REPLACE INTO meta(k,v) VALUES('daily_digest_retry_after',?)",
+                        (str(int(now_epoch + _DAILY_DIGEST_RETRY_COOLDOWN_SECONDS)),),
+                    )
+            except Exception:
+                pass
+        try:
+            from module.logger import logger
+            logger.warning(f'每日汇总日报发送失败 ({target_date}): {type(exc).__name__}')
+        except Exception:
+            pass
+        if force:
+            if isinstance(exc, smtplib.SMTPAuthenticationError):
+                raise RuntimeError('SMTP 认证失败，请检查发件邮箱与授权码是否正确') from exc
+            raise RuntimeError(f'SMTP 发件失败（{type(exc).__name__}），请检查服务器地址、端口及网络') from exc
+        return {'ok': False, 'sent': False, 'date': target_date, 'reason': 'smtp_error', 'error': type(exc).__name__}
+
+    try:
+        with database() as db:
+            if force:
+                db.execute('INSERT OR REPLACE INTO meta(k,v) VALUES(?,?)', (sent_key, str(int(now_epoch))))
+            db.execute("DELETE FROM meta WHERE k='daily_digest_retry_after'")
+    except Exception:
+        pass
+
+    return {
+        'ok': True,
+        'sent': True,
+        'date': target_date,
+        'recipients': targets,
+        'totals': digest.get('totals', {}),
+    }

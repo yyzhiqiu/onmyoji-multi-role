@@ -1,10 +1,18 @@
 import { buildDigestView } from "../core/digest-model.js";
+import { buildDailyYieldView } from "../core/dokan-report-model.js";
 import { esc, fmtCountdown, fmtPlanTime, hm } from "../core/format.js";
 import { buildHealthView } from "../core/ops-model.js";
 import { nextItem, nextUrgency } from "../core/selectors.js";
-import { boardRoleName, data, serverNowSec, state } from "../state/store.js";
+import { api, boardRoleName, data, serverNowSec, state } from "../state/store.js";
 import { $, setHtml } from "../ui/dom.js";
 import { uiIconSvg } from "../ui/icons.js";
+
+const DAILY_YIELD_TTL_MS = 60000;
+const yieldCache = {
+  fetchedAt: 0,
+  inFlight: null,
+  digest: null,
+};
 
 function summaryTitleHtml(titleHtml, moreLabel) {
   return `<span class="summary-title"><strong>${titleHtml}</strong><span class="summary-more">${moreLabel}${uiIconSvg("next", 14)}</span></span>`;
@@ -73,6 +81,94 @@ export function renderProgressPanel() {
       `<span class="meters">${meterHtml("今日", sm.dayDone, sm.dayTotal)}${meterHtml("本周", sm.weekDone, sm.weekTotal)}</span>` +
       `</button>${healthBtn}`,
   );
+  maybeRefreshDailyYield();
+  renderDailyYieldCard();
+}
+
+export function renderDailyYieldCard() {
+  const card = $("yieldSummaryCard");
+  if (!card) return;
+  const view = !state.managing ? buildDailyYieldView(yieldCache.digest, data.lastRoles) : null;
+  if (!view || (!view.roles.length && !view.totals.dokanRoundsToday)) {
+    card.hidden = true;
+    return;
+  }
+  card.hidden = false;
+  const t = view.totals;
+  const alertHtml = view.alerts.length
+    ? `<div class="ys-alert-strip"><span>库存预警：${esc(view.alerts.map((a) => `${a.roleName || a.role_name || a.pid || ""}·${a.message}`).join("；"))}</span></div>`
+    : "";
+
+  const rolesHtml = view.roles
+    .map((r) => {
+      const dkHtml = r.roundChips.length
+        ? r.roundChips
+            .map(
+              (c) =>
+                `<span class="ys-dk-chip ${esc(c.fcTone)}">R${c.round} ${esc(c.guildName)}${c.bountyWan !== null && c.bountyWan !== undefined ? `(${esc(String(c.bountyWan))}万)` : ""}·${esc(c.fcText)}</span>`,
+            )
+            .join("")
+        : '<span class="ys-dk-chip">今日暂无道馆</span>';
+      return (
+        `<div class="ys-role-card" data-ys-pid="${esc(r.pid)}">` +
+        `<div class="ys-role-top"><span class="ys-role-name">${esc(r.roleName)}</span>` +
+        (r.zone ? `<span class="ys-role-zone">${esc(r.zone)}</span>` : "") +
+        `</div>` +
+        `<div class="ys-row-kv"><span class="ys-k">蹭卡</span><span class="ys-v ${esc(r.utilizeTone)}">${esc(r.utilizeLabel)}</span></div>` +
+        `<div class="ys-row-kv"><span class="ys-k">挂卡库存</span><span class="ys-v ${esc(r.stockTone)}">${esc(r.stockLabel)}</span></div>` +
+        `<div class="ys-dokan-chips">${dkHtml}</div>` +
+        `</div>`
+      );
+    })
+    .join("");
+
+  const html =
+    `<div class="ys-head">` +
+    `<div class="ys-title-wrap">` +
+    `<strong class="ys-title">多号日常收益总账</strong>` +
+    (view.shortDate ? `<span class="ys-date num">${esc(view.shortDate)}</span>` : "") +
+    `<div class="ys-meta-pills">` +
+    `<span class="ys-pill num">太鼓 ${t.taikoRoles} / 斗鱼 ${t.fishRoles}</span>` +
+    `<span class="ys-pill num">道馆 ${t.dokanRoundsToday}场 · 大退命中 ${esc(t.hitRateText)}</span>` +
+    `<span class="ys-pill ${t.cardAlertCount > 0 ? "warn" : "ok"} num">${t.cardAlertCount > 0 ? `预警 ${t.cardAlertCount}` : "库存正常"}</span>` +
+    `</div>` +
+    `</div>` +
+    `<button type="button" class="ys-open-btn" data-open-dokan-report>道馆战报 &amp; 对比${uiIconSvg("next", 14)}</button>` +
+    `</div>` +
+    alertHtml +
+    `<div class="ys-grid">${rolesHtml}</div>`;
+  setHtml("yieldSummary", card, html);
+}
+
+export async function refreshDailyYieldCard(force = false) {
+  if (state.authExpired) return null;
+  const now = Date.now();
+  if (!force && yieldCache.digest && now - yieldCache.fetchedAt < DAILY_YIELD_TTL_MS) {
+    renderDailyYieldCard();
+    return yieldCache.digest;
+  }
+  if (yieldCache.inFlight) return yieldCache.inFlight;
+  yieldCache.inFlight = api
+    .fetchJSON("/role-catalog/daily-digest", "GET")
+    .then((res) => {
+      yieldCache.digest = res;
+      yieldCache.fetchedAt = Date.now();
+      renderDailyYieldCard();
+      return res;
+    })
+    .catch(() => null)
+    .finally(() => {
+      yieldCache.inFlight = null;
+    });
+  return yieldCache.inFlight;
+}
+
+function maybeRefreshDailyYield() {
+  if (state.authExpired || state.managing) return;
+  const now = Date.now();
+  if (now - yieldCache.fetchedAt >= DAILY_YIELD_TTL_MS) {
+    refreshDailyYieldCard(false);
+  }
 }
 
 export function renderSideFeed() {

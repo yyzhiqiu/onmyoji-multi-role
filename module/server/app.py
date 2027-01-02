@@ -205,6 +205,35 @@ async def _supervise_dispatcher(target_app: FastAPI) -> None:
             logger.error(f"Failed to restart role_dispatcher: {exc}")
 
 
+async def _supervise_daily_digest(target_app: FastAPI) -> None:
+    """Periodically check Asia/Shanghai schedule and dispatch the daily digest email."""
+    while not getattr(target_app.state, "shutting_down", False):
+        try:
+            await asyncio.sleep(30.0)
+        except asyncio.CancelledError:
+            return
+        if getattr(target_app.state, "shutting_down", False):
+            return
+        try:
+            from module import role_notify
+
+            state = await asyncio.to_thread(role_notify.get_daily_digest_schedule_state)
+            if state.get("due"):
+                res = await asyncio.to_thread(
+                    role_notify.send_daily_digest,
+                    date=state.get("date", ""),
+                    sync=True,
+                )
+                if res.get("sent"):
+                    logger.info(f"每日汇总日报已发送 ({res.get('date')})")
+                elif res.get("reason") not in ("already_sent_or_cooldown", "disabled", "unconfigured"):
+                    logger.warning(f"每日汇总日报未发送: {res}")
+        except asyncio.CancelledError:
+            return
+        except Exception as exc:
+            logger.warning(f"daily_digest supervisor error: {type(exc).__name__}: {exc}")
+
+
 async def on_startup():
     """
     app.state 的生命周期在定义app的时候就有了
@@ -218,16 +247,20 @@ async def on_startup():
     app.state.dispatcher_supervisor = asyncio.create_task(
         _supervise_dispatcher(app), name="role_dispatcher_supervisor"
     )
+    app.state.daily_digest_supervisor = asyncio.create_task(
+        _supervise_daily_digest(app), name="daily_digest_supervisor"
+    )
     logger.info("OAS web service startup done")
 
 
 async def on_shutdown():
     app.state.shutting_down = True
-    supervisor = getattr(app.state, "dispatcher_supervisor", None)
-    if supervisor is not None and not supervisor.done():
-        supervisor.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await supervisor
+    for attr in ("dispatcher_supervisor", "daily_digest_supervisor"):
+        supervisor = getattr(app.state, attr, None)
+        if supervisor is not None and not supervisor.done():
+            supervisor.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await supervisor
 
     process = getattr(app.state, "role_dispatcher", None)
     if process and process.poll() is None:
