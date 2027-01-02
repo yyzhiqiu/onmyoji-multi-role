@@ -131,6 +131,28 @@ class TestRyouToppaHardening(unittest.TestCase):
                 task._schedule_retry_or_tomorrow(no_ticket=False)
                 self.assertEqual(len(tomorrow_calls), 1)
 
+                # Evening-only custom_time (22:00) never retries during daytime: jumps straight to tonight 22:00
+                custom_calls = []
+                task.custom_next_run = lambda **kw: custom_calls.append(kw)
+                task.config = types.SimpleNamespace(
+                    ryou_toppa=types.SimpleNamespace(
+                        raid_config=types.SimpleNamespace(
+                            next_ryoutoppa_time=types.SimpleNamespace(hour=22, minute=0, second=0)
+                        )
+                    )
+                )
+                _FakeDT.current = datetime(2027, 1, 2, 14, 0, 0)
+                task._schedule_retry_or_tomorrow(no_ticket=False)
+                self.assertEqual(len(custom_calls), 1)
+                self.assertEqual(custom_calls[0]["time_delta"], 0)
+                self.assertEqual(custom_calls[0]["custom_time"].hour, 22)
+
+    def test_dispatcher_gives_ryou_toppa_extended_timeout(self):
+        with isolated_modules():
+            src = repo_path("module", "role_dispatcher.py").read_text(encoding="utf-8")
+            self.assertIn("RYOU_TOPPA_TASK_TIMEOUT_SECONDS = 130 * 60", src)
+            self.assertIn("if command == 'RyouToppa':", src)
+
     def test_attack_area_dismisses_popup_on_click_failure(self):
         stubs = _load_ryou_toppa()
         with isolated_modules(stubs):

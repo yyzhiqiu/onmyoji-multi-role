@@ -230,10 +230,15 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, RyouToppaAssets):
                 res = self.attack_area(area_index, skip_check=True)
 
             if res:
-                # 胜场后目标移出列表，重置底部滑屏计数并从当前或首个可用位继续
+                # 胜场后目标移出列表，重置底部滑屏计数并清理长连战点击/卡死记录
                 same_flush_count = 0
                 last_flush_snap = None
                 sweep_finished_count = 0
+                try:
+                    self.device.click_record_clear()
+                    self.device.stuck_record_clear()
+                except Exception:
+                    pass
                 continue
 
             # 战斗失败或区域不可用，尝试下一个位置
@@ -291,8 +296,16 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, RyouToppaAssets):
             logger.warning(f'寮突破返回庭院失败（忽略继续收尾）: {exc}')
 
     def _schedule_retry_or_tomorrow(self, *, no_ticket: bool = False):
-        """白天没票或暂未开寮时 1 小时后重试（跨 21:00 直接预约 21:01）；晚间无可打则约明日。"""
+        """白天没票或暂未开寮时 1 小时后重试；若配置为晚间专用（>=21:00）则白天直接约到当晚。"""
         now = datetime.now()
+        custom_time = getattr(getattr(getattr(self, 'config', None), 'ryou_toppa', None), 'raid_config', None)
+        custom_time = getattr(custom_time, 'next_ryoutoppa_time', None)
+        if custom_time is not None and getattr(custom_time, 'hour', 0) >= 21:
+            if 5 <= now.hour < custom_time.hour:
+                self.custom_next_run(task='RyouToppa', custom_time=custom_time, time_delta=0)
+                return
+            self.plan_tomorrow_ryoutoppa()
+            return
         if no_ticket:
             target = now + timedelta(hours=1)
             if now.hour < 21 and target.hour >= 21:
