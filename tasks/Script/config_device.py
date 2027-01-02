@@ -22,12 +22,14 @@ class ScreenshotMethod(str, Enum):
     UIAUTOMATOR2 = 'uiautomator2'
     DROIDCAST = 'DroidCast'
     DROIDCAST_RAW = 'DroidCast_raw'
+    NODE_HTTP = 'node_http'
     SCRCPY = 'scrcpy'
     WINDOW_BACKGROUND = 'window_background'
     NEMU_IPC = 'nemu_ipc'
 
 class ControlMethod(str, Enum):
     ADB = 'adb'
+    NODE_HTTP = 'node_http'
     UIAUTOMATOR2 = 'uiautomator2'
     MINITOUCH = 'minitouch'
     WINDOW_MESSAGE = 'window_message'

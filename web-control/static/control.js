@@ -46,17 +46,34 @@ let manuallyDisconnected = false;
 let disconnectedWhileHidden = false;
 let visibilityPauseTimer = null;
 let activeDeviceId = readInitialDeviceId();
+let activeDisplayMode = 'game';
+let activeDisplayId = 0;
 let availableDevices = [];
 let devicesPollTimer = null;
 
 const $ = (selector) => document.querySelector(selector);
+
+function syncDisplayModeBtn() {
+  const btn = $('#displayModeBtn');
+  if (!btn) return;
+  if (!activeDeviceId || activeDeviceId === 'local') {
+    btn.hidden = true;
+    return;
+  }
+  btn.hidden = false;
+  btn.textContent = activeDisplayMode === 'main' ? '手机主屏' : '游戏副屏';
+}
 
 function withDeviceQuery(path) {
   if (!activeDeviceId || activeDeviceId === 'local') {
     return path;
   }
   const sep = path.includes('?') ? '&' : '?';
-  return path + sep + 'device=' + encodeURIComponent(activeDeviceId);
+  let out = path + sep + 'device=' + encodeURIComponent(activeDeviceId);
+  if (activeDisplayMode === 'main') {
+    out += '&display=main';
+  }
+  return out;
 }
 
 function getActiveDeviceName() {
@@ -173,6 +190,11 @@ function selectDevice(rawDeviceId) {
   const nextId = (typeof rawDeviceId === 'string' && rawDeviceId.trim()) ? rawDeviceId.trim() : 'local';
   const changed = nextId !== activeDeviceId;
   activeDeviceId = nextId;
+  if (changed) {
+    activeDisplayMode = 'game';
+    activeDisplayId = 0;
+  }
+  syncDisplayModeBtn();
   if (availableDevices.length > 1) {
     renderDeviceSelector(availableDevices);
   } else {
@@ -511,7 +533,10 @@ async function connect() {
           connected = true;
           setConnUI();
           const prefix = activeDeviceId === 'local' ? '已连接' : getActiveDeviceName();
-          setStatus(prefix + ' · ' + canvas.width + ' × ' + canvas.height + ' · 可点击操作', 'ok');
+          const dispTag = activeDeviceId !== 'local'
+            ? (activeDisplayId > 0 ? ' · 游戏副屏' : ' · 手机主屏')
+            : '';
+          setStatus(prefix + dispTag + ' · ' + canvas.width + ' × ' + canvas.height + ' · 可点击操作', 'ok');
         }
       } finally {
         frame.close();
@@ -530,7 +555,12 @@ async function connect() {
   const wsUrl = new URL('ws', location.href);
   if (activeDeviceId && activeDeviceId !== 'local') {
     wsUrl.searchParams.set('device', activeDeviceId);
+    if (activeDisplayMode === 'main') {
+      wsUrl.searchParams.set('display', 'main');
+    }
   }
+  activeDisplayId = 0;
+  syncDisplayModeBtn();
   const ws = new WebSocket(wsUrl.href.replace(/^http/, 'ws'));
   ws.binaryType = 'arraybuffer';
   socket = ws;
@@ -547,6 +577,7 @@ async function connect() {
           setStatus(m.message, 'error');
           showToast(m.message);
         } else if (m.type === 'video') {
+          activeDisplayId = Number(m.display_id) || 0;
           setStatus('已连接，正在等待画面…');
         }
       } else {
@@ -753,6 +784,17 @@ if (deviceSelectEl) {
     selectDevice(e && e.target ? e.target.value : deviceSelectEl.value);
   });
 }
+
+const displayModeBtnEl = $('#displayModeBtn');
+if (displayModeBtnEl) {
+  displayModeBtnEl.addEventListener('click', () => {
+    if (!activeDeviceId || activeDeviceId === 'local') return;
+    activeDisplayMode = activeDisplayMode === 'main' ? 'game' : 'main';
+    syncDisplayModeBtn();
+    connect();
+  });
+}
+syncDisplayModeBtn();
 
 window.addEventListener('message', (ev) => {
   if (ev.origin !== location.origin) return;

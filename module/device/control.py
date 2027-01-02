@@ -7,12 +7,13 @@ from module.base.utils import *
 from module.device.env import IS_WINDOWS
 from module.device.method.minitouch import Minitouch
 from module.device.method.adb import Adb
+from module.device.method.node_http import NodeHttp
 from module.device.method.scrcpy import Scrcpy
 from module.device.method.windows import Window
 from module.logger import logger
 
 
-class Control(Minitouch, Adb, Scrcpy, Window):
+class Control(NodeHttp, Minitouch, Adb, Scrcpy, Window):
     def handle_control_check(self, button):
         # Will be overridden in Device
         pass
@@ -21,6 +22,8 @@ class Control(Minitouch, Adb, Scrcpy, Window):
     def click_methods(self):
         return {
             'ADB': self.click_adb,
+            'adb': self.click_adb,
+            'node_http': self.click_node_http,
             'uiautomator2': self.click_uiautomator2,
             'minitouch': self.click_minitouch,
             'window_message': self.click_window_message if IS_WINDOWS else None,
@@ -32,6 +35,8 @@ class Control(Minitouch, Adb, Scrcpy, Window):
     def long_click_methods(self):
         return {
             'ADB': self.long_click_adb,
+            'adb': self.long_click_adb,
+            'node_http': self.long_click_node_http,
             'uiautomator2': self.long_click_uiautomator2,
             'minitouch': self.long_click_minitouch,
             'window_message': self.long_click_window_message if IS_WINDOWS else None,
@@ -161,6 +166,8 @@ class Control(Minitouch, Adb, Scrcpy, Window):
             logger.info('Swipe %s -> %s' % (point2str(*p1), point2str(*p2)))
         elif method == 'uiautomator2':
             logger.info('Swipe %s -> %s, %s' % (point2str(*p1), point2str(*p2), duration))
+        elif method == 'node_http':
+            logger.info('Swipe %s -> %s, %s' % (point2str(*p1), point2str(*p2), duration))
         elif method == 'scrcpy':
             logger.info('Swipe %s -> %s' % (point2str(*p1), point2str(*p2)))
         # elif method == 'MaaTouch':
@@ -190,6 +197,8 @@ class Control(Minitouch, Adb, Scrcpy, Window):
             self.swipe_window_message(p1, p2)
         elif method == 'uiautomator2':
             self.swipe_uiautomator2(p1, p2, duration=duration)
+        elif method == 'node_http':
+            self.swipe_node_http(p1, p2, duration=duration)
         elif method == 'scrcpy':
             self.swipe_scrcpy(p1, p2)
         # elif method == 'MaaTouch':
@@ -241,6 +250,8 @@ class Control(Minitouch, Adb, Scrcpy, Window):
                 swipe_duration=swipe_duration, shake_duration=shake_duration)
         elif method == 'scrcpy':
             self.drag_scrcpy(p1, p2, point_random=point_random)
+        elif method == 'node_http':
+            self.swipe_node_http(p1, p2, duration=ensure_time(swipe_duration))
         # elif method == 'MaaTouch':
         #     self.drag_maatouch(p1, p2, point_random=point_random)
         else:

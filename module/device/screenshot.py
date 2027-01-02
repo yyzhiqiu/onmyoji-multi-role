@@ -15,6 +15,7 @@ from module.device.env import IS_WINDOWS
 from module.device.method.adb import Adb
 from module.device.method.windows import Window
 from module.device.method.droidcast import DroidCast
+from module.device.method.node_http import NodeHttp
 from module.device.method.scrcpy import Scrcpy
 from module.device.method.nemu_ipc import NemuIpc
 from module.exception import RequestHumanTakeover, ScriptError
@@ -22,7 +23,7 @@ from module.logger import logger
 from module.role_clock import now_naive_shanghai
 
 
-class Screenshot(Adb, DroidCast, Scrcpy, Window, NemuIpc):
+class Screenshot(NodeHttp, Adb, DroidCast, Scrcpy, Window, NemuIpc):
     _screen_size_checked = False
     _screen_black_checked = False
     _minicap_uninstalled = False
@@ -46,6 +47,8 @@ class Screenshot(Adb, DroidCast, Scrcpy, Window, NemuIpc):
             # 'aScreenCap_nc': self.screenshot_ascreencap_nc,
             'DroidCast': self.screenshot_droidcast,
             'DroidCast_raw': self.screenshot_droidcast_raw,
+            'node_http': self.screenshot_node_http,
+            'NodeHttp': self.screenshot_node_http,
             'scrcpy': self.screenshot_scrcpy,
             'window_background': self.screenshot_window_background if IS_WINDOWS else None,
             'nemu_ipc': self.screenshot_nemu_ipc

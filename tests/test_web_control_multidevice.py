@@ -710,6 +710,17 @@ class TestWebControlMultiDevice(unittest.TestCase):
         self.assertFalse(any(a.startswith("video_codec_options=") for a in fallback_cmd))
         self.assertIn("video_codec=h264", fallback_cmd)
 
+        # Virtual game display targeting via display_id & dumpsys parser
+        vd_cmd = self.wc.build_scrcpy_command("127.0.0.1:15556", "090a0b0c", kind="remote", display_id=5)
+        self.assertIn("display_id=5", vd_cmd)
+        self.assertNotIn("display_id=", " ".join(local_cmd))
+
+        sample_dumpsys = (
+            '    mBaseDisplayInfo=DisplayInfo{"cloudphone-game", displayId 7, FLAG_PRESENTATION, real 1280 x 720}\n'
+        )
+        self.assertEqual(self.wc.parse_virtual_game_display_id(sample_dumpsys), 7)
+        self.assertIsNone(self.wc.parse_virtual_game_display_id('DisplayInfo{"内置屏幕", displayId 0}'))
+
     def test_index_html_strict_csp_unique_ids_and_device_select(self):
         html = repo_path("web-control", "index.html").read_text(encoding="utf-8")
         self.assertNotIn("<style", html.lower())

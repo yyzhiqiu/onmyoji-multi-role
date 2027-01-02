@@ -523,6 +523,8 @@ HTML_TEMPLATES = load_html_templates()
 
 _DEVICE_ID_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$')
 _LOOPBACK_ADDR_RE = re.compile(r'^127\.0\.0\.1:(\d{1,5})$')
+_VIRTUAL_GAME_DISPLAY_RE = re.compile(r'DisplayInfo\{"cloudphone-game"[^}]*?\bdisplayId\s+(\d+)')
+_VIRTUAL_GAME_VIEWPORT_RE = re.compile(r'displayId=(\d+)[^}]*cloudphone-game|cloudphone-game[^}]*displayId=(\d+)')
 
 _devices_lock = asyncio.Lock()
 _devices_cache: tuple[float, tuple[str, str, str], list[dict[str, Any]]] | None = None
@@ -714,12 +716,51 @@ def _parse_screen_size(raw: Any) -> tuple[int, int]:
     return 1280, 720
 
 
+def _parse_display_mode(request) -> str:
+    query = getattr(request, 'query', None)
+    raw = query.get('display', '') if query is not None else ''
+    mode = str(raw or '').strip().lower()
+    if mode in ('main', '0', 'physical'):
+        return 'main'
+    return 'game'
+
+
+def parse_virtual_game_display_id(dumpsys_text: str) -> int | None:
+    if not dumpsys_text:
+        return None
+    m = _VIRTUAL_GAME_DISPLAY_RE.search(dumpsys_text)
+    if m:
+        val = int(m.group(1))
+        return val if val > 0 else None
+    m2 = _VIRTUAL_GAME_VIEWPORT_RE.search(dumpsys_text)
+    if m2:
+        raw = m2.group(1) or m2.group(2)
+        if raw:
+            val = int(raw)
+            return val if val > 0 else None
+    return None
+
+
+async def detect_virtual_game_display_id(serial: str) -> int | None:
+    try:
+        out = await adb(
+            '-s', serial, 'shell',
+            'dumpsys display | grep -F cloudphone-game || true',
+            timeout=8,
+        )
+        return parse_virtual_game_display_id(out)
+    except Exception as exc:
+        log.debug('virtual_display_probe_failed serial=%s err=%s', serial, exc)
+        return None
+
+
 def build_scrcpy_command(
     serial: str,
     scid_hex: str,
     *,
     kind: str = 'local',
     include_codec_options: bool = True,
+    display_id: int = 0,
 ) -> list[str]:
     is_remote = kind == 'remote'
     args = [
@@ -734,6 +775,8 @@ def build_scrcpy_command(
         # Android MediaFormat requires KEY_LEVEL alongside KEY_PROFILE; omitting level fails
         # on Qualcomm/vendor OMX encoders (MediaCodec$CodecException 0x80001001).
         args.append('video_codec_options=profile=1,level=4096')
+    if display_id and int(display_id) > 0:
+        args.append(f'display_id={int(display_id)}')
     args.extend([
         'max_size=1280',
         f'video_bit_rate={"800000" if is_remote else "1500000"}',
@@ -1111,9 +1154,20 @@ async def launch(request):
             return web.json_response({'error': '正在启动游戏，请稍候'}, status=429)
         try:
             await connect_device(serial)
-            await adb('-s', serial, 'shell', 'am', 'start', '-n', 'com.netease.onmyoji/.tag0', timeout=30)
+            target_display_id = 0
+            if device['kind'] == 'remote' and _parse_display_mode(request) != 'main':
+                target_display_id = await detect_virtual_game_display_id(serial) or 0
+            if target_display_id > 0:
+                await adb(
+                    '-s', serial, 'shell', 'am', 'start',
+                    '--display', str(target_display_id),
+                    '-n', 'com.netease.onmyoji/.tag0',
+                    timeout=30,
+                )
+            else:
+                await adb('-s', serial, 'shell', 'am', 'start', '-n', 'com.netease.onmyoji/.tag0', timeout=30)
             _last_launch_by_device[device_id] = time.monotonic()
-            return web.json_response({'ok': True, 'device': device_id})
+            return web.json_response({'ok': True, 'device': device_id, 'display_id': target_display_id})
         except Exception as exc:
             log.warning('launch_failed device=%s err=%s: %s', device_id, type(exc).__name__, str(exc)[:200])
             return web.json_response({'error': '游戏启动失败，请稍后再试'}, status=503)
@@ -1249,6 +1303,10 @@ async def stream(request):
         connect_msg = '正在连接安卓…' if device_kind == 'local' else f'正在连接 {device_name}…'
         await ws.send_json({'type': 'status', 'message': connect_msg})
         await connect_device(serial)
+        display_mode = _parse_display_mode(request)
+        active_display_id = 0
+        if device_kind == 'remote' and display_mode != 'main':
+            active_display_id = await detect_virtual_game_display_id(serial) or 0
 
         for include_codec_options in (True, False):
             process = None
@@ -1270,6 +1328,7 @@ async def stream(request):
                     scid_hex,
                     kind=device_kind,
                     include_codec_options=include_codec_options,
+                    display_id=active_display_id,
                 )
                 process = await asyncio.create_subprocess_exec(
                     *scrcpy_cmd,
@@ -1313,7 +1372,12 @@ async def stream(request):
                 codec, width, height = struct.unpack('>III', await asyncio.wait_for(video.readexactly(12), 20.0))
                 if codec != 0x68323634:
                     raise RuntimeError('不支持的视频编码')
-                await ws.send_json({'type': 'video', 'width': width, 'height': height})
+                await ws.send_json({
+                    'type': 'video',
+                    'width': width,
+                    'height': height,
+                    'display_id': active_display_id,
+                })
 
                 async def forward_video():
                     nonlocal sent_video_frame

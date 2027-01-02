@@ -67,6 +67,27 @@ main { max-width: 1392px; padding: 0 12px 34px; margin: auto; }
   outline: 2px solid #d94a3f;
   outline-offset: 1px;
 }
+.display-mode-btn {
+  flex: none;
+  height: 24px;
+  padding: 0 8px;
+  background: #1c222e;
+  color: #cbd5e1;
+  border: 1px solid rgba(255, 255, 255, .14);
+  border-radius: 7px;
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.display-mode-btn[hidden] {
+  display: none;
+}
+.display-mode-btn:hover {
+  background: #232a38;
+  border-color: rgba(255, 255, 255, .24);
+  color: #f0f3f8;
+}
 .statusBar .dot {
   width: 6px;
   height: 6px;
@@ -278,6 +299,7 @@ button:focus-visible, input:focus-visible, canvas:focus-visible {
 .embedded-preview .topBar { min-height: 28px; padding: 0 8px; }
 .embedded-preview .statusBar { height: 28px; }
 .embedded-preview .device-select { height: 22px; font-size: 10.5px; max-width: 200px; }
+.embedded-preview .display-mode-btn { height: 22px; font-size: 10.5px; padding: 0 6px; }
 .embedded-preview .navBar { height: 36px; }
 .embedded-preview .bizRow { margin-top: 6px; }
 .embedded-preview .launchBtn, .embedded-preview .connBtn { height: 32px; }
