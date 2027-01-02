@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from module.ocr import cloud_ocr as cloud_ocr_mod
 from module.ocr.cloud_ocr import (
     BaiduCloudOcrClient,
     BaiduOcrConfig,
@@ -118,19 +119,19 @@ class TestBaiduCloudOcr(unittest.TestCase):
             self.assertEqual(calls, [])
 
             # First eligible large crop hits token + OCR
-            with mock.patch("module.ocr.cloud_ocr.time.monotonic", return_value=100.0):
+            with mock.patch.object(cloud_ocr_mod.time, "monotonic", return_value=100.0):
                 res1 = client.try_detect_and_ocr(_FakeImage(300, 300))
             self.assertIsNotNone(res1)
             self.assertEqual(res1[0]["ocr_text"], "测试文本")
             self.assertEqual(len(calls), 2)
 
             # Immediate rapid second call throttled by QPS (0.1s < 0.5s)
-            with mock.patch("module.ocr.cloud_ocr.time.monotonic", return_value=100.1):
+            with mock.patch.object(cloud_ocr_mod.time, "monotonic", return_value=100.1):
                 self.assertIsNone(client.try_detect_and_ocr(_FakeImage(300, 300)))
             self.assertEqual(len(calls), 2)
 
             # After QPS window, second call reuses cached token (only 1 HTTP call)
-            with mock.patch("module.ocr.cloud_ocr.time.monotonic", return_value=101.0):
+            with mock.patch.object(cloud_ocr_mod.time, "monotonic", return_value=101.0):
                 res2 = client.try_detect_and_ocr(_FakeImage(300, 300))
             self.assertIsNotNone(res2)
             self.assertEqual(len(calls), 3)
@@ -138,7 +139,7 @@ class TestBaiduCloudOcr(unittest.TestCase):
             # Monthly limit (2) now exhausted -> persisted across fresh client instance
             client2 = BaiduCloudOcrClient(cfg, usage_path=usage_file, http_post=fake_post)
             client2._encode_jpeg = lambda _im: b"\xff\xd8\xff\xd9"  # type: ignore[method-assign]
-            with mock.patch("module.ocr.cloud_ocr.time.monotonic", return_value=200.0):
+            with mock.patch.object(cloud_ocr_mod.time, "monotonic", return_value=200.0):
                 self.assertIsNone(client2.try_detect_and_ocr(_FakeImage(300, 300)))
             self.assertEqual(len(calls), 3)
 
