@@ -1,5 +1,5 @@
 import { esc, mdHm } from "../core/format.js";
-import { filterLogLines, parseRecentLogPayload } from "../core/log-parser.js";
+import { buildReadableLogEntries, parseRecentLogPayload } from "../core/log-parser.js";
 import { getRoleDiagnostics } from "../core/ops-model.js";
 import { api, data, roleById, rvState, rvTr } from "../state/store.js";
 import { $ } from "../ui/dom.js";
@@ -48,11 +48,12 @@ function renderFilteredLogPre() {
     pre.textContent = "暂无详细过程日志。";
     return;
   }
-  const lines = filterLogLines(raw, {
+  const entries = buildReadableLogEntries(raw, {
     query: logCtx.query,
     onlyProblems: logCtx.onlyProblems,
+    concise: true,
   });
-  if (!lines.length) {
+  if (!entries.length) {
     pre.textContent =
       logCtx.query || logCtx.onlyProblems
         ? "当前筛选条件下没有匹配的记录。"
@@ -60,17 +61,36 @@ function renderFilteredLogPre() {
     return;
   }
   const frag = document.createDocumentFragment();
-  for (let i = 0; i < lines.length; i++) {
-    const item = lines[i];
-    const span = document.createElement("span");
-    span.className =
-      item.tone === "err"
-        ? "log-line log-line-err"
-        : item.tone === "warn"
-          ? "log-line log-line-warn"
-          : "log-line";
-    span.textContent = item.displayText || item.text;
-    frag.appendChild(span);
+  for (let i = 0; i < entries.length; i++) {
+    const item = entries[i];
+    const row = document.createElement("span");
+    row.className = `log-line log-line-${item.tone || "info"}`;
+
+    if (item.time) {
+      const tm = document.createElement("span");
+      tm.className = "log-tm num";
+      tm.textContent = item.time;
+      row.appendChild(tm);
+    }
+
+    const dot = document.createElement("span");
+    dot.className = `log-dot ${item.tone || "info"}`;
+    dot.setAttribute("aria-hidden", "true");
+    row.appendChild(dot);
+
+    const msg = document.createElement("span");
+    msg.className = "log-msg";
+    msg.textContent = item.message;
+    row.appendChild(msg);
+
+    if (item.count > 1) {
+      const cnt = document.createElement("span");
+      cnt.className = "log-cnt num";
+      cnt.textContent = `×${item.count}`;
+      row.appendChild(cnt);
+    }
+
+    frag.appendChild(row);
   }
   pre.replaceChildren(frag);
   if (!logCtx.query && !logCtx.onlyProblems) {
@@ -156,17 +176,26 @@ export async function refreshLogSheet(pid) {
     renderLogDiagBar(targetPid);
     logCtx.fullText = txt || "";
     const parsed = parseRecentLogPayload(txt, rvTr);
+    const curRole = roleById(targetPid);
+    const runningTask = curRole && curRole.running ? String(curRole.running) : "";
+    const liveInfo = data.lastBoard && data.lastBoard.live && data.lastBoard.live.pid === targetPid ? data.lastBoard.live : null;
     if (parsed.items.length) {
       histEl.innerHTML =
         `<div class="lh-hd"><span>最近执行记录</span><span class="num">${parsed.items.length} 条</span></div>` +
         parsed.items
-          .map(
-            (it) =>
+          .map((it, idx) => {
+            const isActiveRun = idx === 0 && runningTask && it.task === runningTask && /待核对/.test(it.status);
+            const tone = isActiveRun ? "run" : it.tone;
+            const statusText = isActiveRun
+              ? (liveInfo && liveInfo.detail ? `执行中 · ${liveInfo.detail}` : "正在执行中…")
+              : it.status;
+            return (
               '<div class="lh-row">' +
-              `<div class="lh-top"><span class="lh-dot${it.tone ? " " + it.tone : ""}"></span><span class="lh-task">${esc(it.taskZh)}</span><span class="lh-time num">${esc(it.stamp)}</span></div>` +
-              `<div class="lh-st${it.tone ? " " + it.tone : ""}">${esc(it.status)}</div>` +
-              "</div>",
-          )
+              `<div class="lh-top"><span class="lh-dot${tone ? " " + tone : ""}"></span><span class="lh-task">${esc(it.taskZh)}</span>${isActiveRun ? '<span class="lh-run-tag">进行中</span>' : ""}<span class="lh-time num">${esc(it.stamp)}</span></div>` +
+              `<div class="lh-st${tone ? " " + tone : ""}">${esc(statusText)}</div>` +
+              "</div>"
+            );
+          })
           .join("");
       histEl.hidden = false;
       logCtx.hasHist = true;

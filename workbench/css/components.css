@@ -908,11 +908,21 @@
 .lh-row:last-child { border-bottom: 0; }
 .lh-top { display: flex; align-items: center; gap: 6px; font-size: 12px; }
 .lh-dot { width: 6px; height: 6px; border-radius: 50%; flex: none; background: var(--green); }
+.lh-dot.run { background: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
 .lh-dot.warn { background: var(--amber); }
 .lh-dot.err { background: var(--red); }
 .lh-task { font-weight: 700; color: var(--ink); }
+.lh-run-tag {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
 .lh-time { margin-left: auto; font-size: 11px; color: var(--ink3); }
 .lh-st { padding-left: 12px; font-size: 11.5px; color: var(--ink2); line-height: 1.38; word-break: break-word; }
+.lh-st.run { color: var(--accent-ink); font-weight: 500; }
 .lh-st.err { color: var(--red); }
 .lh-st.warn { color: var(--amber); }
 
@@ -987,16 +997,16 @@
 
 .log-pre {
   margin: 6px 0 0;
-  background: var(--subrail);
+  background: var(--card);
   border: 1px solid var(--line);
   border-radius: 10px;
-  padding: 10px 12px;
+  padding: 4px 10px;
   font-family: var(--font-sans);
   font-variant-numeric: tabular-nums;
   font-size: 12px;
-  line-height: 1.55;
+  line-height: 1.45;
   color: var(--ink2);
-  white-space: pre-wrap;
+  white-space: normal;
   word-break: break-word;
   max-height: 50dvh;
   overflow-y: auto;
@@ -1005,25 +1015,68 @@
 
 .log-pre.with-hist {
   margin-top: 6px;
-  max-height: 30dvh;
+  max-height: 34dvh;
 }
 
 .log-line {
-  display: block;
-  padding: 2px 0;
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  padding: 5px 2px;
 }
 
 .log-line + .log-line {
   border-top: .5px solid var(--line);
 }
 
-.log-line-err {
+.log-tm {
+  flex: none;
+  font-size: 11px;
+  color: var(--ink3);
+}
+
+.log-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  transform: translateY(-1px);
+  background: var(--line-strong);
+}
+
+.log-dot.ok { background: var(--green); }
+.log-dot.warn { background: var(--amber); }
+.log-dot.err { background: var(--red); }
+
+.log-msg {
+  flex: 1;
+  min-width: 0;
+  color: var(--ink2);
+}
+
+.log-cnt {
+  flex: none;
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--subrail);
+  color: var(--ink3);
+}
+
+.log-line-ok .log-msg {
+  color: var(--green);
+  font-weight: 600;
+}
+
+.log-line-err .log-msg {
   color: var(--red);
   font-weight: 600;
 }
 
-.log-line-warn {
+.log-line-warn .log-msg {
   color: var(--amber);
+  font-weight: 500;
 }
 
 /* Notification settings sheet */

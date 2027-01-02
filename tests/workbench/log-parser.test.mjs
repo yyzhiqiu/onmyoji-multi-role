@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  buildReadableLogEntries,
   classifyLogLine,
   filterLogLines,
   formatDisplayLogLine,
+  humanizeLogMessage,
   parseRecentLogPayload,
 } from "../../workbench/js/core/log-parser.js";
 
@@ -104,5 +106,41 @@ describe("core/log-parser", () => {
       "09:52:10 · [异常] 识别失败",
     );
     assert.equal(formatDisplayLogLine("   "), "");
+  });
+
+  it("translates RyouToppa/battle English logs, strips boilerplate/coords, and collapses duplicates", () => {
+    const raw = [
+      "════════════════════════════════════════════════════════",
+      "2027-01-02 22:57:50.100 | INFO | DEVICE",
+      "2027-01-02 22:57:50.200 | INFO | [AdbBinary] adb",
+      "2027-01-02 22:57:58.100 | 信息 | Start attach area [1]",
+      "2027-01-02 22:57:58.150 | 信息 | GENERAL BATTLE START",
+      "2027-01-02 22:57:58.200 | 信息 | Current count: 4",
+      "2027-01-02 22:58:03.000 | 信息 | Start battle process",
+      "2027-01-02 22:58:05.000 | 信息 | Prepare stage finish",
+      "2027-01-02 22:58:47.100 | 信息 | 点击 (444, 154) · GB_WIN",
+      "2027-01-02 22:58:47.200 | 信息 | 点击 (212, 516) · reward_exclude_click_1",
+      "2027-01-02 22:58:48.100 | 信息 | 点击 (455, 217) · GB_WIN",
+      "2027-01-02 22:58:48.200 | 信息 | 点击 (100, 652) · reward_exclude_click_1",
+      "2027-01-02 22:58:50.000 | 信息 | Win battle",
+      "2027-01-02 22:58:52.000 | 信息 | Get all reward",
+      "2027-01-02 22:58:52.100 | 信息 | Battle completion process",
+    ].join("\n");
+
+    const entries = buildReadableLogEntries(raw);
+    assert.deepEqual(
+      entries.map((e) => [e.message, e.tone, e.count]),
+      [
+        ["进攻第 1 号结界", "info", 1],
+        ["开始第 4 场战斗", "info", 1],
+        ["已进入战斗", "info", 1],
+        ["战斗胜利，点击结算", "ok", 2],
+        ["战斗胜利", "ok", 1],
+        ["已领取战斗奖励", "ok", 1],
+      ],
+    );
+    assert.equal(humanizeLogMessage("[11.2s] Page arrived page_kekkai_toppa"), "进入「寮突破」（耗时 11.2 秒）");
+    assert.equal(humanizeLogMessage("Click (1051, 371) @ RES_FIRE"), "点击进攻");
+    assert.equal(humanizeLogMessage("[NUMBER 0.022s] [6/6]"), "剩余进攻次数：6/6");
   });
 });
